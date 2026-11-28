@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# pre-push-privacy — 例行 push 隐私门禁（git-guard 的 hook 化执行体）
+#
+# 由 install-hook.sh 注入各仓 pre-push。语义与 skill §1 对齐：
+#   已登记仓 + 已登记远端 → 增量扫描（stdin 的 ref 对，比 --push 的 @{u} 推断更准）
+#   新 ref（remote_sha 全零）→ 全量扫描
+#   未登记仓 / 未登记远端 → 拦截，git-guard 全量两轮流程（skill 保持权威）
+#   镜像/备份目标 → 放行（备份动作，不是对外发布）
+# 通过后回写 repos.<name>.lastVerified（幂等；push 若实际失败，下次重扫增量，无害）
+#
+# 环境变量（测试用）：PRIVACY_CFG 台账路径；PRIVACY_SCAN 扫描器路径
+# 退出码：0 放行；1 拦截。绕过：git push --no-verify —— 绕过即回到自律，别习惯性用。
+set -uo pipefail
+
+SCAN="${PRIVACY_SCAN:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scan_history.py}"
+CFG="${PRIVACY_CFG:-$HOME/.pi/agent/privacy-scan.json}"
+LOG="${PRIVACY_LOG:-$HOME/.pi/agent/privacy-gate.log}"
+TIMEOUT="${GATE_TIMEOUT:-300}"
+
+# 审计日志：每次运行一行，静默失效可见化；>512KB 轮转；写失败不影响门禁结论
+gate_log() { # gate_log <结论> <详情>
+  { [ -f "$LOG" ] && [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 524288 ] && mv -f "$LOG" "$LOG.old" 2>/dev/null
+    echo "$(date +%FT%T) $1 ${2:-}" >> "$LOG" 2>/dev/null; } || true
+  return 0
+}
+
+# 组件自检：验证门禁「真的通电」；退出码 0=全绿
+if [ "${1:-}" = "--selftest" ]; then
+  echo "== git-guard gate selftest =="
+  OK=0
+  for c in git python3 timeout; do
+    command -v "$c" >/dev/null 2>&1 && { echo "✓ $c"; } || { echo "✗ $c 缺失"; OK=1; }
+  done
+  [ -f "$SCAN" ] && echo "✓ 扫描器 $SCAN" || { echo "✗ 扫描器缺失 $SCAN"; OK=1; }
+  python3 -c "import json;json.load(open('$CFG'))" 2>/dev/null && echo "✓ 台账 $CFG" || { echo "✗ 台账不可解析 $CFG"; OK=1; }
+  [ -d "$(git rev-parse --git-dir 2>/dev/null)" ] && echo "✓ git 仓 $(git rev-parse --show-toplevel 2>/dev/null)" || echo "· 非 git 仓（仅组件检查）"
+  exit $OK
+fi
+
+# 0) 镜像/本地备份 = 备份动作，不是对外发布 → 放行
+case "${2:-}" in *mirror.git*|*/backups/*) exit 0 ;; esac
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+cd "$ROOT" || exit 1
+
+# 1) 加固仓特化模式：仓库自带 tools/privacy-gate.sh（全量 + 本地哈希白名单）→ 委托
+if [ -x tools/privacy-gate.sh ]; then
+  gate_log DELEG "$ROOT tools/privacy-gate.sh"
+  exec tools/privacy-gate.sh "$@"
+fi
+
+[ -f "$SCAN" ] || { echo "✗ privacy-gate: 扫描器缺失（$SCAN）"; gate_log ERR "$ROOT 扫描器缺失"; exit 1; }
+[ -f "$CFG" ]  || { echo "✗ privacy-gate: 台账缺失（$CFG）"; gate_log ERR "$ROOT 台账缺失"; exit 1; }
+
+# 2) 登记核对（python 输出 "OK <name>" 或 "BLOCK <原因>"）
+VERDICT="$(python3 - "$CFG" "$ROOT" "${1:-origin}" <<'PY'
+import json, os, sys
+cfg = json.load(open(os.path.expanduser(sys.argv[1]), encoding='utf-8'))
+root, remote = sys.argv[2], sys.argv[3]
+for name, v in (cfg.get('repos') or {}).items():
+    if os.path.expanduser(str(v.get('path', ''))) == root:
+        remotes = v.get('remotes') or []
+        if remote in remotes:
+            print(f"OK {name}")
+        else:
+            print(f"BLOCK 远端 \"{remote}\" 未登记（repos.{name}.remotes={remotes}）——推新远端先走 git-guard 全量两轮")
+        sys.exit(0)
+print(f"BLOCK 仓库未登记（{root}）——首次 push 先走 git-guard 全量两轮流程并登记")
+PY
+)" || { echo "✗ privacy-gate: 台账读取失败"; exit 1; }
+
+case "$VERDICT" in
+  OK\ *) NAME="${VERDICT#OK }" ;;
+  BLOCK\ *) echo "✗ privacy-gate: ${VERDICT#BLOCK }"; gate_log BLOCK "$ROOT ${VERDICT#BLOCK }"; exit 1 ;;
+  *) echo "✗ privacy-gate: 台账解析异常"; gate_log ERR "$ROOT 台账解析异常"; exit 1 ;;
+esac
+
+# 3) 逐 ref 对扫描（stdin 只能读一次，先收全）
+# 注：force-push 已有 tag 时 remote_sha..HEAD 为近似范围（tag 极少移向旧提交，接受）
+# 删除行（(delete)+local_sha 全零）跳过：删除不新增公开内容
+Z40=0000000000000000000000000000000000000000
+REFS="$(cat)"
+NEWREF=0; NEWREF_REF=""
+while read -r lref lsha rref rsha; do
+  [ -n "${lsha:-}" ] || continue
+  [ "$lsha" = "$Z40" ] && continue
+  if [ "$rsha" = "$Z40" ]; then NEWREF=1; NEWREF_REF="$lref"; fi
+done <<< "$REFS"
+
+RC=0
+if [ "$NEWREF" = 1 ]; then
+  echo "· privacy-gate: 新 ref（$NEWREF_REF）→ 全量扫描"
+  timeout "$TIMEOUT" python3 "$SCAN" . --config "$CFG" || RC=1
+else
+  while read -r lref lsha rref rsha; do
+    [ -n "${lsha:-}" ] || continue
+    [ "$lsha" = "$Z40" ] && continue
+    echo "· privacy-gate: 增量 ${rsha:0:8}..${lsha:0:8}（$lref）"
+    timeout "$TIMEOUT" python3 "$SCAN" . --config "$CFG" --since "$rsha" || RC=1
+  done <<< "$REFS"
+fi
+[ "$RC" = 0 ] || { echo "✗ privacy-gate: 有发现（或扫描超时 ${TIMEOUT}s），push 被拦——处置见 git-guard（references/full-scan.md）"; gate_log BLOCK "$ROOT 有发现/超时"; exit 1; }
+
+# 4) 全过 → 回写 lastVerified
+python3 - "$CFG" "$NAME" "$(git rev-parse HEAD)" <<'PY'
+import json, os, sys
+p = os.path.expanduser(sys.argv[1])
+cfg = json.load(open(p, encoding='utf-8'))
+cfg['repos'][sys.argv[2]]['lastVerified'] = sys.argv[3]
+tmp = p + '.tmp'
+with open(tmp, 'w', encoding='utf-8') as f:
+    json.dump(cfg, f, ensure_ascii=False, indent=2)
+os.replace(tmp, p)
+PY
+echo "✓ privacy-gate: 零发现（repos.$NAME.lastVerified -> $(git rev-parse --short HEAD)）"
+gate_log ALLOW "$ROOT $NAME -> $(git rev-parse --short HEAD)"
+exit 0

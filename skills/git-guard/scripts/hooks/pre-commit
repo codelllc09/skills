@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# pre-commit — 机械门禁
+# 装法：git config core.hooksPath tools/hooks
+# 绕过：git commit --no-verify（并在提交信息说明理由；静默跳过即违纪）
+set -uo pipefail
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+cd "$ROOT" || exit 0
+while read -r _v; do unset "$_v" 2>/dev/null || true; done < <(git rev-parse --local-env-vars)
+[ -f tools/check.py ] || [ -f tools/check_consistency.py ] || exit 0
+CK="tools/check.py"; [ -f "$CK" ] || CK="tools/check_consistency.py"
+if ! python3 "$CK" >/tmp/precommit-check.log 2>&1; then
+  echo "✗ pre-commit：门禁未过（详 /tmp/precommit-check.log）"
+  grep -E '^\[✗\]' /tmp/precommit-check.log | sed 's/^/    /'
+  echo "  绕过：git commit --no-verify（需在提交信息说明理由）"
+  exit 1
+fi
+exit 0

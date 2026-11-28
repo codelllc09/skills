@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# pre-commit-msg — commit-msg 钩子执行体（git-guard 的提交信息层）
+#
+# git 在提交信息落库前调用本 hook（$1 = message 文件路径）。
+# 用与全量扫描同一套 pattern（baseline + identityRegex）审查 message：
+#   绝对路径（家目录前缀）、token、cookie、身份串等在写入历史的瞬间被拦，
+#   改 message 只需重写一句话——比 push 层拦下后再 amend 便宜两个数量级。
+# 环境变量（测试用）：PRIVACY_SCAN / PRIVACY_CFG；退出码：0 放行；1 拦截。
+# 绕过：git commit --no-verify——绕过即回到自律。
+set -uo pipefail
+
+SCAN="${PRIVACY_SCAN:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scan_history.py}"
+CFG="${PRIVACY_CFG:-$HOME/.pi/agent/privacy-scan.json}"
+MSGF="${1:-}"
+[ -f "$SCAN" ] || { echo "✗ privacy-msg: 扫描器缺失（$SCAN），拒绝放行"; exit 1; }
+[ -f "$MSGF" ] || { echo "✗ privacy-msg: 未收到 message 文件"; exit 1; }
+
+# ── 格式门禁（Conventional Commits）──
+# 豁免：merge / Revert / fixup! / squash!（git 自动生成，非人工撰述）
+SUBJECT="$(head -1 "$MSGF")"
+if ! printf '%s\n' "$SUBJECT" | grep -qE '^Merge |^Revert |^fixup!|^squash!'; then
+  if ! printf '%s' "$SUBJECT" | grep -qE '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]{1,30}\))?!?: .+' || [ "${#SUBJECT}" -gt 72 ]; then
+    echo "✗ privacy-msg: subject 不符 Conventional Commits（总长 ≤72 字符）："
+    echo "    $SUBJECT"
+    echo "  要求：feat(scope): 描述 / fix: 描述 —— type 必须，scope 可选"
+    echo "  合法 type：feat fix docs style refactor perf test build ci chore revert"
+    exit 1
+  fi
+fi
+
+# ── 隐私门禁（同一套 pattern）──
+
+if python3 "$SCAN" . --msg-file "$MSGF" --config "$CFG"; then
+  exit 0
+fi
+echo "✗ privacy-msg: 提交信息含敏感命中（绝对路径/身份串/token），commit 被拦——"
+echo "  改用中性词与相对路径重写 message；确属误报 → agent 报告判断，经用户确认后放行"
+exit 1
