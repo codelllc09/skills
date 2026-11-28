@@ -1,0 +1,4 @@
+# Codex 自带 visualize 插件（宿主内联渲染）；本件面向 pi 等无宿主可视化能力的 agent。
+# 对 Codex 隐藏，不进提示词的 skill 列表，仅显式点名可用。
+policy:
+  allow_implicit_invocation: false
