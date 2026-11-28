@@ -7,3 +7,4 @@
 - 校验：`npm ci && npm run check-frontmatter`；带 tests 的 skill 改完跑其测试
 - 本地试装：`npx skills add ~/Work/skills -g -a pi -s <name>`（CLI 支持本地路径）
 - 发布：整仓 tag；首推经 git-guard 门禁
+- `install.sh` 是唯一复现入口：要装进 `~/.agents/skills/` 的新件在这里加一段，锚点打印在末行

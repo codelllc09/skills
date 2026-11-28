@@ -3,9 +3,12 @@
 自建 agent skills，SKILL.md 标准，任何支持 Agent Skills 的 agent 可用。
 
 ```bash
-npx skills@latest add codelllc09/skills -a pi   # -a 换成 codex / cursor / …；省略则交互选择
-npx skills@latest update                         # 更新
+git clone https://github.com/codelllc09/skills && bash skills/install.sh   # 复现全部，重跑即更新
+npx skills@latest add codelllc09/skills -a pi                               # 只装本仓库的 skill
 ```
+
+`install.sh` 装到用户级 `~/.agents/skills/`（pi、Codex 共读）：① 本仓库全部 skill；② `pr`（mattpocock/skills）、Office 四件套（anthropics/skills）；③ `skill-creator`（openai/codex，稀疏拉取 + 4 处本地适配）；④ `tui-test`（microsoft/tui-test，按本机 CLI 版本钉 tag）。末行打印各源锚点。
+唯一例外：visualize（OpenAI 专有，仅本地）不在此仓。
 
 | skill | 用途 |
 |---|---|
