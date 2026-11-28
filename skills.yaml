@@ -23,6 +23,7 @@ sparse:
       - {file: SKILL.md, sed: 's#in `\$CODEX_HOME/skills`, or `~/\.codex/skills` when `CODEX_HOME` is unset\.#in `~/.agents/skills`.#'}
       - {file: SKILL.md, sed: 's#"\${CODEX_HOME:-\$HOME/\.codex}/skills"#`~/.agents/skills`#g'}
       - {file: scripts/quick_validate.py, sed: 's#allowed_properties = {"name", "description", "license", "allowed-tools", "metadata"}#allowed_properties = {"name", "description", "license", "allowed-tools", "metadata", "disable-model-invocation", "compatibility"}#'}
+      - {file: agents/openai.yaml, sed: '$s#$#\npolicy:\n  allow_implicit_invocation: false#'}   # 与 Codex 系统件同名：对 Codex 隐藏
 
 clone:
   - source: https://github.com/microsoft/tui-test.git
