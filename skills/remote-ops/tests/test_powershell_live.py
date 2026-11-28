@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """remote-ops skill PowerShell 主机 live 探针——固化 docs/powershell-hosts.md 的现行断言。
 
-默认不跑（要打真机 host-b）。opt-in：
-    REMOTE_LIVE_YOGA=1 python3 test_powershell_live.py
+默认不跑（要打真机）。opt-in——真机名与 staging 目录由 env 注入，不入库：
+    REMOTE_OPS_LIVE=1 REMOTE_OPS_LIVE_HOST=<真机别名> \
+    REMOTE_OPS_LIVE_STAGING_MSYS=<MSYS 路径> REMOTE_OPS_LIVE_STAGING_WIN=<Win 路径> \
+    python3 test_powershell_live.py
 
 覆盖：PSRP 车道（对象保真/中文免头/rc 语义）、ssh 兼容层三形态（GBK 解码/
 rc 尾缀/判错盲区/push+-File）、传输（嵌套目录/中文空格名往返）、计划任务
@@ -30,7 +32,7 @@ MSYS_STAGING = os.environ.get("REMOTE_OPS_LIVE_STAGING_MSYS", "/d/project-a")  #
 WIN_STAGING = os.environ.get("REMOTE_OPS_LIVE_STAGING_WIN", "D:/project-a")   # pwsh -File / Remove-Item 路径形态
 
 TAG = f"pi-live-{os.getpid()}"
-GATE = "REMOTE_LIVE_YOGA"
+GATE = "REMOTE_OPS_LIVE"
 
 
 def run(argv, stdin=None, timeout=120):
