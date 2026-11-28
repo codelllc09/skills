@@ -7,8 +7,7 @@ git clone https://github.com/codelllc09/skills && bash skills/install.sh   # 复
 npx skills@latest add codelllc09/skills -a pi                               # 只装本仓库的 skill
 ```
 
-`install.sh` 装到用户级 `~/.agents/skills/`（pi、Codex 共读）：① 本仓库全部 skill；② `pr`（mattpocock/skills）、Office 四件套（anthropics/skills）；③ `skill-creator`（openai/codex，稀疏拉取 + 4 处本地适配）；④ `tui-test`（microsoft/tui-test，按本机 CLI 版本钉 tag）。末行打印各源锚点。
-唯一例外：visualize（OpenAI 专有，仅本地）不在此仓。
+`install.sh` 按 `skills.yaml` 装到用户级 `~/.agents/skills/`（pi、Codex 共读）：清单在 yaml，注释掉或删掉条目即不装；末行打印各源锚点。默认清单：本仓库全部 skill、`pr`（mattpocock/skills）、Office 四件套（anthropics/skills）、`skill-creator`（openai/codex 稀疏拉取 + 4 处本地适配）、`tui-test`（microsoft/tui-test，按本机 CLI 版本钉 tag）。
 
 | skill | 用途 |
 |---|---|

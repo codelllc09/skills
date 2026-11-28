@@ -1,20 +1,34 @@
 #!/usr/bin/env bash
-# 新机复现入口：装齐本仓库 skill 与推荐的第三方 skill 到用户级 ~/.agents/skills/（pi、Codex 共读）
-# 用法: bash install.sh [agents]    agents 默认 pi；"*" 给所有检测到的 agent 建链
-# 更新 = 重跑本脚本。唯一例外：visualize（OpenAI 专有，仅本地）随 home repo 恢复，不在此仓。
+# 按 skills.yaml 装齐 skill：清单在 yaml，注释掉或删掉条目即不装；重跑即更新。用法: bash install.sh
+# 依赖：node/npm（npx skills CLI）、git、python3 + PyYAML。唯一不在此处的：无（visualize 等自建件在本仓库）。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-AGENTS="${1:-pi}"
-LOCK="$HOME/.agents/.skill-lock.json"
+CFG="$HERE/skills.yaml"
+PY="${PI_SKILLS_PY:-$( [ -x "$HOME/.virtualenvs/main/bin/python" ] && echo "$HOME/.virtualenvs/main/bin/python" || echo python3 )}"
+"$PY" -c 'import yaml' 2>/dev/null || { echo "需要 PyYAML：uv pip install --python $PY pyyaml" >&2; exit 2; }
+command -v npx >/dev/null || { echo "需要 node/npm（npx）" >&2; exit 2; }
 
-npx_install() {  # npx_install <source> [<skill>...]   不列 skill 则装该源全部；已装会重拷，故总是最新
-    local src=$1; shift
-    local args=(); for s in "$@"; do args+=(-s "$s"); done
-    npx -y skills add "$src" -g -y -a "$AGENTS" "${args[@]}"
-}
+# 清单 → 计划行（\x1f 分隔，保留空字段），bash 逐行执行
+PLAN="$(mktemp)"; trap 'rm -f "$PLAN"' EXIT
+"$PY" - "$CFG" "$HERE" <<'PY' > "$PLAN"
+import os, sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+here = sys.argv[2]
+US = "\x1f"
+print(US.join(["meta", cfg.get("agent", "pi"), os.path.expanduser(cfg.get("target", "~/.agents/skills"))]))
+for e in cfg.get("npx") or []:
+    src = e["source"]; src = os.path.join(here, src) if src.startswith(".") else src
+    print(US.join(["npx", src, " ".join(e.get("skills") or []), e.get("expect_license") or ""]))
+for e in cfg.get("sparse") or []:
+    print(US.join(["sparse", e["source"], e["path"], e["name"]]))
+    for p in e.get("patches") or []:
+        print(US.join(["patch", e["name"], p["file"], p["sed"]]))
+for e in cfg.get("clone") or []:
+    print(US.join(["clone", e["source"], e["name"], " ".join(e["tag_command"]), e.get("tag_regex") or ""]))
+PY
 
-# fetch_dir <git-url> <repo-内子目录> <目标目录> —— 稀疏拉取仓库子目录：只拉提交/树对象与该目录的 blob（整仓浅克隆 ~100 MB 时此处 ~2 MB）
+# fetch_dir <git-url> <repo-内子目录> <目标目录> —— 稀疏拉取：只拉提交/树对象与该目录的 blob（整仓浅克隆 ~100 MB 时此处 ~2 MB）
 #   来源 sha 写入 <目标>/.upstream 作锚点；上游已删的文件按清单求差后逐个删（显式路径）
 fetch_dir() {
     local url=$1 path=$2 dest=$3 tmp sha
@@ -30,32 +44,26 @@ fetch_dir() {
     rm -r "$tmp"
 }
 
-# 1 自有 skill：本检出即源（本地路径；他人克隆同理）
-npx_install "$HERE"
+AGENT=pi TARGET="$HOME/.agents/skills" ANCHORS=()
+while IFS=$'\x1f' read -r -a f <&3; do   # 计划走 FD 3：子进程（npx/git）吃不到循环的 stdin
+    case "${f[0]}" in
+    meta)   AGENT="${f[1]}"; TARGET="${f[2]}" ;;
+    npx)    src="${f[1]}"; skills="${f[2]:-}"; lic="${f[3]:-}"
+            args=(); for s in $skills; do args+=(-s "$s"); done
+            npx -y skills add "$src" -g -y -a "$AGENT" "${args[@]}" </dev/null
+            [ -z "$lic" ] || for s in $skills; do
+                grep -q "$lic" "$TARGET/$s/LICENSE.txt" 2>/dev/null || echo "警告: $s 的 LICENSE.txt 不含「$lic」，请人工核对" >&2
+            done ;;
+    sparse) fetch_dir "${f[1]}" "${f[2]}" "$TARGET/${f[3]}"; ANCHORS+=("${f[3]}=$(cut -d' ' -f2 "$TARGET/${f[3]}/.upstream" | cut -c1-12)") ;;
+    patch)  sed -i "${f[3]}" "$TARGET/${f[1]}/${f[2]}" ;;
+    clone)  url="${f[1]}"; name="${f[2]}"; read -r -a cmd <<< "${f[3]}"; regex="${f[4]:-}"
+            dest="$TARGET/$name"; ref=main
+            ver="$("${cmd[@]}" 2>/dev/null | grep -oE "$regex" | head -1 || true)"
+            [ -n "$ver" ] && git ls-remote --exit-code -q "$url" "refs/tags/$ver" >/dev/null 2>&1 && ref="$ver"
+            if [ -d "$dest/.git" ]; then git -C "$dest" fetch -q --depth 1 origin "$ref" && git -C "$dest" checkout -q --detach FETCH_HEAD
+            else git clone -q --depth 1 --branch "$ref" "$url" "$dest"; fi
+            ANCHORS+=("$name=$ref") ;;
+    esac
+done 3< "$PLAN"
 
-# 2 第三方 npx：pr（mattpocock/skills，MIT，上游无目录级 LICENSE）；Office 四件套（anthropics/skills，Apache-2.0）
-npx_install mattpocock/skills pr
-npx_install anthropics/skills docx xlsx pptx pdf
-for s in docx xlsx pptx pdf; do   # 许可守卫：上游改过一次许可，非 Apache 即告警
-    grep -q 'Apache License' "$HOME/.agents/skills/$s/LICENSE.txt" || echo "警告: $s 许可非 Apache-2.0，请人工核对 LICENSE.txt" >&2
-done
-
-# 3 skill-creator（openai/codex，Apache-2.0）：稀疏拉取 + 4 处本地适配（3 处 CODEX_HOME 路径 → ~/.pi/agent/skills；
-#   quick_validate 放行 pi 的 disable-model-invocation 与 spec 的 compatibility，上游只认 5 键）
-SC="$HOME/.agents/skills/skill-creator"
-fetch_dir https://github.com/openai/codex.git codex-rs/skills/src/assets/samples/skill-creator "$SC"
-sed -i -e 's#in `\$CODEX_HOME/skills`, or `~/\.codex/skills` when `CODEX_HOME` is unset\.#in `~/.pi/agent/skills`.#' \
-       -e 's#"\${CODEX_HOME:-\$HOME/\.codex}/skills"#`~/.pi/agent/skills`#g' "$SC/SKILL.md"
-sed -i 's#allowed_properties = {"name", "description", "license", "allowed-tools", "metadata"}#allowed_properties = {"name", "description", "license", "allowed-tools", "metadata", "disable-model-invocation", "compatibility"}#' "$SC/scripts/quick_validate.py"
-
-# 4 tui-test（microsoft/tui-test，MIT）：按本机 CLI 版本钉 tag 浅克隆；CLI 升级后重跑
-TT="$HOME/.agents/skills/tui-test"; TT_URL=https://github.com/microsoft/tui-test.git
-TT_V="$(tui-test --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
-if [ -n "$TT_V" ] && git ls-remote --exit-code -q "$TT_URL" "refs/tags/$TT_V" >/dev/null 2>&1; then TT_REF="$TT_V"; else TT_REF=main; fi
-if [ -d "$TT/.git" ]; then
-    git -C "$TT" fetch -q --depth 1 origin "$TT_REF" && git -C "$TT" checkout -q --detach FETCH_HEAD && echo "tui-test: 已更新到 $TT_REF"
-else
-    git clone -q --depth 1 --branch "$TT_REF" "$TT_URL" "$TT" && echo "tui-test: 已克隆 $TT_REF"
-fi
-
-echo "锚点: 自有 $(git -C "$HERE" rev-parse --short=12 HEAD)  第三方 $(grep -oE '"commit": "[0-9a-f]{12}' "$LOCK" | cut -d'"' -f4 | sort -u | tr '\n' ' ') skill-creator $(cut -d' ' -f2 "$SC/.upstream" | cut -c1-12) tui-test $TT_REF"
+echo "自有 $(git -C "$HERE" rev-parse --short=12 HEAD)  第三方 $(grep -oE '"commit": "[0-9a-f]{12}' "$(dirname "$TARGET")/.skill-lock.json" 2>/dev/null | cut -d'"' -f4 | sort -u | tr '\n' ' ') ${ANCHORS[*]}"

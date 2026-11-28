@@ -1,6 +1,6 @@
 ---
 name: visualize
-description: "可视化总入口，按任务选车道：①结构/概念图（架构、流程、时序、状态、ER、依赖、层级）→ Mermaid 代码块，或手绘 SVG 单页（可导 PNG，用于要求精美、品牌、进文档或 PPT 的场合）；②有真实数据要出图 → matplotlib/seaborn 静态图（PNG/PDF/SVG，论文与报告），要交互、模拟、UI mockup、地图、日历等 widget → 交互式 HTML。像素图走 imagegen；PPT 内图表走 pptx 的 addChart()。"
+description: "可视化总入口，按任务选车道：①结构/概念图（架构、流程、时序、状态、ER、依赖、层级）→ Mermaid 代码块，或手绘 SVG 单页（可导 PNG，用于要求精美、品牌、进文档或 PPT 的场合）；②有真实数据要出图 → matplotlib/seaborn 静态图（PNG/PDF/SVG，论文与报告），要交互、模拟、UI mockup、地图、日历等 widget → 交互式 HTML。像素图不在此；PPT 内图表走 pptx 的 addChart()。"
 license: MIT
 ---
 
@@ -12,7 +12,7 @@ license: MIT
 
 不归本 skill：
 
-- 照片、插画、纹理等像素图 → `imagegen`
+- 照片、插画、纹理等像素图 → 不归本 skill，靠宿主的生图能力（如 Codex 内置 `image_gen`）；宿主没有就直说
 - PPT 内的图表 → `pptx` 的 `addChart()`（原生图表）；PPT 没有原生形式的（如 Sankey）才由本 skill 出图
 - 要的是项目里的页面或组件（交付物）→ 在项目里做，不进本 skill
 

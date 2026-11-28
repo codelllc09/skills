@@ -1,0 +1,31 @@
+# install.sh 的安装清单：不想要的条目注释掉或删掉即不装。重跑 install.sh 即更新。
+#
+# 三种源：
+#   npx     用 skills CLI 装到用户级；skills 留空 = 该源全部；expect_license：装完检查 LICENSE.txt 含该字样，不含则告警
+#   sparse  稀疏拉取 GitHub 大仓的一个子目录；patches：装完对 file 依次执行 sed（单引号内不转义）
+#   clone   浅克隆并钉 tag：tag_command 的输出按 tag_regex 取版本号；仓库没有该 tag 则跟 main
+agent: pi                # 传 "*" 给所有检测到的 agent 建链
+target: ~/.agents/skills
+
+npx:
+  - source: .            # 本仓库全部 skill
+  - source: mattpocock/skills
+    skills: [pr]
+  - source: anthropics/skills
+    skills: [docx, xlsx, pptx, pdf]
+    expect_license: Apache License
+
+sparse:
+  - source: https://github.com/openai/codex.git
+    path: codex-rs/skills/src/assets/samples/skill-creator
+    name: skill-creator
+    patches:             # 本地适配：3 处路径改指 pi 可见的用户级目录；validator 放行 pi 的字段
+      - {file: SKILL.md, sed: 's#in `\$CODEX_HOME/skills`, or `~/\.codex/skills` when `CODEX_HOME` is unset\.#in `~/.agents/skills`.#'}
+      - {file: SKILL.md, sed: 's#"\${CODEX_HOME:-\$HOME/\.codex}/skills"#`~/.agents/skills`#g'}
+      - {file: scripts/quick_validate.py, sed: 's#allowed_properties = {"name", "description", "license", "allowed-tools", "metadata"}#allowed_properties = {"name", "description", "license", "allowed-tools", "metadata", "disable-model-invocation", "compatibility"}#'}
+
+clone:
+  - source: https://github.com/microsoft/tui-test.git
+    name: tui-test
+    tag_command: [tui-test, --version]
+    tag_regex: '[0-9]+\.[0-9]+\.[0-9]+'
