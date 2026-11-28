@@ -45,7 +45,7 @@ for a in "$@"; do
     *) REPOS+=("$a") ;;
   esac
 done
-[ "${#REPOS[@]}" -gt 0 ] || { echo "用法: $0 <repo-path>... [--staged] [--remove] | --emit-template 重建 git 模板"; exit 2; }
+[ "$EMIT" = 1 ] || [ "${#REPOS[@]}" -gt 0 ] || { echo "用法: $0 <repo-path>... [--staged] [--remove] [--refresh] | --emit-template 重建 git 模板"; exit 2; }
 [ -x "$GATE" ] || { echo "✗ hook 本体缺失或不可执行：$GATE"; exit 2; }
 
 # inject <file> <block> <mark-begin> —— 前置注入（幂等），返回 0=新装 1=已装 2=损坏
