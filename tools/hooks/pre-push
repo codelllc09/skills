@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# >>> privacy-gate (privacy-scrub) >>>
+_GG="${GIT_GUARD_HOME:-}"; [ -n "$_GG" ] || for _d in "$HOME/.agents/skills/git-guard" "$HOME/.pi/agent/skills/git-guard"; do [ -x "$_d/scripts/pre-push-privacy" ] && { _GG="$_d"; break; }; done
+[ -n "$_GG" ] || { echo "✗ privacy: 找不到 git-guard（pre-push-privacy），设 GIT_GUARD_HOME 指向其目录" >&2; exit 1; }
+"$_GG/scripts/pre-push-privacy" "$@" || exit 1
+# <<< privacy-gate (privacy-scrub) <<<

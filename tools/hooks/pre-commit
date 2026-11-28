@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# >>> privacy-staged (git-guard) >>>
+_GG="${GIT_GUARD_HOME:-}"; [ -n "$_GG" ] || for _d in "$HOME/.agents/skills/git-guard" "$HOME/.pi/agent/skills/git-guard"; do [ -x "$_d/scripts/pre-commit-staged" ] && { _GG="$_d"; break; }; done
+[ -n "$_GG" ] || { echo "✗ privacy: 找不到 git-guard（pre-commit-staged），设 GIT_GUARD_HOME 指向其目录" >&2; exit 1; }
+"$_GG/scripts/pre-commit-staged"  || exit 1
+# <<< privacy-staged (git-guard) <<<

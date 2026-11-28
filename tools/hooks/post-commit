@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# post-commit — 把每个提交追加进本地裸镜像（只增不删）
+# 装法：git config core.hooksPath tools/hooks
+# 容错：镜像不存在或同步失败只警告，绝不阻塞提交。
+set -uo pipefail
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+[ -x "$ROOT/tools/mirror.sh" ] || exit 0
+# 钩子期间 git 会注入 GIT_DIR/GIT_INDEX_FILE 等局部变量，带偏子进程
+while read -r _v; do unset "$_v" 2>/dev/null || true; done < <(git rev-parse --local-env-vars)
+"$ROOT/tools/mirror.sh" sync >/dev/null 2>&1 || true
+exit 0
