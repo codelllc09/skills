@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""remote-run — ssh/rsync/PSRP 收口包装。机制层，设计见 docs/remote-run-design.md。
+
+职责（仅三件）：校验别名在册、注入 ClearAllForwardings、落审计 JSONL。
+argv 零改写：remote argv（-- 之后）与 ssh 选项区（host 与 -- 之间）原样透传，
+wrapper flag（--allow-once）只在自己的区域被消化。转发检测是拒绝的依据，
+不是改写的依据。
+
+退出码：0 成功；2 用法错/不支持（含 write 对非 POSIX 远端 shell 的政策性拒绝）；3 不在册；4 需人工转发；其余 = 远端命令
+退出码透传（注意 2/3/4 与远端 rc 的命名空间重叠，以审计行的 cmd/argv 区分）。
+用法错误（用法/形状类 exit 2）不落审计：那是 agent 手抖，不是政策事件；
+一切政策性拒绝（不在册 3、转发 4、非 POSIX write 拒 2）必落审计；9 = write 远端备份失败。
+"""
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SKILL_DIR = Path(__file__).resolve().parent.parent
+REMOTE_JSON = Path(os.environ.get("REMOTE_JSON", Path.home() / ".config" / "remote-ops" / "hosts.json"))
+AUDIT = Path(os.environ.get("REMOTE_AUDIT", Path.home() / ".pi/agent/remote-run.jsonl"))
+SSH_BIN = os.environ.get("REMOTE_SSH_BIN", "ssh")
+RSYNC_BIN = os.environ.get("REMOTE_RSYNC_BIN", "rsync")
+PWSH_BIN = os.environ.get("REMOTE_PWSH_BIN", "pwsh")
+CLEAR = ["-o", "ClearAllForwardings=yes"]
+# ssh 转发/隧道类 flag（仅检查 ssh 选项区，不碰 remote argv）。三类：
+# 1) -L/-R/-D 端口转发（glued 形态如 -L9090:…、-vL）；
+# 2) -W/-J/-w 隧道等价（stdio 转发/ProxyJump/tun）——ClearAllForwardings
+#    不管辖 -J 子进程，必须自拒；glued 形态如 -Jjump 需前缀式匹配；
+# 3) -o 显式转发或中和兜底（LocalForward=/ClearAllForwardings= 等 Forward 族）。
+# 宁宽勿漏：1/2 类误报面 = 以这些字母结尾的自造参数值；1 类漏检由注入的
+# ClearAllForwardings 兜底，但 2/3 类它管不了，故必须自拒。
+FWD_RE = re.compile(r"^-[A-Za-z]*[LRD](?![A-Za-z])")
+TUNNEL_RE = re.compile(r"^-[A-Za-z]*[JWw]")
+
+USAGE = """用法:
+  remote-run exec [--allow-once] <host> [ssh-opts...] -- <remote argv...>  # ssh 透传
+      ssh-opts 位于 host 与 -- 之间，原样进入 ssh 选项区（如 -t -p 2222）
+  remote-run write [--allow-once] <host> <path>    # stdin 写入，先备份（仅 POSIX 远端 shell）
+  remote-run push [--allow-once] [--scp] <host> <local> <remote>   # rsync 上行（staging）
+      --scp 改走 scp 通道（远端无 rsync 的主机，如 Windows）
+  remote-run pull [--allow-once] [--scp] <host> <remote> <local>   # rsync 下行（工件回传）
+      --scp 同上
+  remote-run ps [--allow-once] <host> -- <remote scriptblock text...>  # PSRP-over-SSH
+      控制侧需 pwsh，目标侧需 sshd_config 配 powershell 子系统（-sshs）
+      对象/编码/退出码在协议层序列化，不经 sshd→PS5.1 翻译层；花括号须配对
+  remote-run note                                  # 输出 PI_SP_ENV_NOTES 判例行"""
+
+
+def die(code: int, msg: str) -> None:
+    print(f"remote-run: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def hosts_data() -> list:
+    try:
+        data = json.loads(REMOTE_JSON.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        die(2, f"清单不存在: {REMOTE_JSON}")
+    except json.JSONDecodeError as e:
+        die(2, f"清单损坏: {e}")
+    if not isinstance(data, dict) or not isinstance(data.get("hosts"), list) \
+            or not all(isinstance(h, dict) for h in data["hosts"]):
+        die(2, "清单形状不对：应为 {\"hosts\": [ {…}, … ]}")
+    return data["hosts"]
+
+
+def registered_hosts() -> set:
+    """可远程操作的主机名集合。ssh 为 null 的是本机条目（如 local），不入在册：
+    exec/write/ps/push/pull 一律 rc3，与 note 的 MANDATE 豁免对称（T5-tc3 F6）。"""
+    out = set()
+    for h in hosts_data():
+        if not h.get("ssh"):
+            continue
+        for key in ("alias", "ssh"):
+            if h.get(key):
+                out.add(h[key])
+    return out
+
+
+def audit(cmd: str, host: str, argv: list, rc: int, ms: int, note=None, ssh_opts=None) -> None:
+    line = json.dumps(
+        {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "cmd": cmd, "host": host,
+         "argv": argv, "rc": rc, "ms": ms, "note": note,
+         "ssh_opts": ssh_opts if ssh_opts is not None else []},
+        ensure_ascii=False,
+    )
+    try:
+        AUDIT.parent.mkdir(parents=True, exist_ok=True)
+        with AUDIT.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError as e:
+        print(f"remote-run: 审计写入失败（结果保留）: {e}", file=sys.stderr)
+
+
+def refuse(cmd: str, host: str, argv: list, code: int, note: str, msg: str, ssh_opts=None) -> None:
+    """拒绝也留痕：审计行先落，再退出。"""
+    audit(cmd, host, argv, code, 0, note, ssh_opts)
+    die(code, msg)
+
+
+def check_host(cmd: str, host: str, argv: list, allow_once: bool) -> "str | None":
+    """在册返回 None；不在册时审计并退出（allow-once 除外，返回 note）。"""
+    if host in registered_hosts():
+        return None
+    if allow_once:
+        print(f"remote-run: {host} 不在 hosts.json，--allow-once 放行本次", file=sys.stderr)
+        return "allow-once"
+    refuse(cmd, host, argv, 3, "refused:unregistered",
+           f"主机 {host} 未登记。在 hosts.json 加条目（模板 hosts.example.json），"
+           f"或 --allow-once 放行本次。")
+
+
+def run(argv: list) -> "tuple[int, int]":
+    t0 = time.monotonic()
+    p = subprocess.run(argv)
+    return p.returncode, int((time.monotonic() - t0) * 1000)
+
+
+def main() -> None:
+    args = sys.argv[1:]
+    if not args:
+        print(USAGE, file=sys.stderr)
+        sys.exit(2)
+
+    cmd = args[0]
+    rest = args[1:]
+    # wrapper flag 只在子命令与 <host> 之间被消化（当前仅 --allow-once）；
+    # host 后的 ssh 选项区、-- 之后的 remote argv 中的同名 token 原样透传，
+    # 不会误触发放行（review P1：越界扫描曾让远程参数意外绕过在册校验）
+    allow_once = False
+    use_scp = False
+    while rest and rest[0] in ("--allow-once", "--scp"):
+        if rest[0] == "--allow-once":
+            allow_once = True
+        else:
+            use_scp = True
+        rest = rest[1:]
+    if use_scp and cmd not in ("push", "pull"):
+        die(2, "--scp 仅适用于 push/pull")
+
+    if cmd == "exec":
+        host = rest[0] if rest else die(2, "exec 需要 <host>")
+        rest = rest[1:]
+        if "--" not in rest:
+            die(2, "argv 须以 -- 分隔（ssh 选项放 host 与 -- 之间）")
+        i = rest.index("--")
+        ssh_opts, remote = rest[:i], rest[i + 1:]
+        note = check_host(cmd, host, remote, allow_once)
+        # 转发/隧道检测（三类见上方注释）；-o 的值 token（含 Forward 字样）
+        # 一并扫：glued 与分离形态都覆盖，误报面 ≈ 0（仅 ssh 选项区）
+        fwd_hit = [a for a in ssh_opts
+                   if FWD_RE.match(a) or TUNNEL_RE.match(a) or "forward" in a.lower()]
+        if fwd_hit:
+            refuse(cmd, host, remote, 4, "refused:forwarding",
+                   f"ssh 选项区含转发/隧道类参数（{', '.join(fwd_hit)}）：需人工确认，"
+                   f"请在终端手动执行：\n  {' '.join([SSH_BIN, *ssh_opts, host, *remote])}",
+                   ssh_opts)
+        full = [SSH_BIN, *CLEAR, *ssh_opts, host, *remote]
+        rc, ms = run(full)
+        audit(cmd, host, remote, rc, ms, note, ssh_opts)
+        sys.exit(rc)
+
+    elif cmd == "write":
+        if len(rest) != 2:
+            die(2, "write 需要 <host> <path>，内容走 stdin")
+        host, path = rest
+        # 远程命令是 POSIX sh 语法；非 POSIX 远端 shell（如 PowerShell）会让
+        # "先备份"静默失效 —— fail-closed 拒绝（hosts.json 可选 shell 字段标记）。
+        for h in hosts_data():
+            if host in (h.get("alias"), h.get("ssh")) \
+                    and h.get("shell") not in (None, "posix", "sh", "bash", "dash", "ksh", "zsh"):
+                refuse(cmd, host, [path], 2, "refused:nonposix-shell",
+                       f"{host} 的远端 shell 非 POSIX（hosts.json shell={h.get('shell')}），"
+                       f"write 的备份语义无法保证。请改用 exec 手动写。")
+        note = check_host(cmd, host, [path], allow_once)
+        content = sys.stdin.buffer.read()
+        q = shlex.quote
+        # 备份失败（权限/只读文件系统等）阻断写入而非静默吞掉——"先备份"是契约；
+        # 文件不存在则跳过备份（新文件无源可备）。exit 9 区分备份失败。
+        remote_cmd = (f"if [ -e {q(path)} ]; then cp -p -- {q(path)} {q(path + '.bak')} "
+                      f"|| {{ echo 'remote-run: backup failed' >&2; exit 9; }}; fi; "
+                      f"cat > {q(path)}")
+        full = [SSH_BIN, *CLEAR, host, remote_cmd]
+        rc, ms = 0, 0
+        t0 = time.monotonic()
+        p = subprocess.run(full, input=content)
+        rc, ms = p.returncode, int((time.monotonic() - t0) * 1000)
+        audit(cmd, host, [path], rc, ms, note)
+        sys.exit(rc)
+
+    elif cmd == "note":
+        hosts = sorted({v for h in hosts_data()
+                        if h.get("ssh")  # null-ssh entries (local machine) are exempt anyway
+                        for v in (h.get("alias"), h.get("ssh")) if v})
+        print(f"MANDATE remote-ops: bare ssh/scp/rsync to [{', '.join(hosts)}] "
+              f"goes through `remote-run exec <host> -- ...` "
+              f"(registry check, forward-collision guard, audit)")
+        print("Exempt: git over ssh, ssh-keygen/add/agent, localhost, "
+              "ssh -O, raw IPs, unregistered hosts")
+        sys.exit(0)
+
+    elif cmd == "ps":
+        # PSRP-over-SSH 车道：本地 pwsh 经 Invoke-Command -HostName 执行远端
+        # scriptblock。对象/编码/退出码在协议层序列化，绕开 sshd→PS5.1 翻译层。
+        # 无 ssh 选项区（pwsh 自己拉起 ssh，无转发面可守）；scriptblock 花括号
+        # 须配对（嵌套允许，PS 代码本态即如此）。
+        pwsh = shutil.which(PWSH_BIN)
+        if not pwsh:
+            die(2, f"控制侧 pwsh 不可用（{PWSH_BIN}）：本车道需控制侧 PowerShell 7+，"
+                   f"且目标侧 sshd_config 配 powershell 子系统")
+        host = rest[0] if rest else die(2, "ps 需要 <host>")
+        body = rest[1:]
+        if not body or body[0] != "--":
+            die(2, "argv 须以 -- 分隔（后接远端 scriptblock 文本）")
+        script = " ".join(body[1:]).strip()
+        if not script:
+            die(2, "ps 需要远端 scriptblock 文本")
+        note = check_host(cmd, host, [script], allow_once)
+        inner = f"Invoke-Command -HostName {host} -ScriptBlock {{ {script} }}"
+        rc, ms = run([pwsh, "-NoProfile", "-Command", inner])
+        audit(cmd, host, [script], rc, ms, note)
+        sys.exit(rc)
+
+    elif cmd in ("push", "pull"):
+        if len(rest) != 3:
+            usage = "<host> <local> <remote>" if cmd == "push" else "<host> <remote> <local>"
+            die(2, f"{cmd} 需要 {usage}")
+        host, a, b = rest
+        # wrapper flag（--scp/--allow-once）只认 host 前的位置；落进位置槽说明
+        # 用户写错位置（如 pull host-b --scp x），静默当路径会无声丢失通道意图
+        # 且审计行看似合法（T4-F16），用法错拒绝不落审计
+        stray = [t for t in (host, a, b) if t in ("--scp", "--allow-once")]
+        if stray:
+            die(2, f"{cmd} 的 {' '.join(stray)} 只能放 host 前（wrapper 区），误入位置槽")
+        if cmd == "push":
+            local, remote = a, b
+            src, dst = local, f"{host}:{remote}"
+        else:
+            remote, local = a, b
+            src, dst = f"{host}:{remote}", local
+        note = check_host(cmd, host, [a, b], allow_once)
+        if use_scp:
+            full = [os.environ.get("REMOTE_SCP_BIN", "scp"), *CLEAR, "-r", src, dst]
+            aud = f"{cmd}-scp"
+        else:
+            full = [RSYNC_BIN, "-a", "-s", "-e", " ".join([SSH_BIN, *CLEAR]), src, dst]
+            aud = cmd
+        rc, ms = run(full)
+        audit(aud, host, [a, b], rc, ms, note)
+        sys.exit(rc)
+
+    else:
+        print(f"remote-run: 未知子命令: {cmd}", file=sys.stderr)
+        print(USAGE, file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

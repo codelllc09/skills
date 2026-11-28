@@ -1,0 +1,28 @@
+{
+	"updated": "YYYY-MM-DD",
+	"hosts": [
+		{
+			"alias": "示例-算力机",
+			"ssh": "<ssh config 里的 Host 别名；null=本机条目(不入 MANDATE,不可 exec)>",
+			"access": "key <私钥路径>;sudo 需密码,agent 不做系统级操作",
+			"os": "<发行版与内核>",
+			"cpu": "<核数>",
+			"ram": "<内存>",
+			"gpu": "<显卡与显存,无则留空——这是派活速判的依据字段>",
+			"disk": "<余量>",
+			"python": "<venv 路径与版本,若已部署>",
+			"staging": "<素材进/工件出的单一汇合目录>",
+			"network": "<外网条件:直连/需代理/仅内网,以及代理方式>",
+			"benchmarks": {
+				"<任务名>": "<数值不加引号>",
+				"tested": "YYYY-MM-DD"
+			},
+			"note": "<共享还是独占、占用纪律、常驻服务等>",
+			"shell": "<posix(缺省)/powershell——承重字段:write守卫与主机判定>",
+			"pwsh": "<pwsh 版本与路径,ps 车道前置;无则留空>",
+			"rsync": "<版本与通道注记(MSYS/D:/),无则留空>",
+			"role": "<定位,如:本机大本营/实验室算力机>"
+		}
+	],
+	"_约定": "不可达主机允许最小集 alias/ssh/access/note,复活后补全"
+}

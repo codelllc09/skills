@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# loupe — local pixel stats + offline OCR for one image (usage: ../SKILL.md).
+# Interpreter: $PI_LOUPE_PY → central uv venv → python3.
+set -euo pipefail
+here="$(cd -- "$(dirname -- "$0")" && pwd)"
+py="${PI_LOUPE_PY:-}"
+[ -x "$py" ] || py="$HOME/.virtualenvs/main/bin/python"
+[ -x "$py" ] || py="python3"
+exec "$py" "$here/analyze.py" "$@"

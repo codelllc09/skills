@@ -1,0 +1,14 @@
+# pi-loupe analyzer deps — install into the central venv:
+#   uv pip install -p ~/.virtualenvs/main/bin/python -r scripts/requirements.txt
+# Pins are deliberate: rapidocr output feeds the fixture corpus; an unpinned
+# upgrade silently changes OCR text and breaks score comparability. Bump pins
+# consciously and re-run tests/fixtures afterwards.
+#
+# `rapidocr-onnxruntime` is EOL (capped at PP-OCRv4); the `rapidocr` package
+# bundles PP-OCRv6 det+rec small models in the wheel (~31MB, fully offline).
+# Non-default tiers (v6-medium / v5-* / v4-mobile) download on first use.
+pillow>=13,<14
+rapidocr>=3.10,<4
+numpy>=2
+onnxruntime>=1.31,<2
+# RapidOCR installs opencv-python-headless for cv2.
