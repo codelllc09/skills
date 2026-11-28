@@ -1,0 +1,6 @@
+# seaborn 与 pandas：数据图车道（lanes/data-figure.md）的全部额外依赖
+# 安装到中央环境：uv pip install -p ~/.virtualenvs/main/bin/python -r <本文件>
+# matplotlib / numpy / scipy 中央环境已有，不重复列出
+seaborn
+pandas
+# 按需：statsmodels（回归诊断、时间序列）、pyarrow（parquet 读取）

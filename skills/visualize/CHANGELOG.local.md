@@ -1,0 +1,8 @@
+# Local sync log
+
+| Date | Upstream version | Changed files | Notes |
+|---|---|---|---|
+| 2026-11-09 | 1.0.89 (initial import) | all (verbatim) | SKILL.md host-adapted for pi; see NOTICE.md |
+| 2026-11-26 | 1.0.89 (no upstream change) | SKILL.md | Noise pass: explicit-trigger description, save-location rule, host-residue cleanup; see NOTICE.md |
+| 2026-11-26 | 1.0.89 + diagram-design 0cf73c3 | restructure | Merged into one skill: zh router SKILL.md + lanes/{mermaid,static-diagram,interactive}; upstream trees moved verbatim under vendor/ (SKILL.md → GUIDE.md); the earlier host patch is superseded by lanes/interactive.md |
+| 2026-11-29 | — | references/{interactive,charts}.md, scripts/render.py, NOTICE.md, SKILL.md, lanes/interactive.md | 专有上游件（Codex 插件 1.0.89）移除；交互车道指南、图表说明、渲染脚本改为中文自写；可公开（MIT） |

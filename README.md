@@ -17,6 +17,7 @@ npx skills@latest add codelllc09/skills -a pi                               # �
 | loupe | 单图本地像素统计 + 离线 OCR（RapidOCR），给无视觉或看不准的模型用 |
 | remote-ops | 远程设备清单与 ssh/rsync/scp 操作；主机清单在本机 `~/.config/remote-ops/hosts.json`，不入库 |
 | git-guard | 仓库守护：push 隐私门禁 hook、历史清洗、防灾加固、npm 发版 |
+| visualize | 可视化总入口：结构图（Mermaid / 手绘 SVG）、数据图（matplotlib）、交互 HTML 三车道 |
 
 第三方 skill 不在此仓；code-review 的来源致谢见其 NOTICE.md。
 
