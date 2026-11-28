@@ -41,7 +41,7 @@ license: MIT
 
 ## 参考与来源
 
-- `references/interactive.md`：交互页契约、设计系统、组合模式；`references/charts.md`：图表选型与实现。两者中文自写，一次读完再动手
+- `references/interactive.md`：交互页契约、设计系统、组合模式；`references/charts.md`：图表选型与实现；`charts-echarts.md`：ECharts 逐族 option。中文自写，一次读完再动手
 - `scripts/render.py`：fragment 包装成独立页，`--serve` 本地预览
 - `vendor/diagram-design/`：cathrynlavery/diagram-design v2.6.136（MIT，原样）。`references/type-*.md` 是 45 种图的版式，`scripts/` 是校验与导出
 - 来源细节：`NOTICE.md`；改动日志：`CHANGELOG.local.md`。data-figure 车道依赖清单在 `lanes/data-figure-requirements.txt`

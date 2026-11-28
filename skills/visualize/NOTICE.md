@@ -10,6 +10,7 @@
 ## 思路参考（未复制文本或代码）
 
 - OpenAI Codex 插件 `visualize` 1.0.89：fragment 契约与 sandbox 包装的思路。该插件为专有件，本仓库不含其任何文件。
+- Apache ECharts 6.1.0（Apache-2.0）：经 jsDelivr CDN 引用，本仓库不分发其文件
 - openai/codex `codex-rs/tui/assets/inline_visualization/`（Apache-2.0）：`scripts/render.py` 的设计令牌取向参考了其配色方向，未拷贝文件。
 
 ## 历史

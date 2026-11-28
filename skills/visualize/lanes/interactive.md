@@ -20,5 +20,5 @@
 ## 写页面前读什么
 
 - `<skill-dir>/references/interactive.md` 一次读完：外链策略、色彩、排印、控件、标签页与表格、图标、组合模式（状态记忆 / 模拟 / mockup / 地图 / 日历与火焰图 / 密集网格 / 总览插图）、无障碍
-- 有图表再读 `<skill-dir>/references/charts.md`：选型表与实现要点；优先手写 SVG，引库须钉版并注明
+- 有图表再读 `<skill-dir>/references/charts.md`（选型与实现要点）与 `charts-echarts.md`（ECharts 逐族 option、统一接线）；优先手写 SVG，引库须钉版并注明
 - 本文件只写 pi 适配与流程；设计细节不在此重复
