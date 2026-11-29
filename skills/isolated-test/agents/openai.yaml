@@ -1,0 +1,3 @@
+# 隔离验证面向 pi 触发；Codex 自带 OS 沙箱与审批，暂不需要本 skill。对 Codex 隐藏，仅显式点名可用。
+policy:
+  allow_implicit_invocation: false
