@@ -24,6 +24,7 @@ npx skills@latest add codelllc09/skills -a pi                               # �
 原件不入本仓，只记装法。
 
 - pr：写 PR 描述；来自 mattpocock/skills，npx 装
+- leaferjs：Canvas 2D 图形应用（无限画布、海报/图形编辑器、分镜、小游戏）的开发指南、API 与插件索引、官方示例；来自 leaferjs/leafer-ai，npx 装
 - docx · xlsx · pptx · pdf：Word / Excel / PPT / PDF 读写；来自 anthropics/skills，npx 装
 - skill-creator †：新建与体检 skill；来自 openai/codex，稀疏拉取后打 4 处本地适配
 - tui-test：终端 TUI 应用的控制与测试；来自 microsoft/tui-test，按本机 CLI 版本钉 tag 克隆

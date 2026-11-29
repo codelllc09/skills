@@ -11,6 +11,8 @@ npx:
   - source: .            # 本仓库全部 skill
   - source: mattpocock/skills
     skills: [pr]
+  - source: leaferjs/leafer-ai   # Canvas 2D 图形应用；11 MB 文档+示例，按需读取
+    skills: [leaferjs]
   - source: anthropics/skills
     skills: [docx, xlsx, pptx, pdf]
     expect_license: Apache License
