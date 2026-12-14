@@ -8,6 +8,13 @@ pattern = 内置 baseline + 配置(~/.pi/agent/privacy-scan.json) 的 identityRe
 """
 import argparse, json, os, re, subprocess, sys
 
+sys.dont_write_bytecode = True
+
+try:
+    from public_fork_baseline import filter_public_fork_findings
+except Exception:
+    filter_public_fork_findings = None
+
 BINARY_EXTS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".png", ".jpg", ".jpeg",
                ".gif", ".webp", ".bmp", ".ico", ".pdf", ".zip", ".gz", ".tgz", ".bz2",
                ".ttf", ".otf", ".woff", ".woff2", ".pyc", ".so", ".bin", ".wav"}
@@ -51,6 +58,18 @@ def allowed(m, allow_re, allowed_emails):
         return True
     return any(a.fullmatch(m) or a.search(m) for a in allow_re)
 
+def apply_public_baseline(findings, repo, remote, cfg, notes):
+    if not findings or filter_public_fork_findings is None:
+        return findings
+    kept, used = filter_public_fork_findings(findings, repo, remote, cfg)
+    if used:
+        baseline, allowed = used
+        note = (f"public upstream baseline: {baseline.parent_full_name} "
+                f"({baseline.parent_ref}) allowed {allowed} finding(s)")
+        notes.append(note)
+        print(f"# {note}", file=sys.stderr)
+    return kept
+
 def unquote_path(p):
     """还原 git diff 对非 ASCII/含空格路径的 C 风格引号转义（\303\251 → é）。"""
     if len(p) >= 2 and p[0] == p[-1] == '"':
@@ -80,6 +99,7 @@ def main():
     ap.add_argument("--staged", action="store_true", help="回归检查：只扫暂存区(git diff --cached)，commit 前用")
     ap.add_argument("--push", action="store_true", help="push 门禁：自动解析 @{upstream}..HEAD 增量扫描待推送提交")
     ap.add_argument("--msg-file", default=None, help="commit-msg 门禁：只扫该文本文件（提交信息落库前审查）")
+    ap.add_argument("--remote", default=None, help="push 远端名（仅对该远端启用已确认公开 fork 的上游基线）")
     a = ap.parse_args()
     repo = os.path.expanduser(a.repo)
     if not os.path.isdir(os.path.join(repo, ".git")):
@@ -88,6 +108,14 @@ def main():
     cfg = load_config(a.config)
     pats, allow, allowed_emails = compile_patterns(cfg)
     findings, notes = [], []
+    baseline_remote = a.remote
+    if baseline_remote is None and a.push:
+        br = git(repo, "branch", "--show-current").strip()
+        if br:
+            r = subprocess.run(["git", "-C", repo, "config", "--get", f"branch.{br}.remote"],
+                               capture_output=True, text=True)
+            if r.returncode == 0 and r.stdout.strip() and r.stdout.strip() != ".":
+                baseline_remote = r.stdout.strip()
 
     if a.msg_file:  # commit-msg 门禁：提交信息落库前审查（绝对路径/敏感串/身份串）
         try:
@@ -95,6 +123,7 @@ def main():
         except OSError as e:
             print(f"cannot read msg file: {e}", file=sys.stderr); return 2
         scan_text(text, "commit-msg", pats, allow, allowed_emails, findings)
+        findings = apply_public_baseline(findings, repo, baseline_remote, cfg, notes)
         high = sum(1 for f in findings if f["sev"] == "high")
         for f in findings:
             print(f"[{f['sev'].upper():4}] {f['kind']:20} {f['match'][:60]!r} @ commit-msg")
@@ -113,6 +142,7 @@ def main():
                 cur = p[2:] if p.startswith("b/") else p
             elif hunk.startswith("+"):
                 scan_text(hunk[1:], cur, pats, allow, allowed_emails, findings)
+        findings = apply_public_baseline(findings, repo, baseline_remote, cfg, notes)
         high = sum(1 for f in findings if f["sev"] == "high")
         for f in findings:
             print(f"[{f['sev'].upper():4}] {f['kind']:20} {f['match'][:60]!r} @ {f['where']}")
@@ -215,6 +245,7 @@ def main():
                 except OSError:
                     pass
 
+    findings = apply_public_baseline(findings, repo, baseline_remote, cfg, notes)
     high = sum(1 for f in findings if f["sev"] == "high")
     low = len(findings) - high
     if a.json:

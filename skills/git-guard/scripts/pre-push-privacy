@@ -87,16 +87,17 @@ while read -r lref lsha rref rsha; do
   if [ "$rsha" = "$Z40" ]; then NEWREF=1; NEWREF_REF="$lref"; fi
 done <<< "$REFS"
 
+PUSH_REMOTE="${1:-origin}"
 RC=0
 if [ "$NEWREF" = 1 ]; then
   echo "· privacy-gate: 新 ref（$NEWREF_REF）→ 全量扫描"
-  timeout "$TIMEOUT" python3 "$SCAN" . --config "$CFG" || RC=1
+  timeout "$TIMEOUT" python3 "$SCAN" . --config "$CFG" --remote "$PUSH_REMOTE" || RC=1
 else
   while read -r lref lsha rref rsha; do
     [ -n "${lsha:-}" ] || continue
     [ "$lsha" = "$Z40" ] && continue
     echo "· privacy-gate: 增量 ${rsha:0:8}..${lsha:0:8}（$lref）"
-    timeout "$TIMEOUT" python3 "$SCAN" . --config "$CFG" --since "$rsha" || RC=1
+    timeout "$TIMEOUT" python3 "$SCAN" . --config "$CFG" --remote "$PUSH_REMOTE" --since "$rsha" || RC=1
   done <<< "$REFS"
 fi
 [ "$RC" = 0 ] || { echo "✗ privacy-gate: 有发现（或扫描超时 ${TIMEOUT}s），push 被拦——处置见 git-guard（references/full-scan.md）"; gate_log BLOCK "$ROOT 有发现/超时"; exit 1; }

@@ -55,3 +55,4 @@ metadata:
 - 不动 npm 账号设置、不建 token、不 unpublish（详见 [npm-publish.md §3](references/npm-publish.md)）
 - 误报放行走配置 `allowRegex`（经用户确认后），**绝不删 baseline pattern**；私有远端默认同样要查；
   **白名单/allowRegex 写入须用户拍板**：agent 先给判断与理由，不得自行放行（详见 full-scan.md 硬约束）
+- 已确认是**他人维护的公开 GitHub 仓库的 fork** 时，扫描器按次放行精确匹配且已存在于公网父仓历史/树中的串（邮箱、路径等）；不写全局 allowRegex，确认失败、父仓私有或我们能维护父仓时不启用。
