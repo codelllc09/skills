@@ -28,6 +28,7 @@ if [ -n "$FROM" ]; then
 	TIME=""; PLATFORM=""; KERNEL=""; KREL=""; USER_V=""; HOME_V=""; HOME_ENTRIES=""; HOME_WRITABLE=""
 	CWD=""; WORKSPACE=""; PID1=""; ROOTFS=""; ENV=""; BWRAP=""; SOCAT=""; PODMAN=""; VIRSH=""; EGRESS=""
 	while IFS= read -r line; do
+		line=${line%$'\r'}
 		case "$line" in ''|'#'*) continue ;; esac
 		k=${line%%=*}
 		v=${line#*=}
