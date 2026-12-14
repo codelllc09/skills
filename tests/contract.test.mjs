@@ -67,6 +67,22 @@ for (const [file, tier, rc] of psCases) {
 	});
 }
 
+test("probe.sh rejects Windows-native live probe", { skip: process.platform !== "win32" ? "windows only" : bashOk ? false : "bash not found" }, () => {
+	const r = run("bash", [sh]);
+	assert.equal(r.status, 2, r.stdout + r.stderr);
+	assert.match(r.stderr, /probe\.ps1/);
+});
+
+test("check-deps.sh marks Windows-native tiers unsupported", { skip: process.platform !== "win32" ? "windows only" : bashOk ? false : "bash not found" }, () => {
+	const r = run("bash", [checkDeps, "--tier", "L1"]);
+	assert.equal(r.status, 1, r.stdout + r.stderr);
+	assert.match(r.stdout, /platform=windows/);
+	assert.match(r.stdout, /L1=unsupported:windows-native/);
+	const r2 = run("bash", [checkDeps]);
+	assert.equal(r2.status, 0, r2.stderr);
+	assert.match(r2.stdout, /L1=unsupported:windows-native/);
+});
+
 test("probe.ps1 rejects a bad tier", { skip: ps ? false : "PowerShell not found" }, () => {
 	assert.equal(run(ps.cmd, [...ps.prefix, "-File", ps1, "-From", fixture("windows-host.txt"), "-Expect", "XX"]).status, 2);
 });

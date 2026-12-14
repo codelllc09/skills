@@ -38,11 +38,11 @@
 
 ```bash
 S=<skill-dir>/vendor/diagram-design
-python3 $S/scripts/self_check.py <file.html>                                              # 无三方依赖
+python3 $S/scripts/self_check.py <file.html>                                              # 无三方依赖（Windows 用 python）
 ~/.virtualenvs/main/bin/python $S/scripts/export_png.py <file.html> <out.png> [scale]   # 需 playwright
 ~/.virtualenvs/main/bin/python $S/scripts/export_svg.py [--system-fonts] <file.html> [out.svg]
 ```
 
-- 系统 `python3` 没有 playwright，导出必须用中央环境解释器
+- 系统 Python 没有 playwright，导出必须用带 playwright 的解释器（Linux 中央环境 `~/.virtualenvs/main/bin/python`，Windows 为 `~/.virtualenvs/main/Scripts/python.exe` 或带包的解释器）
 - 导出只在用户要图时做；尺寸预设（16:9、A4 横向等）见 `references/output-spec.md`，导出细节见 `references/export.md`
-- 导入 draw.io、Mermaid、Excalidraw：`references/import-*.md` 加 `scripts/*_extract.py`，只提取内容不照搬坐标
+- 导入 draw.io、Mermaid、Excalidraw：`references/import-*.md` 加 `scripts/*_extract.py`（Windows 用 `python` 运行），只提取内容不照搬坐标

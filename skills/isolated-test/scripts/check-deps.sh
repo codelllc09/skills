@@ -21,6 +21,14 @@ if [ "$platform" = linux ]; then
 	fi
 fi
 echo "platform=$platform"
+if [ "$platform" = windows ]; then
+	for t in L1 L2 L3 L4; do
+		[ -n "$TIER" ] && [ "$TIER" != "$t" ] && continue
+		echo "$t=unsupported:windows-native"
+	done
+	[ -n "$TIER" ] && exit 1
+	exit 0
+fi
 
 need() { command -v "$1" >/dev/null 2>&1; }
 tmo() { if need timeout; then timeout 5 "$@"; else "$@"; fi; }

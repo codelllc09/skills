@@ -8,11 +8,20 @@
 # 环境变量（测试用）：PRIVACY_SCAN / PRIVACY_CFG；退出码：0 放行；1 拦截。
 # 绕过：git commit --no-verify——绕过即回到自律。
 set -uo pipefail
+case "${OSTYPE:-}" in msys*|cygwin*) export PYTHONUTF8="${PYTHONUTF8:-1}" ;; esac
+
+PY="${PRIVACY_PY:-}"
+if [ -z "$PY" ]; then
+  for cand in python3 python py; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then PY="$cand"; break; fi
+  done
+fi
 
 SCAN="${PRIVACY_SCAN:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scan_history.py}"
 CFG="${PRIVACY_CFG:-$HOME/.pi/agent/privacy-scan.json}"
 MSGF="${1:-}"
 [ -f "$SCAN" ] || { echo "✗ privacy-msg: 扫描器缺失（$SCAN），拒绝放行"; exit 1; }
+[ -n "$PY" ] || { echo "✗ privacy-msg: 找不到可用的 Python（python3/python/py）"; exit 1; }
 [ -f "$MSGF" ] || { echo "✗ privacy-msg: 未收到 message 文件"; exit 1; }
 
 # ── 格式门禁（Conventional Commits）──
@@ -30,7 +39,7 @@ fi
 
 # ── 隐私门禁（同一套 pattern）──
 
-if python3 "$SCAN" . --msg-file "$MSGF" --config "$CFG"; then
+if "$PY" "$SCAN" . --msg-file "$MSGF" --config "$CFG"; then
   exit 0
 fi
 echo "✗ privacy-msg: 提交信息含敏感命中（绝对路径/身份串/token），commit 被拦——"

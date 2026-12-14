@@ -13,6 +13,14 @@ import sys
 import webbrowser
 from pathlib import Path
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
+
 TOKENS = ("--bg:#f7f7f5;--surface:#ffffff;--ink:#1f2328;--ink-2:#59636e;--line:#d9dce0;"
           "--accent:#0969da;--accent-2:#bf8700;--ok:#1a7f37;--warn:#9a6700;--err:#cf222e")
 CSP = ("default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; "

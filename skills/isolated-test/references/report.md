@@ -16,6 +16,8 @@
 - 清理：<临时目录 / 容器 / 快照已删>
 ```
 
+Windows 原生：整机写 `platform=windows env=vm|hyperv|windows-sandbox`（L4 流程）；Sandboxie-Plus 或未隔离写 `platform=windows env=windows-host` 并注明。详见 [platform-windows.md](platform-windows.md)。
+
 ## 判定
 
 - 缺档位或缺断言 → 不算完成。

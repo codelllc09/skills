@@ -13,8 +13,17 @@
 #
 # 五道关：工作区洁净 → 镜像覆盖 HEAD → 时间戳 bundle → 路徑清单四类校验 → 事后非空判定
 set -uo pipefail
+case "${OSTYPE:-}" in msys*|cygwin*) export PYTHONUTF8="${PYTHONUTF8:-1}" ;; esac
+
+PY="${PRIVACY_PY:-}"
+if [ -z "$PY" ]; then
+  for cand in python3 python py; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then PY="$cand"; break; fi
+  done
+fi
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "不在 git 仓库内"; exit 1; }
+[ -n "$PY" ] || { echo "✗ 找不到可用的 Python（python3/python/py），中止"; exit 1; }
 cd "$ROOT" || exit 1
 MIRROR="$ROOT/tools/mirror.sh"
 
@@ -59,7 +68,7 @@ B_COMMITS="$(git rev-list --all --count)"; B_FILES="$(git ls-files | wc -l)"
 echo "  改写前：$B_COMMITS 个提交｜$B_FILES 个跟蹤文件"
 
 say "④ 路徑清单校验"
-python3 - "$ROOT" "${ARGS[@]}" <<'PY'
+"$PY" - "$ROOT" "${ARGS[@]}" <<'PY'
 import os, subprocess, sys
 root, argv = sys.argv[1], sys.argv[2:]
 files, i = [], 0

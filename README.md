@@ -9,6 +9,8 @@ npx skills@latest add codelllc09/skills -a pi                               # �
 
 `install.sh` 按 `skills.yaml` 装到用户级 `~/.agents/skills/`（pi、Codex 共读）：清单在 yaml，注释掉或删掉条目即不装；末行打印各源锚点。标 † 的对 Codex 隐藏（Codex 自带同类能力），仅显式点名可用。
 
+Windows：先装 Git for Windows（pi 原生 Windows 的 bash 工具默认用 Git Bash）；用 `bash skills/install.sh`，或 `powershell -ExecutionPolicy Bypass -File skills/install.ps1`（薄包装，只转调 `install.sh`）。Python 脚本自动探测 `python3`/`python`/`py`。
+
 ## 本仓库包含以下 skill
 
 - code-review †：对指定改动做只读、缺陷优先的审查，返回全部可执行发现

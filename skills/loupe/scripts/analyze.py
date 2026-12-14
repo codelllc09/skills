@@ -24,6 +24,14 @@ import sys
 from colorsys import rgb_to_hsv
 from pathlib import Path
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
+
 try:
     import numpy as np
     from PIL import Image, ImageOps

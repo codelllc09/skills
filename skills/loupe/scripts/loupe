@@ -4,6 +4,16 @@
 set -euo pipefail
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 py="${PI_LOUPE_PY:-}"
-[ -x "$py" ] || py="$HOME/.virtualenvs/main/bin/python"
-[ -x "$py" ] || py="python3"
+if [ -n "$py" ] && ! [ -x "$py" ] && ! command -v "$py" >/dev/null 2>&1; then py=""; fi
+if [ -z "$py" ]; then
+  for c in "$HOME/.virtualenvs/main/bin/python" "$HOME/.virtualenvs/main/Scripts/python.exe"; do
+    [ -x "$c" ] && { py="$c"; break; }
+  done
+fi
+if [ -z "$py" ]; then
+  for c in python3 python py; do
+    if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys' >/dev/null 2>&1; then py="$c"; break; fi
+  done
+fi
+[ -n "$py" ] || { echo "loupe: 找不到可用的 Python（设 PI_LOUPE_PY 或安装 python3/python）" >&2; exit 3; }
 exec "$py" "$here/analyze.py" "$@"

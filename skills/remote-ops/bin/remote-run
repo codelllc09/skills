@@ -21,6 +21,14 @@ import sys
 import time
 from pathlib import Path
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
+
 SKILL_DIR = Path(__file__).resolve().parent.parent
 REMOTE_JSON = Path(os.environ.get("REMOTE_JSON", Path.home() / ".config" / "remote-ops" / "hosts.json"))
 AUDIT = Path(os.environ.get("REMOTE_AUDIT", Path.home() / ".pi/agent/remote-run.jsonl"))

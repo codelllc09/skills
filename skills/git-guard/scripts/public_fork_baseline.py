@@ -25,6 +25,8 @@ def _git(repo, *args, timeout=60):
             ["git", "-C", repo, *args],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -71,6 +73,8 @@ def _gh_api(endpoint):
             ["gh", "api", "--cache", "1h", endpoint],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=20,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -114,10 +118,10 @@ def _parent_ref(repo, remote):
 
 
 def _configured_remotes(cfg, repo):
-    repo_real = os.path.realpath(repo)
+    repo_real = os.path.normcase(os.path.realpath(repo))
     for value in (cfg.get("repos") or {}).values():
         path = os.path.expanduser(str(value.get("path", "")))
-        if path == repo or (path and os.path.realpath(path) == repo_real):
+        if path and (path == repo or os.path.normcase(os.path.realpath(path)) == repo_real):
             return list(value.get("remotes") or [])
     return []
 

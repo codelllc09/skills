@@ -2,10 +2,19 @@
 # 按 skills.yaml 装齐 skill：清单在 yaml，注释掉或删掉条目即不装；重跑即更新。用法: bash install.sh
 # 依赖：node/npm（npx skills CLI）、git、python3 + PyYAML。唯一不在此处的：无（visualize 等自建件在本仓库）。
 set -euo pipefail
+case "${OSTYPE:-}" in msys*|cygwin*) export PYTHONUTF8="${PYTHONUTF8:-1}" ;; esac
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CFG="$HERE/skills.yaml"
-PY="${PI_SKILLS_PY:-$( [ -x "$HOME/.virtualenvs/main/bin/python" ] && echo "$HOME/.virtualenvs/main/bin/python" || echo python3 )}"
+PY="${PI_SKILLS_PY:-}"
+if [ -z "$PY" ]; then
+  for cand in "$HOME/.virtualenvs/main/bin/python" "$HOME/.virtualenvs/main/Scripts/python.exe" python3 python py; do
+    if { [ -x "$cand" ] || command -v "$cand" >/dev/null 2>&1; } && "$cand" -c 'import sys' >/dev/null 2>&1; then
+      PY="$cand"; break
+    fi
+  done
+fi
+[ -n "$PY" ] || PY="python3"
 "$PY" -c 'import yaml' 2>/dev/null || { echo "需要 PyYAML：uv pip install --python $PY pyyaml" >&2; exit 2; }
 command -v npx >/dev/null || { echo "需要 node/npm（npx）" >&2; exit 2; }
 
@@ -13,6 +22,8 @@ command -v npx >/dev/null || { echo "需要 node/npm（npx）" >&2; exit 2; }
 PLAN="$(mktemp)"; trap 'rm -f "$PLAN"' EXIT
 "$PY" - "$CFG" "$HERE" <<'PY' > "$PLAN"
 import os, sys, yaml
+if sys.platform == "win32":
+    sys.stdout.reconfigure(newline="\n")
 cfg = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
 here = sys.argv[2]
 US = "\x1f"
@@ -46,6 +57,7 @@ fetch_dir() {
 
 AGENT=pi TARGET="$HOME/.agents/skills" ANCHORS=()
 while IFS=$'\x1f' read -r -a f <&3; do   # 计划走 FD 3：子进程（npx/git）吃不到循环的 stdin
+    [ "${#f[@]}" -gt 0 ] && f[$(( ${#f[@]} - 1 ))]="${f[$(( ${#f[@]} - 1 ))]%$'\r'}"
     case "${f[0]}" in
     meta)   AGENT="${f[1]}"; TARGET="${f[2]}" ;;
     npx)    src="${f[1]}"; skills="${f[2]:-}"; lic="${f[3]:-}"

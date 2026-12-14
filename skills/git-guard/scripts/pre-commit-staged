@@ -8,15 +8,24 @@
 # 环境变量（测试用）：PRIVACY_SCAN / PRIVACY_CFG；退出码：0 放行；1 拦截。
 # 绕过：git commit --no-verify——绕过即回到自律。
 set -uo pipefail
+case "${OSTYPE:-}" in msys*|cygwin*) export PYTHONUTF8="${PYTHONUTF8:-1}" ;; esac
+
+PY="${PRIVACY_PY:-}"
+if [ -z "$PY" ]; then
+  for cand in python3 python py; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then PY="$cand"; break; fi
+  done
+fi
 
 SCAN="${PRIVACY_SCAN:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scan_history.py}"
 CFG="${PRIVACY_CFG:-$HOME/.pi/agent/privacy-scan.json}"
 [ -f "$SCAN" ] || { echo "✗ privacy-staged: 扫描器缺失（$SCAN），拒绝放行"; exit 1; }
+[ -n "$PY" ] || { echo "✗ privacy-staged: 找不到可用的 Python（python3/python/py）"; exit 1; }
 
 # 空暂存区（如 --allow-empty 提交）没有可扫内容，直接放行
 [ -n "$(git diff --cached --name-only 2>/dev/null)" ] || exit 0
 
-if python3 "$SCAN" . --staged --config "$CFG"; then
+if "$PY" "$SCAN" . --staged --config "$CFG"; then
   echo "✓ privacy-staged: 暂存区零发现"
   exit 0
 fi

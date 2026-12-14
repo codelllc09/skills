@@ -12,9 +12,9 @@
 
 1. 写 fragment，不是整页：无 doctype、html、head、body；字面量标记，不放进 Python、JS 或 shell 字符串；根元素唯一 id，用 `document.getElementById` 取根；不用 fetch、XHR、WebSocket；小于 1 MB；静态资源只用 CSP 允许的 CDN（清单见 `references/interactive.md` §1）
 2. 落盘按全局规则；fragment 与渲染页都保留；文件名 ASCII 小写连字符
-3. 渲染：`python3 <skill-dir>/scripts/render.py <fragment 绝对路径> <out.html 绝对路径>`；要看效果加 `--serve`
+3. 渲染：`python3`（Windows 用 `python`）`<skill-dir>/scripts/render.py <fragment 绝对路径> <out.html 绝对路径>`；要看效果加 `--serve`
 4. 验证：渲染成功；JS 无未定义标识符，查询的元素存在，主交互能改变画面；必要时用 Playwright 截图自查。没看过渲染就不写「已验证」
-5. 汇报：产物路径写成 `[文件名](file:///绝对路径)` 链接，加一句结论；用户说现在就看就 `xdg-open`
+5. 汇报：产物路径写成 `[文件名](file:///绝对路径)` 链接（Windows 写 `file:///C:/...`），加一句结论；用户说现在就看就 `xdg-open`（Windows 用默认浏览器或 `start`）
 6. 中文页面：fragment 根元素加 `lang="zh-CN"`，并在根上覆盖 `--font-sans: "Open Sans", "Noto Sans CJK SC", sans-serif` 与 `--font-mono: "Noto Sans Mono", "Noto Sans Mono CJK SC", monospace`；vendor 默认栈没有 Han 面，不覆盖时 Chromium 可能选到 JP/TC 字形
 
 ## 写页面前读什么

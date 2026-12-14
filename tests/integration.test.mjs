@@ -69,6 +69,6 @@ test("L3 live: container", { skip: needLinux || !image || !l3podman ? "set ISO_T
 	assert.match(r.stdout, /RESULT=PASS tier=L3/);
 });
 
-test("check-deps L1 is available", { skip: !bashOk ? "bash not found" : false }, () => {
+test("check-deps L1 is available", { skip: process.platform === "win32" ? "windows uses probe.ps1" : !bashOk ? "bash not found" : false }, () => {
 	assert.equal(run("bash", [checkDeps, "--tier", "L1"]).status, 0);
 });

@@ -107,7 +107,7 @@ git log --all --format=%h -S"<旧串>" | wc -l
 # ② 全史逐提交 grep：应为空
 git rev-list --all | while read c; do git grep -lE "<模式>" "$c" 2>/dev/null; done | sort -u
 # ③ 扫描器全史：应只剩白名单命中
-python3 <skill>/scripts/scan_history.py <repo>
+python3 <skill>/scripts/scan_history.py <repo>   # Windows 用 python
 ```
 
 再确认 tag 数量不变（filter-repo 会重建附注 tag）。

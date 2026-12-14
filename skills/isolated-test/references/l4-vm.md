@@ -1,6 +1,6 @@
 # L4：libvirt/qemu VM
 
-唯一能提供独立内核、GUI、GPU 的档位；也是最贵的一档。
+唯一能提供独立内核、GUI、GPU 的档位；也是最贵的一档。Windows 原生 VM/Sandbox 路线见 [platform-windows.md](platform-windows.md)。
 
 ## 复用既有测试机（优先）
 

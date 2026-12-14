@@ -3,12 +3,21 @@
 # 装法：git config core.hooksPath tools/hooks
 # 绕过：git commit --no-verify（并在提交信息说明理由；静默跳过即违纪）
 set -uo pipefail
+case "${OSTYPE:-}" in msys*|cygwin*) export PYTHONUTF8="${PYTHONUTF8:-1}" ;; esac
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 cd "$ROOT" || exit 0
 while read -r _v; do unset "$_v" 2>/dev/null || true; done < <(git rev-parse --local-env-vars)
 [ -f tools/check.py ] || [ -f tools/check_consistency.py ] || exit 0
 CK="tools/check.py"; [ -f "$CK" ] || CK="tools/check_consistency.py"
-if ! python3 "$CK" >/tmp/precommit-check.log 2>&1; then
+PY=""
+for cand in python3 python py; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then PY="$cand"; break; fi
+done
+if [ -z "$PY" ]; then
+  echo "✗ pre-commit：找不到可用的 Python（python3/python/py）"
+  exit 1
+fi
+if ! "$PY" "$CK" >/tmp/precommit-check.log 2>&1; then
   echo "✗ pre-commit：门禁未过（详 /tmp/precommit-check.log）"
   grep -E '^\[✗\]' /tmp/precommit-check.log | sed 's/^/    /'
   echo "  绕过：git commit --no-verify（需在提交信息说明理由）"

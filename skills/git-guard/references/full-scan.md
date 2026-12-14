@@ -16,12 +16,12 @@ blob、提交信息、作者身份、tag、悬空对象，一个都不放过。�
 例行 push 门禁由 pre-push hook 自动执行（部署见 SKILL.md 速查）：
 已登记仓 + 已登记远端 → 增量（hook 从 ref 对取范围）；新 ref → 全量；
 零发现放行并自动回写 `lastVerified`。无 hook 的仓库手动等价：
-`python3 <skill>/scripts/scan_history.py <repo> --push`。
+`python3 <skill>/scripts/scan_history.py <repo> --push`（Windows 用 `python`，下同）。
 
 ## 2. 全量流程（至少两轮，轮 2 起必须零发现）
 
 **轮 1（发现与清洗）**
-1. 跑扫描器：`python3 <skill>/scripts/scan_history.py <repo>`（六维：历史 blob、提交信息、
+1. 跑扫描器：`python3 <skill>/scripts/scan_history.py <repo>`（Windows 用 `python`；六维：历史 blob、提交信息、
    作者/提交者身份、悬空对象、ignored-in-history、工作树；退出码非 0 = 有发现）
 2. 补盲区（扫描器做不了的）：
    `git log --all --oneline --grep='neutralize\|redact\|strip\|scrub\|secret\|cookie\|token\|脱敏'`

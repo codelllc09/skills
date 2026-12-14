@@ -11,6 +11,14 @@
 # 为什么这样设计：清单需要「指名道姓」，而指名道姓本身就是披露——
 # 黑名单等于断言「这些串是我的身份串」（incidents #17）。故只存哈希前缀。
 set -uo pipefail
+case "${OSTYPE:-}" in msys*|cygwin*) export PYTHONUTF8="${PYTHONUTF8:-1}" ;; esac
+
+PY="${PRIVACY_PY:-}"
+if [ -z "$PY" ]; then
+  for cand in python3 python py; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then PY="$cand"; break; fi
+  done
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ALLOW="$ROOT/tools/privacy-allow.txt"
@@ -27,15 +35,16 @@ if [ -z "$SCAN" ]; then
 fi
 [ -f "$SCAN" ] || { echo "✗ privacy-gate: 扫描器缺失（同目录与 git-guard 均未找到），拒绝放行"; exit 1; }
 [ "${1:-}" = "--list" ] && { [ -f "$ALLOW" ] && cat "$ALLOW" || echo "（无白名单）"; exit 0; }
+[ -n "$PY" ] || { echo "✗ privacy-gate: 找不到可用的 Python（python3/python/py）"; exit 1; }
 
 cd "$ROOT" || exit 1
 JSON="$(mktemp)"; trap 'rm -f "$JSON"' EXIT
-python3 "$SCAN" . --config "${PRIVACY_CFG:-$HOME/.pi/agent/privacy-scan.json}" --json >"$JSON" 2>/dev/null
+"$PY" "$SCAN" . --config "${PRIVACY_CFG:-$HOME/.pi/agent/privacy-scan.json}" --json >"$JSON" 2>/dev/null
 SRC=$?
 # 退出码 0=零发现 1=有发现（均继续走白名单过滤）；2=环境错 → fail-closed
 [ "$SRC" -le 1 ] || { echo "✗ privacy-gate: 扫描器运行失败（rc=$SRC）"; exit 1; }
 
-python3 - "$JSON" "$ALLOW" <<'PY'
+"$PY" - "$JSON" "$ALLOW" <<'PY'
 import hashlib, json, sys
 findings = json.load(open(sys.argv[1], encoding='utf-8')).get('findings', [])
 allow = []

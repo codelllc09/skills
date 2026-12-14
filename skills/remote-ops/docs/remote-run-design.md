@@ -12,7 +12,7 @@
 
 ## 形态
 
-单文件 Python stdlib（`bin/remote-run`，symlink 至 `~/.local/bin`）。stdlib 的决定性优势：审计行 JSON 序列化（argv 是任意字符深渊，`json.dumps` 稳）；零第三方依赖不碰 pip；unittest 零依赖可测。测试缝：`REMOTE_SSH_BIN`/`REMOTE_RSYNC_BIN` 环境变量替换真实命令，测试零网络。
+单文件 Python stdlib（`bin/remote-run`，Linux symlink 至 `~/.local/bin`；Windows 用 `bin/remote-run.cmd` 或 `python` 包装脚本）。stdlib 的决定性优势：审计行 JSON 序列化（argv 是任意字符深渊，`json.dumps` 稳）；零第三方依赖不碰 pip；unittest 零依赖可测。测试缝：`REMOTE_SSH_BIN`/`REMOTE_RSYNC_BIN` 环境变量替换真实命令，测试零网络。
 
 子命令（CLI 子命令不占"工具面"注意力；语法统一为 `subcommand [--allow-once] <host> …`，逃生门只在 host 前的 wrapper 区被消化，remote argv 里的同名 token 原样透传）：
 

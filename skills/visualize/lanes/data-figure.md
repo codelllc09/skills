@@ -15,8 +15,8 @@
 
 ## 解释器与依赖
 
-- 解释器按 `$PI_VIS_PY` → `~/.virtualenvs/main/bin/python` → `python3` 选
-- 依赖清单：`<skill-dir>/lanes/data-figure-requirements.txt`。缺包就装，不用 pip，不绕：
+- 解释器按 `$PI_VIS_PY` → `~/.virtualenvs/main/bin/python`（Windows：`Scripts/python.exe`）→ `python3`/`python` 选
+- 依赖清单：`<skill-dir>/lanes/data-figure-requirements.txt`。缺包就装，不用 pip，不绕（Windows 把 `-p` 换成实际解释器）：
   `uv pip install -p ~/.virtualenvs/main/bin/python -r <skill-dir>/lanes/data-figure-requirements.txt`
 - parquet 需 pyarrow（未装），先转 CSV 或按需装
 
@@ -33,12 +33,15 @@ class _FontGuard(logging.Handler):                 # findfont 走 logging：字�
         if "not found" in r.getMessage(): raise RuntimeError(r.getMessage())
 logging.getLogger("matplotlib.font_manager").addHandler(_FontGuard())
 warnings.filterwarnings("error", message="Glyph")      # 缺字警告即失败
-fm.fontManager.addfont(os.path.expanduser("~/.local/share/fonts/NotoSansCJKsc-Regular.otf"))
+_font = os.path.expanduser("~/.local/share/fonts/NotoSansCJKsc-Regular.otf")
+if not os.path.exists(_font) and os.environ.get("WINDIR"):
+    _font = os.path.expandvars(r"%WINDIR%\Fonts\NotoSansCJKsc-Regular.otf")
+fm.fontManager.addfont(_font)
 plt.rcParams.update({"font.family": ["Open Sans", "Noto Sans CJK SC"], "axes.unicode_minus": False})
 ```
 
 - 字体按全局规则：西文 Open Sans（matplotlib 可见，300–800 全字重），中文 Noto Sans CJK SC；列表形式按字形回退。Inter 不在 matplotlib 字体库里，Noto Sans 只有 400 字重，都不选
-- 中文字体必须显式 `addfont`：自动扫描只会落到可变字体的 Thin 字重（100）并报 findfont 警告；显式加载后字重 400。中文粗体暂不可用（只有静态 Regular，findfont 会提示字重回退到 400，可接受），用字号或颜色区分；需要时补装 `NotoSansCJKsc-Bold.otf` 到 `~/.local/share/fonts/` 并同样 addfont。字体文件不存在时，`fc-list :lang=zh file style | grep -i regular` 找一个替换
+- 中文字体必须显式 `addfont`：自动扫描只会落到可变字体的 Thin 字重（100）并报 findfont 警告；显式加载后字重 400。中文粗体暂不可用（只有静态 Regular，findfont 会提示字重回退到 400，可接受），用字号或颜色区分；需要时补装 `NotoSansCJKsc-Bold.otf` 到 `~/.local/share/fonts/` 并同样 addfont。字体文件不存在时，Linux 用 `fc-list :lang=zh file style | grep -i regular` 找一个替换，Windows 看 `C:\Windows\Fonts`
 - 用 seaborn 时 `sns.set_theme()` 放最前，之后再设中文字体，否则被覆盖
 - 尺寸：看一眼 `figsize=(6, 4)`、`dpi=150`；出版 单栏 `(3.5, 2.6)`、双栏 `(7.16, 4)`、`dpi=300`，并 `layout="constrained"`
 - 标题、轴标签、图例用用户的语言；刻度数字不混排

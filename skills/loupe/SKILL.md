@@ -34,7 +34,7 @@ bash scripts/loupe <image>     # 文本报告，约 1–2 秒
 
 ## 依赖
 
-需要 Pillow、NumPy、RapidOCR。`scripts/loupe` 按 `$PI_LOUPE_PY` → `~/.virtualenvs/main/bin/python` → `python3` 选解释器。脚本报缺依赖时：
+需要 Pillow、NumPy、RapidOCR。`scripts/loupe` 按 `$PI_LOUPE_PY` → `~/.virtualenvs/main/bin/python`（Windows：`Scripts/python.exe`）→ `python3`/`python`/`py` 选解释器。脚本报缺依赖时（Windows 把 `-p` 换成实际解释器）：
 
 ```bash
 uv pip install -p ~/.virtualenvs/main/bin/python -r scripts/requirements.txt

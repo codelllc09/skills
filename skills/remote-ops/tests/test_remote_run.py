@@ -18,14 +18,16 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parent.parent / "bin" / "remote-run"
 FAKE_SSH = Path(__file__).resolve().parent / "fake-ssh.sh"
+FAKE_SSH_PY = Path(__file__).resolve().parent / "fake_ssh.py"
 
 
 def call(argv, env_extra=None, stdin=None):
     env = dict(os.environ)
     env.update(env_extra or {})
-    return subprocess.run([sys.executable, str(BIN), *argv],
-                          capture_output=True, text=True, env=env,
-                          input=stdin)
+    kwargs = dict(capture_output=True, text=True, env=env, input=stdin)
+    if os.name == "nt":
+        kwargs.update(encoding="utf-8", errors="replace")
+    return subprocess.run([sys.executable, str(BIN), *argv], **kwargs)
 
 
 class Base(unittest.TestCase):
@@ -39,12 +41,21 @@ class Base(unittest.TestCase):
             {"alias": "host-b", "ssh": "host-b"},
             {"alias": "win", "ssh": "win", "shell": "powershell"},
         ]}))
+        fake = str(FAKE_SSH)
+        if os.name == "nt":
+            wrapper = base / "fake-ssh.cmd"
+            wrapper.write_text(
+                f'@echo off\r\n"{sys.executable}" "{FAKE_SSH_PY}" %*\r\nexit /b %ERRORLEVEL%\r\n',
+                encoding="utf-8",
+            )
+            fake = str(wrapper)
+        self.fake = fake
         self.env = {
             "REMOTE_JSON": str(self.hosts_manifest),
             "REMOTE_AUDIT": str(self.audit),
-            "REMOTE_SSH_BIN": str(FAKE_SSH),
-            "REMOTE_RSYNC_BIN": str(FAKE_SSH),
-            "REMOTE_PWSH_BIN": str(FAKE_SSH),
+            "REMOTE_SSH_BIN": fake,
+            "REMOTE_RSYNC_BIN": fake,
+            "REMOTE_PWSH_BIN": fake,
         }
 
     def tearDown(self):
@@ -53,7 +64,7 @@ class Base(unittest.TestCase):
     def audit_lines(self):
         if not self.audit.exists():
             return []
-        return [json.loads(line) for line in self.audit.read_text().splitlines()]
+        return [json.loads(line) for line in self.audit.read_text(encoding="utf-8").splitlines()]
 
 
 class TestExec(Base):
@@ -274,7 +285,7 @@ class TestPushPull(Base):
         self.assertEqual(self.audit_lines()[-1]["note"], "allow-once")
 
     def test_push_scp_channel(self):
-        env = dict(self.env, REMOTE_SCP_BIN=str(FAKE_SSH))
+        env = dict(self.env, REMOTE_SCP_BIN=self.fake)
         r = call(["push", "--scp", "host-b", "src/", "staging/"], env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("host-b:staging/", r.stdout)
@@ -282,7 +293,7 @@ class TestPushPull(Base):
         self.assertNotIn("-e", r.stdout)       # 不得走 rsync 的 -e 形态
 
     def test_pull_scp_channel(self):
-        env = dict(self.env, REMOTE_SCP_BIN=str(FAKE_SSH))
+        env = dict(self.env, REMOTE_SCP_BIN=self.fake)
         r = call(["pull", "--scp", "host-b", "staging/", "out/"], env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("host-b:staging/", r.stdout)
@@ -330,7 +341,7 @@ class TestPushPull(Base):
         self.assertIn("未知子命令: frobnicate", r.stderr)
 
     def test_push_scp_audited_as_scp_channel(self):
-        env = dict(self.env, REMOTE_SCP_BIN=str(FAKE_SSH))
+        env = dict(self.env, REMOTE_SCP_BIN=self.fake)
         r = call(["push", "--scp", "host-b", "s", "d"], env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.audit_lines()[-1]["cmd"], "push-scp")

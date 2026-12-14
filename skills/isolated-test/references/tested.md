@@ -14,7 +14,7 @@
 | Windows | Windows 11 家庭版，PS 5.1 + 7.6.5 | `env=windows-host`；`sandbox/hyperv=unavailable`；`wsl=ok:2`；`windows-host` PASS，`L4/L2/L1` 按预期 FAIL，坏档位 rc=2 |
 | 测试套件 | `npm test`（node:test，26 例） | 契约夹具全绿；L1/L2 真跑；L3 用 `ISO_TEST_IMAGE=fedora:44` 验证；Windows 实机用例在 CI 跑 |
 
-未覆盖：WSL 内实测；Windows Sandbox / Hyper-V 环境（测试机为家庭版）；L4 快照/回滚与 GUI 验证（避免扰动既有测试机）；L3 正向路径（镜像内装 bwrap）未测：容器内嵌套 bwrap 需额外 seccomp/userns 权限；Windows/macOS 后端未测。
+未覆盖：WSL 内实测；Windows Sandbox / Hyper-V / VirtualBox / VMware / Sandboxie-Plus 环境（测试机为家庭版）；L4 快照/回滚与 GUI 验证（避免扰动既有测试机）；L3 正向路径（镜像内装 bwrap）未测：容器内嵌套 bwrap 需额外 seccomp/userns 权限；macOS 后端未测。
 
 ## 结论
 

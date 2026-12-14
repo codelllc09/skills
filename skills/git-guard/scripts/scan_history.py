@@ -9,6 +9,13 @@ pattern = 内置 baseline + 配置(~/.pi/agent/privacy-scan.json) 的 identityRe
 import argparse, json, os, re, subprocess, sys
 
 sys.dont_write_bytecode = True
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
 
 try:
     from public_fork_baseline import filter_public_fork_findings
@@ -22,6 +29,7 @@ BINARY_EXTS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".png", ".jpg", 
 # (维度, 严重度, 正则) — identityRegex 从配置追加为 high
 BASELINE = [
     ("home_path", "high",   r"/home/[A-Za-z0-9_.-]+"),
+    ("win_home_path", "high", r"(?i:\b[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9_.-]+)"),
     ("token",     "high",   r"\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b|\bsk-[A-Za-z0-9]{20,}\b|\bxox[baprs]-[A-Za-z0-9-]+\b"),
     ("cookie",    "high",   r"\bSESSDATA\b|\bbili_jct\b|\bDedeUserID\b"),
     ("cookie_file", "low",  r"\bcookies[A-Za-z0-9_.-]*\.txt\b"),
@@ -102,7 +110,8 @@ def main():
     ap.add_argument("--remote", default=None, help="push 远端名（仅对该远端启用已确认公开 fork 的上游基线）")
     a = ap.parse_args()
     repo = os.path.expanduser(a.repo)
-    if not os.path.isdir(os.path.join(repo, ".git")):
+    probe = subprocess.run(["git", "-C", repo, "rev-parse", "--git-dir"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if probe.returncode != 0:
         print(f"not a git repo: {repo}", file=sys.stderr); return 2
 
     cfg = load_config(a.config)
@@ -113,7 +122,7 @@ def main():
         br = git(repo, "branch", "--show-current").strip()
         if br:
             r = subprocess.run(["git", "-C", repo, "config", "--get", f"branch.{br}.remote"],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode == 0 and r.stdout.strip() and r.stdout.strip() != ".":
                 baseline_remote = r.stdout.strip()
 
@@ -157,13 +166,13 @@ def main():
     revrange = ["--all"]
     if a.push:
         up = subprocess.run(["git", "-C", repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         ref = up.stdout.strip() if up.returncode == 0 else None
         if not ref:  # 无 upstream → 回退 origin/<当前分支>
             br = git(repo, "branch", "--show-current").strip()
             if br:
                 r2 = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q",
-                                     f"origin/{br}"], capture_output=True, text=True)
+                                     f"origin/{br}"], capture_output=True, text=True, encoding="utf-8", errors="replace")
                 if r2.returncode == 0:
                     ref = f"origin/{br}"
         if not ref:
@@ -232,7 +241,7 @@ def main():
     # --- 6. 工作树（未提交内容也过一遍 pattern；gitignore 管不到这里） ---
     if not a.since:
         wt = subprocess.run(["git", "-C", repo, "status", "--porcelain", "-uall"],
-                            capture_output=True, text=True).stdout
+                            capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         for line in wt.splitlines():
             p = line[3:].strip().strip('"')
             if p and ".." not in p and os.path.isfile(os.path.join(repo, p)):

@@ -56,6 +56,10 @@ else
 	TIME=$(date -Is)
 	PLATFORM=linux
 	case "${OSTYPE:-}" in msys*|cygwin*) PLATFORM=windows ;; esac
+	if [ "$PLATFORM" = windows ]; then
+		echo "✗ probe.sh 不支持 Windows 原生（Git Bash/MSYS）；Windows 原生用 scripts/probe.ps1，Linux 隔离进 WSL 跑 probe.sh" >&2
+		exit 2
+	fi
 	if [ "$PLATFORM" = linux ] && { [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; }; then
 		PLATFORM=wsl
 	fi

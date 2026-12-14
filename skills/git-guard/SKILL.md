@@ -41,7 +41,7 @@ metadata:
 - 韧性（fail-closed）：扫描器缺失/台账损坏/扫描超时（默认 300s，`GATE_TIMEOUT` 可调）一律拦截；
   `lastVerified` 回写失败不拦 push（扫描已过）；每次运行追加审计日志
   `~/.pi/agent/privacy-gate.log`（>512KB 自动轮转 .old）
-- 组件自检：`pre-push-privacy --selftest`（git/python3/timeout/扫描器/台账逐项绿灯）
+- 组件自检：`pre-push-privacy --selftest`（git/python/timeout/扫描器/台账逐项绿灯；Windows 用 `python`/`py`，脚本自动探测）
 - 新仓（含新 clone）装一次；首推被拦是预期行为，走全量登记时同步装 hook（登记与装 hook 成对）
 - `git push --no-verify` 可绕过——绕过即回到自律，事后补一次增量扫描
 

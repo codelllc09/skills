@@ -34,7 +34,7 @@ license: MIT
 
 - 落盘：项目内（cwd 在 git 工作树内，或有 `package.json` / `pyproject.toml` / `Cargo.toml` / `go.mod`）→ `<cwd>/visualizations/`；其它位置（含家目录）→ `~/Documents/visualizations/<YYYY-MM-DD>_<主题slug>.<会话id前8位>/`，一场对话一个子目录：首次落盘时用 `date +%F` 和 `${PI_SESSION_ID:0:8}` 拼出，本场后续产物都放进去；压缩后拿不准，按会话 id 后缀找回。slug 用 ASCII 小写连字符，从任务主题取名。不写 `/` 和系统临时目录。Mermaid 代码块不落盘。
 - 提问门槛：只在用户提到品牌或样式、或图超出预算要拆分时问一句；其余直接做，假设写在交付物旁。
-- 汇报：产物路径写成 `[文件名](file:///绝对路径)` 链接，点击即用系统看图器打开可缩放；再加一句结论。不叙述内部过程、控件、脚本。用户说打开或看大图就 `xdg-open`。资源估算按会话规则。
+- 汇报：产物路径写成 `[文件名](file:///绝对路径)` 链接（Windows 写 `file:///C:/...`），点击即用系统看图器打开可缩放；再加一句结论。不叙述内部过程、控件、脚本。用户说打开或看大图就 `xdg-open`（Windows 用默认浏览器或 `start`）。资源估算按会话规则。
 - 验证：每车道一条，见各 `lanes/` 文件。没跑过的检查不写「通过」。
 - 字体：西文 Open Sans，中文 Noto Sans CJK SC（SC 字形优先），等宽 Noto Sans Mono / Noto Sans Mono CJK SC，衬线 Noto Serif / Noto Serif CJK SC。各车道配置从这套取；用户或品牌指定字体时才换。
 - 会话被压缩后，再改可视化前重读命中的车道文件。

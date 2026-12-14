@@ -8,7 +8,7 @@ license: MIT
 
 ## 依赖
 
-控制侧：python3（stdlib 单文件，零第三方）；`ssh`/`scp`/`rsync` 客户端；`pwsh` 7+ 仅 ps 车道（~/.local，PATH 可达）；兼容层输出处理需 `iconv`/`tr`。安装 = `bin/remote-run` symlink 至 `~/.local/bin`。
+控制侧：python3（Windows 亦可用 `python`；stdlib 单文件，零第三方）；`ssh`/`scp`/`rsync` 客户端；`pwsh` 7+ 仅 ps 车道（PATH 可达）；兼容层输出处理需 `iconv`/`tr`。安装：Linux = `bin/remote-run` symlink 至 `~/.local/bin`；Windows = 把 `bin` 加入 PATH 用 `remote-run.cmd`，或 Git Bash 包装脚本 `exec python <skill>/bin/remote-run "$@"` 放进 `~/.local/bin`。
 
 目标侧：POSIX = sshd + 任意 POSIX shell（rsync 缺则 push/pull --scp）；Windows = OpenSSH sshd + PS5.1 默认 shell（兼容层）或 pwsh 7+（ps 车道，需 sshd_config powershell 子系统，接线见 powershell-hosts.md）。
 

@@ -22,7 +22,7 @@
 
 ## 出图（用户要 PNG/SVG 时）
 
-本机 `mmdc` 12.2.0（`~/.local/bin`）。参数以 `mmdc --help` 为准，常用：
+本机 `mmdc` 12.2.0（Linux 装在 `~/.local/bin`，Windows 走 npm 全局 bin，PATH 可达即可）。参数以 `mmdc --help` 为准，常用：
 
 ```bash
 mmdc -i in.mmd -o out.png -c <skill-dir>/lanes/mermaid-cjk.json -t default -b white -s 2

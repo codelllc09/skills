@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
 $fail = 0
 $kv = @{}
 
@@ -151,10 +152,7 @@ switch ($Expect) {
     "L4" {
         if ($envName -in @("windows-sandbox", "hyperv", "vm")) { Ok "L4 ($envName)" } else { Bad "L4" "got $envName" }
     }
-    "L1" {
-        $max = 2
-        if ($entries -le $max -and [string]$kv["home_writable"] -eq "yes") { Ok "L1" } else { Bad "L1" "entries=$entries writable=$($kv['home_writable'])" }
-    }
+    "L1" { Bad "L1 on Windows native" "no native L1; use WSL and probe.sh" }
     "L2" { Bad "L2 on Windows native" "no bwrap; use WSL and probe.sh" }
     "L3" { Bad "L3 on Windows native" "use WSL/container and probe.sh" }
     default {
