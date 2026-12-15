@@ -10,8 +10,11 @@ from unittest.mock import patch
 import numpy as np
 from media_analysis_advanced import MediaCase, SCRIPTS
 import acquire
-from listen import subtitles
+import diarize
+from listen import subtitles, whisper_cues
 import media_io
+import speaker_models
+import speaker_turns
 import speech_engine
 import transcribe
 
@@ -164,6 +167,94 @@ class Transcript(MediaCase):
     def test_sensevoice_options(self):
         for flag, value in [("--device", "cuda"), ("--language", "fr")]:
             self.cli("transcribe", "a.wav", "--engine", "sensevoice", flag, value, "--out", "bad", error="SenseVoice")
+
+    def test_speaker_options_and_explicit_models(self):
+        for flags in [("--diarize", "--mode", "subtitle"), ("--speakers", "0"), ("--min-speakers", "27"),
+                      ("--speakers", "2", "--max-speakers", "2"), ("--min-speakers", "3", "--max-speakers", "2")]:
+            self.cli("transcribe", self.track, "--out", "bad", *flags, error="error:")
+        for flags in [("--diarize",), ("--max-speakers", "4"), ("--speakers", "3")]:
+            args = transcribe.parse_args(["https://example.invalid/v", "--out", "t", *flags])
+            self.assertTrue(args.diarize)
+            self.assertEqual(args.mode, "asr")
+        self.cli("transcribe", self.track, "--out", "bad", "--diarize", error="do not contain media")
+        self.cli("run", "--offline", "transcribe", self.track, "--out", "ordinary")
+        self.assertNotIn("diarization", self.data("ordinary.json"))
+        with patch("speaker_models.urlopen", side_effect=AssertionError("unexpected network")):
+            with self.assertRaises(ValueError):
+                speaker_models.install(self.root, check=True)
+            model = self.root / "campplus.onnx"
+            model.write_bytes(b"keep")
+            with self.assertRaises(ValueError):
+                speaker_models.install(self.root)
+            self.assertEqual(model.read_bytes(), b"keep")
+
+    def test_speaker_timeline_and_global_identity(self):
+        # Local output slots are permuted across far-apart blocks.
+        windows = []
+        for i, name in enumerate((0, 1, 2, 0, 2, 1)):
+            slot = (i + 1) % 3 if i < 3 else i % 3
+            active = np.zeros((150, 3), dtype=bool)
+            active[:120, slot] = True
+            active[100:120, (slot + 1) % 3] = True
+            profiles = [None] * 3
+            profiles[slot] = (2., np.eye(3)[name])
+            windows.append((i * 500, active, profiles))
+        for low, high in ((1, 26), (3, 3)):
+            centers = diarize.centroids(windows, low, high)
+            turns = diarize.timeline(windows, 3000, centers, 4, 64)
+            self.assertEqual([t["speaker"] for t in turns if not t["overlap"]], list("ABCACB"))
+            self.assertEqual(sum(t["overlap"] for t in turns), 6)
+            self.assertEqual(turns[0]["start_s"], 4)
+            self.assertTrue(all(t["speaker"] is None for t in turns if t["overlap"]))
+        self.assertEqual(len(diarize.centroids(windows, 1, 2)), 2)
+        self.assertIsNone(diarize.centroids([], 3, 3))
+        self.assertEqual(diarize.timeline([], 500, None, 1, 11), [])
+        self.assertEqual(len(diarize.centroids(windows[:1], 3, 3)), 1)
+
+    def test_word_boundaries_unknown_and_all_exports(self):
+        from types import SimpleNamespace as Obj
+        segment = Obj(start=0, end=2, text=" Hello! Yes. Uh", no_speech_prob=0,
+                      words=[Obj(start=0, end=.8, word=" Hello"), Obj(start=.8, end=.8, word="!"),
+                             Obj(start=.8, end=1.6, word=" Yes."), Obj(start=1.6, end=2., word=" Uh")])
+        def recognize(x, **opts):
+            self.assertTrue(opts["word_timestamps"])
+            return [segment], Obj(language="en")
+        result = whisper_cues(Obj(transcribe=recognize), np.ones(32000), None, 12, word_times=True)
+        result.update(source_id="demo", checks=[], origin="asr")
+        turns = [dict(start_s=12, end_s=12.8, speaker="A", overlap=False),
+                 dict(start_s=12.8, end_s=13.6, speaker="B", overlap=False),
+                 dict(start_s=13.6, end_s=14, speaker=None, overlap=True)]
+        info = dict(source_id="demo", speaker_count=2, requested_speakers=3, min_speakers=None, turns=turns)
+        with self.assertRaisesRegex(ValueError, "source mismatch"):
+            speaker_turns.assign(result, dict(info, source_id="other"))
+        data = speaker_turns.assign(result, info)
+        self.assertEqual([c["speaker"] for c in data["cues"]], ["A", "B", None])
+        self.assertEqual("".join(c["text"] for c in data["cues"]), segment.text)
+        self.assertEqual(data["cues"][1]["start_s"], 12.8)
+        self.assertIn("insufficient_speaker_evidence", data["checks"])
+        self.assertIn("overlapping_speech", data["checks"])
+        for fmt in ("md", "srt", "vtt"):
+            text = "".join(transcribe.render(data, fmt))
+            hello = r"A：Hello\!" if fmt == "md" else "A：Hello!"
+            for s in (hello, "B：Yes.", "?（重叠）：Uh"):
+                self.assertIn(s, text)
+        self.assertEqual(list(speaker_turns.split_phrases([[0, 2]], 12, turns)), [(0, 12.8-12), (12.8-12, 2)])
+        self.assertEqual(speaker_turns.owner(turns, 16, 17), (None, False))
+
+    @patch("speech_engine.version", return_value="fixture")
+    def test_speaker_resume_rejects_plain_checkpoint(self, _):
+        job = self.job(np.zeros(16000))
+        speech_engine.transcribe(job)
+        with self.assertRaisesRegex(ValueError, "checkpoint"):
+            speech_engine.transcribe(dict(job, resume=True, diarize=True))
+
+    def test_readability_preserves_turns_and_raw_cues(self):
+        rows = [dict(speaker=name, start_s=i / 2, end_s=(i + 1) / 2, text=text, overlap=False)
+                for i, (name, text) in enumerate([("A", "So"), ("A", " a lot"), ("B", "Yes"), (None, "Oh")])]
+        result = list(speaker_turns.readable_cues(rows))
+        self.assertEqual([(r["speaker"], r["text"]) for r in result], [("A", "So a lot"), ("B", "Yes"), (None, "Oh")])
+        self.assertEqual(result[0]["end_s"], 1)
+        self.assertEqual(rows[0]["end_s"], .5)
 
     def test_window_and_validation(self):
         self.cli("transcribe", self.track, "--start", ".4", "--end", ".7", "--out", "r")

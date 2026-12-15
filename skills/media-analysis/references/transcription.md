@@ -22,9 +22,23 @@ python3 "<skill>/scripts/run.py" review video.mp4 --start 8 --end 36 --audio-str
 | 默认 `whisper`，适合多语言、技术术语 | `.models/whisper`，含 model.bin、config.json、tokenizer.json | faster-whisper 分段并过滤非语音 |
 | `sensevoice`，适合中文 | `.models/sensevoice` 和 `.models/fsmn-vad`，完整的 SenseVoiceSmall 和 FSMN-VAD 模型目录 | 按语音活动边界估计，非逐字时间戳 |
 
-路径相对 skill。用 `--model` 和 `--vad-model` 指定可信本地目录。脚本不下载权重。首次转写才同步依赖。默认 CPU 单线程，`--threads` 调整。
+路径相对 skill。用 `--model` 和 `--vad-model` 指定可信本地目录。转写不会自动下载权重。首次转写才同步依赖。默认 CPU 单线程，`--threads` 调整。
 
 SenseVoice 使用独立的 CPU 版 PyTorch。`--language` 支持 `auto`（默认）、`zh`、`en`、`ja`、`ko`、`yue`。默认合并间隔小于 800 毫秒的短段，每段最多 30 秒，可调 `--gap-ms`、`--max-seg-s`。多语言结果标为 `mul`，各段语言见 JSON。
+
+## 区分说话人
+
+```bash
+python3 "<skill>/scripts/speaker_models.py" --check
+python3 "<skill>/scripts/run.py" transcribe talk.mp4 --diarize --out work/auto
+python3 "<skill>/scripts/run.py" transcribe "$url" --speakers 3 --out work/known
+```
+
+- 缺模型时，联网运行一次 `speaker_models.py`（去掉 `--check`）。从 [sherpa-onnx 发布页](https://k2-fsa.github.io/sherpa/onnx/speaker-diarization/index.html) 下载约 35 MB，校验 SHA-256。默认目录 `.models/diarization`，含 pyannote 3.0 的 `segmentation.onnx` 和中英 CAM++ 的 `campplus.onnx`。自备目录用 `--speaker-model DIR`。
+- 分人会读取原声并转写，不能与 `--mode subtitle` 同用。未知人数用 `--diarize`，可选 `--min-speakers`、`--max-speakers`。人数范围 1–26。固定人数和范围互斥。核验人数先跑自动模式。
+- 在所选时段内统一聚类，按首次出现标 A、B 等。标签仅在一次分析内有效，不代表姓名或角色。JSON 的 `diarization.turns` 是声音时间轴，`speaker_count` 是实际标出的组数。短应答、抢话、音乐或声音相近时检查原声。`speaker: null` 导出为 `?`，`overlap` 标注疑似重叠，混音中可能漏掉其中一人的话。
+- 多人对话优先 Whisper，按词的时间分配说话人。SenseVoice 先按换人边界切音频再转写。恢复时重新分析声音，沿用匹配的转写断点。输出不保存声纹向量。
+- 为便于阅读，Markdown、SRT 和 VTT 会合并同一人的相邻短句。逐条核对时间用 JSON，字幕边界与声学换人时间可能略有出入。
 
 ## 长任务与输出
 

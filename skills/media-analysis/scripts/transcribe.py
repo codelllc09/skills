@@ -36,6 +36,11 @@ def parse_args(argv):
     parser.add_argument("--model", type=Path, help="trusted local model directory")
     parser.add_argument("--vad-model", type=Path, help="local FSMN-VAD directory for SenseVoice")
     parser.add_argument("--language", default="auto", help="spoken language code")
+    parser.add_argument("--diarize", action="store_true", help="label speakers from audio, implies ASR")
+    parser.add_argument("--speakers", type=int, help="known speaker count (1..26), implies --diarize")
+    parser.add_argument("--min-speakers", type=int, help="lower bound for speaker count")
+    parser.add_argument("--max-speakers", type=int, help="upper bound for speaker count")
+    parser.add_argument("--speaker-model", type=Path, help="folder with campplus.onnx and segmentation.onnx")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--audio-stream", type=int)
     parser.add_argument("--channel", type=channel_arg, default="mix")
@@ -72,6 +77,18 @@ def parse_args(argv):
         if args.mode == "subtitle" or args.remote:
             parser.error("explicit audio selection requires local ASR")
         args.mode = "asr"
+    bounds = (args.min_speakers, args.max_speakers)
+    if args.diarize or args.speaker_model or any(k is not None for k in (*bounds, args.speakers)):
+        if args.mode == "subtitle":
+            parser.error("speaker diarization requires audio, incompatible with subtitle mode")
+        if args.speakers is not None and bounds != (None, None):
+            parser.error("use --speakers or speaker bounds, not both")
+        if any(k is not None and not 1 <= k <= 26 for k in (*bounds, args.speakers)):
+            parser.error("speaker counts must be in 1..26")
+        if (args.min_speakers or 1) > (args.max_speakers or 26):
+            parser.error("--min-speakers exceeds --max-speakers")
+        args.diarize = True
+        args.mode = "asr"
     if args.sub_langs:
         args.sub_langs = args.sub_langs.lower().split(",")
         if not all(re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", tag) for tag in args.sub_langs):
@@ -105,10 +122,17 @@ def render(data, fmt):
         yield f"# Transcript\n\n{data['origin']} · {markdown_text(data.get('language') or 'und')}\n\n"
         if data.get("no_speech"):
             yield "No speech detected.\n"
-    for index, row in enumerate(data["cues"], 1):
+    rows = data["cues"]
+    if "diarization" in data:
+        from speaker_turns import readable_cues
+        rows = readable_cues(rows)
+    for index, row in enumerate(rows, 1):
         start = round(row["start_s"] * 1000)
         end = max(start + 1, round(row["end_s"] * 1000))
         text = row["text"].strip()
+        if "speaker" in row:
+            label = row["speaker"] or "?"
+            text = label + ("（重叠）" if row.get("overlap") else "") + "：" + text
         if fmt == "md":
             yield f"[{clock(start)} – {clock(end)}] {markdown_text(text)}\n\n"
         else:
@@ -141,6 +165,8 @@ def model_path(explicit, name, files):
 
 
 def speech(args, tmp, checkpoint, prepare):
+    if args.diarize:
+        args.speaker_model = model_path(args.speaker_model, "diarization", ["campplus.onnx", "segmentation.onnx"])
     sense = args.engine == "sensevoice"
     if sense:
         model = model_path(args.model, "sensevoice", ["model.pt", "config.yaml", "configuration.json"])
@@ -161,11 +187,28 @@ def speech(args, tmp, checkpoint, prepare):
     job = {k: v for k, v in vars(args).items() if k not in ("source", "cookies", "proxy", "network_config")}
     result = tmp / "result.json"
     job.update(path=str(media), model=model, vad_model=vad, result=str(result), checkpoint=str(checkpoint))
+    if args.diarize:
+        # Run the two models sequentially, including when SenseVoice uses a separate venv.
+        speaker_python, speaker_env = prepare(ROOT, "diarization", args.offline) if prepare else (python, env)
+        speaker_env.update(OMP_NUM_THREADS=str(args.threads), MKL_NUM_THREADS=str(args.threads),
+                           OPENBLAS_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1")
+        code = run_child([str(speaker_python), str(ROOT / "scripts" / "diarize.py")],
+                         payload=json.dumps(job, default=str).encode(), env=speaker_env)
+        if code:
+            raise RuntimeError("speaker analysis failed; see the worker diagnostic above")
+        analysis = json.loads(result.read_text(encoding="utf-8"))
+        result.unlink()
+        if sense:
+            job["turns"] = analysis["turns"]
     code = run_child([str(python), str(ROOT / "scripts" / "speech_engine.py")],
                      payload=json.dumps(job, default=str).encode(), env=env)
     if code:
         raise RuntimeError("speech recognition failed; see the worker diagnostic above")
-    return json.loads(result.read_text(encoding="utf-8"))
+    data = json.loads(result.read_text(encoding="utf-8"))
+    if args.diarize:
+        from speaker_turns import assign
+        return assign(data, analysis)
+    return data
 
 
 def begin_progress(args):
@@ -200,7 +243,8 @@ def execute(args, prepare):
     if any(path.exists() for path in paths.values()):
         raise ValueError("output exists, choose a new output prefix")
     models = ROOT / ".models"
-    for directory in (models, models / args.engine, models / "fsmn-vad", args.model, args.vad_model):
+    for directory in (models, models / args.engine, models / "fsmn-vad", models / "diarization",
+                      args.model, args.vad_model, args.speaker_model):
         if directory and any(p and p.resolve().is_relative_to(directory.resolve()) for p in outputs):
             raise ValueError("outputs must be outside model directories")
     if checkpoint.exists():

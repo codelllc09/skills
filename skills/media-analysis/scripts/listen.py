@@ -71,9 +71,10 @@ def whisper_model(model, threads=1, device="cpu"):
     )
 
 
-def whisper_cues(engine, x, language, start_s, *, vad=False):
+def whisper_cues(engine, x, language, start_s, *, vad=False, word_times=False):
     segments, info = engine.transcribe(x, language=language, beam_size=5 if vad else 1,
-                                       vad_filter=vad, condition_on_previous_text=False)
+                                       vad_filter=vad, condition_on_previous_text=False,
+                                       word_timestamps=word_times)
     rows = []
     for segment in segments:
         start, end = max(segment.start, 0), min(segment.end, len(x) / 16000)
@@ -86,6 +87,11 @@ def whisper_cues(engine, x, language, start_s, *, vad=False):
                     no_speech_prob=float(segment.no_speech_prob),
                 )
             )
+            if word_times and segment.words:
+                rows[-1]["words"] = [
+                    dict(start_s=start_s + w.start, end_s=start_s + w.end, text=w.word)
+                    for w in segment.words
+                ]
     return dict(language=info.language, cues=rows, end_s=start_s + len(x) / 16000)
 
 

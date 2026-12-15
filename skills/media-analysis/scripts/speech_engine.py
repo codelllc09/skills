@@ -50,6 +50,9 @@ class SenseVoice:
         args = self.args
         detected = self.vad.generate(input=samples, cache={}, disable_pbar=True)
         parts = utterances(detected[0]["value"], len(samples) / 16000, args["gap_ms"], args["max_seg_s"])
+        if args.get("diarize"):
+            from speaker_turns import split_phrases
+            parts = list(split_phrases(parts, start, args["turns"]))
         if not parts:
             return [], None
         if self.asr is None:
@@ -79,7 +82,7 @@ def recognizer(args):
     lang = None if args["language"] == "auto" else args["language"]
 
     def recognize(samples, start):
-        data = whisper_cues(engine, samples, lang, start, vad=True)
+        data = whisper_cues(engine, samples, lang, start, vad=True, word_times=args.get("diarize", False))
         return data["cues"], data["language"]
 
     return recognize
@@ -137,6 +140,10 @@ def transcribe(args):
     params = {k: args[k] for k in ("engine", "language", "model", "vad_model", "gap_ms", "max_seg_s",
                                    "chunk_seconds", "device", "channel", "threads")}
     models = [model_identity(d) for d in (args["model"], args["vad_model"]) if d]
+    if args.get("diarize"):
+        params["diarize"] = True
+        if engine == "sensevoice":
+            params["turns"] = args["turns"]
     identity = file_sha256(src.path) if args["remote"] else src.id
     key = fingerprint([2, identity, stream["index"], start, end, params, models, library])
     checkpoint = Path(args["checkpoint"])

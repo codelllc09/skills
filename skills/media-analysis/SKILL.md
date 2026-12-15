@@ -1,6 +1,6 @@
 ---
 name: media-analysis
-description: "分析音频和视频，支持本地文件、媒体直链和视频平台链接。可提取字幕、转写语音、生成带时间戳的逐字稿，也可分段浏览、跟踪运动、识别声音、核对音画同步并导出证据。"
+description: "分析音频和视频，支持本地文件、媒体直链和视频平台链接。可提取字幕、转写语音、区分说话人、生成带时间戳的逐字稿，也可分段浏览、跟踪运动、识别声音、核对音画同步并导出证据。"
 license: MIT
 metadata:
   short-description: 音视频分析与证据复核
@@ -16,6 +16,7 @@ metadata:
 ## 获取素材
 
 - 只需字幕、转写或演讲内容时先用 [transcribe](references/transcription.md)。默认先取平台字幕或内封文本字幕，无可用字幕才做本地语音识别。只取字幕传 `--mode subtitle`。核对原话或发现字幕与内容不符时，传 `--mode asr` 复核原声。禁止访问声音时不得自动回退转写。
+- 需要区分说话人时用 `transcribe --diarize`，从原声估计人数并标记 A、B 等。已知人数可用 `--speakers N`。先看[模型准备与分人说明](references/transcription.md#区分说话人)，保留重叠和不确定标记。
 - 要结合画面时，本地文件直接使用。网络素材下载到工作目录，用 `media_probe` 核对时长和音视频流。用同一份文件做本地转写和画面分析。平台字幕另行核对版本与时间。
 
 - 媒体直链可用 `curl --disable --fail --location --globoff --proto '=http,https' --create-dirs --output work/source -- "$url"`。

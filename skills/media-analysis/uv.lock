@@ -691,6 +691,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+diarization = [
+    { name = "onnxruntime" },
+]
 events = [
     { name = "onnxruntime" },
 ]
@@ -710,13 +713,14 @@ requires-dist = [
     { name = "faster-whisper", marker = "extra == 'speech'", specifier = ">=1.2.1" },
     { name = "matplotlib", specifier = ">=3.8" },
     { name = "numpy", specifier = ">=1.26,<3" },
+    { name = "onnxruntime", marker = "extra == 'diarization'", specifier = ">=1.20" },
     { name = "onnxruntime", marker = "extra == 'events'", specifier = ">=1.20" },
     { name = "opencv-python-headless", specifier = ">=4.9" },
     { name = "rapidocr-onnxruntime", marker = "extra == 'ocr'", specifier = ">=1.4.4,<2" },
     { name = "scikit-image", marker = "extra == 'phase'", specifier = ">=0.24" },
     { name = "scipy", specifier = ">=1.13" },
 ]
-provides-extras = ["events", "speech", "ocr", "phase"]
+provides-extras = ["diarization", "events", "speech", "ocr", "phase"]
 
 [[package]]
 name = "networkx"

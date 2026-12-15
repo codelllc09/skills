@@ -11,6 +11,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+diarization = ["onnxruntime>=1.20"]
 events = ["onnxruntime>=1.20"]
 speech = ["faster-whisper>=1.2.1"]
 ocr = ["rapidocr-onnxruntime>=1.4.4,<2"]
