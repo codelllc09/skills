@@ -1,5 +1,7 @@
 # 音频证据
 
+音轨时间戳出现超过约 2 ms 的正向断档时，解码会补零以保留播放时间。检查 JSON 的 `gaps_s`，勿把补零当作现场静音。含断档的统计、转写和分类需回到原片核实。
+
 ## 多声道、频带和瞬态
 
 ```bash
@@ -8,7 +10,7 @@ python <skill>/scripts/audio_signal.py features in.mp4 --bands 100-500,500-2000,
 
 默认音轨逐声道处理。用 `--audio-stream` 指定全局流编号，声道编号从 0 开始。用 `--channel 1` 只取第二声道，`--channel mix` 对照混音。先检查各声道再决定是否合并，反相信号会相消。上限取源采样率和解码采样率较小者的一半。
 
-- CSV 每声道、每窗一行，含中心时间、正向频谱通量 `flux`、各频带功率 `db_低频_高频` 和 `transient`。JSON 给出各声道峰值和候选起音。将特征表用作 `align --signal` 时，先导出单声道，指定 `--signal-cols time,flux` 或 `--signal-cols time,db_100_500`。
+- CSV 每声道、每窗一行，含中心时间、正向频谱通量 `flux`、各频带功率 `db_低频_高频` 和 `transient`。`ok=0` 表示分析窗与断档重叠。`flux` 需要连续两窗有效，否则留空。JSON 给出各声道峰值和候选起音。将特征表用作 `align --signal` 时，先导出单声道，指定 `--signal-cols time,flux` 或 `--signal-cols time,db_100_500`。
 - 默认 16 kHz、512 点 Hann 窗、步长 128 点（8 ms）。检测依据所选频带并集的频谱上升量、局部中位数和绝对中位差，排除总能量下降的窗。最低频带功率 `--min-db -65`，最小峰间距 `--min-interval 0.05` 秒。首尾半窗、缓慢起音和相邻事件可能漏检。抽查原波形和画面。
 - `probe`、`align` 和 `traj_render.py --audio` 默认混音。复核单声道时三处都传相同的 `--channel`、`--rate` 和 `--nperseg`。静音对照若仅保留一个声道，用 `--channel 0`。
 
@@ -27,7 +29,7 @@ python <skill>/scripts/audio_signal.py align in.mp4 --signal work/observed.csv -
 ```
 
 - 先用 [motion_trace.py](motion.md) 生成速度表。普通 CSV 可指定 `--signal-cols time,x`，NPY 用列号。多点长表先选点。
-- 对齐定义为 `corr(signal(t), audio_dB(t + lag))`。正值表示声音较晚。报告峰值 r、lag、样本数 n，检查曲线是否多峰、顶在边界或只覆盖很短的重叠区。用另一区间复验。相关不足以证明接触。
+- `--start` 和 `--end` 同时限定音频与信号，`--time-range A,B` 可进一步限定信号时间。区间均左闭右开。对齐定义为 `corr(signal(t), audio_dB(t + lag))`。正值表示声音较晚。报告峰值 r、lag、样本数 n，检查曲线是否多峰、顶在边界或只覆盖很短的重叠区。用另一区间复验。相关不足以证明接触。
 - 同一文件的轨迹和音频均按播放时间计时，保留流起点差。分文件时核对各自起点。若原片轨迹配起于 3 秒的 WAV，同步事件在 WAV 中需减 3 秒。已从这两份数据直接估出的 lag 已包含原点差，别重复补偿。
 
 ## 录音是否改变了轨迹标记

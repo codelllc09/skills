@@ -18,7 +18,7 @@ python <skill>/scripts/clip_view.py in.mp4 --start 0 --end 10 --fps 8 --page-siz
 python <skill>/scripts/clip_view.py in.mp4 --start 0 --end 10 --fps 8 --page-size 12 --resume work/p1.json --out work/p2.png --no-audio
 ```
 
-续页保留原参数，换输出路径。`next_s` 为空时结束。长片先用[分段浏览](review.md)缩小区间。
+续页保留采样参数，每页使用不同的 `--out` 和 `--audio-out` 路径。`next_s` 为空时结束。长片先用[分段浏览](review.md)缩小区间。
 
 ## 稳像、降噪与识别
 
@@ -48,9 +48,10 @@ python <skill>/scripts/track.py flow in.mp4 --grid 180,40,220,100,10 --roi 80,0,
 
 ## 重复试算
 
-反复分析同一短片可一次解码灰度 ROI，用 `np.memmap` 复用。先核对裁切边界，按实际字节数和时间戳核对帧数。避免用时长乘平均帧率生成时间轴。
+反复分析同一短片可一次解码灰度 ROI，用 `np.memmap` 复用。先核对裁切边界，按实际字节数和时间戳核对帧数。避免用时长乘平均帧率生成时间轴。下例假设首条视频流即目标，改选时同步修改两处 `v:0`。
 
 ```bash
+python <skill>/scripts/media_probe.py in.mp4 --json work/info.json
 ffmpeg -v error -threads 1 -filter_threads 1 -i in.mp4 -map 0:v:0 -vf "crop=640:240:0:0:exact=1,format=gray" -an -fps_mode passthrough -threads:v 1 -f rawvideo -n work/roi.gray
 ffprobe -v error -threads 1 -select_streams v:0 -show_entries frame=best_effort_timestamp_time -of json in.mp4 > work/pts.json
 ```
@@ -60,5 +61,7 @@ import json, numpy as np
 frames = np.memmap("work/roi.gray", dtype="u1", mode="r").reshape(-1, 240, 640)
 with open("work/pts.json") as f:
     t = np.array([float(v["best_effort_timestamp_time"]) for v in json.load(f)["frames"]])
+with open("work/info.json", encoding="utf-8") as f:
+    t = np.round(t - json.load(f)["origin_s"], 6)
 assert len(t) == len(frames) and np.all(np.diff(t) > 0)
 ```

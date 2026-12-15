@@ -10,11 +10,11 @@ import numpy as np
 from scipy.ndimage import median_filter
 from scipy.signal import find_peaks, get_window
 
-from media_io import Audio
+from media_io import Audio, protect
 from audio_signal import check_bands, fail, parse_bands, parse_channel
 
 
-def spectrum_blocks(cmd, length, hop):
+def spectrum_blocks(cmd, length, hop, audio):
     """Centered periodic Hann windows, matching audio_signal.stft_env at t < duration."""
     window = get_window("hann", length)
     window /= window.sum()
@@ -41,14 +41,11 @@ def spectrum_blocks(cmd, length, hop):
                 break
             tail = joined[count*hop:].copy()
         if proc.wait():
-            err.seek(0)
-            fail("error: ffmpeg: " + err.read().decode(errors="replace")[-400:])
+            err.seek(max(0, err.tell() - 400))
+            fail("error: ffmpeg: " + err.read().decode(errors="replace"))
+        audio.read_gaps(err)
     if not total:
         fail("error: empty audio stream")
-
-
-def extract(cmd, length, hop, masks):
-    return reduce_spectra(spectrum_blocks(cmd, length, hop), masks)
 
 
 def reduce_spectra(blocks, masks):
@@ -73,9 +70,17 @@ def reduce_spectra(blocks, masks):
     return np.vstack(reduced)
 
 
-def transients(values, dt, length, rate, min_interval, floor):
+def flux_validity(valid):
+    # Flux is a difference. Both participating spectral windows need coverage.
+    result = valid.copy()
+    result[1:] &= valid[:-1]
+    return result
+
+
+def transients(values, dt, length, rate, min_interval, floor, valid_flux):
     """Positive spectral flux relative to a local median and median deviation."""
-    flux = values[:, 0]
+    # Remove gap edges before searching for local maxima or suppressing neighbors.
+    flux = np.where(valid_flux, values[:, 0], 0.0)
     width = min(501, max(5, round(0.3 / dt) | 1))
     median = median_filter(flux, size=width, mode="nearest")
     mad = median_filter(abs(flux - median), size=width, mode="nearest")
@@ -123,20 +128,23 @@ def features(args):
                   min_interval_s=args.min_interval, channels=[])
     dest = Path(args.out + ".csv")
     summary = Path(args.out + ".json")
-    if Path(args.input).resolve() in (dest.resolve(), summary.resolve()):
-        fail("error: --out would overwrite input")
+    protect([args.input], [dest, summary])
     commands = [audio.command(args.rate, ch) for ch in chosen]
     dest.parent.mkdir(parents=True, exist_ok=True)
     with dest.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["channel", "time", "flux", *names, "transient"])
+        writer.writerow(["channel", "time", "flux", *names, "transient", "ok"])
         for ch, cmd in zip(chosen, commands):
-            values = extract(cmd, args.nperseg, hop, masks)
+            values = reduce_spectra(spectrum_blocks(cmd, args.nperseg, hop, audio), masks)
             if not np.isfinite(values).all():
                 fail("error: invalid audio samples")
-            peaks = transients(values, dt, args.nperseg, args.rate, args.min_interval, args.min_db)
+            valid = audio.valid_centers(audio.start + np.arange(len(values))*dt, args.nperseg / (2*args.rate))
+            valid_flux = flux_validity(valid)
+            peaks = transients(values, dt, args.nperseg, args.rate, args.min_interval, args.min_db, valid_flux)
+            report["gaps_s"] = audio.gaps
             for i, row in enumerate(values):
-                writer.writerow([ch, audio.start + i*dt, *row, int(peaks[i])])
+                flux = row[0] if valid_flux[i] else ""
+                writer.writerow([ch, audio.start + i*dt, flux, *row[1:], int(peaks[i]), int(valid[i])])
             events = [{"time": float(audio.start + i*dt), "flux": float(values[i, 0]),
                        "strongest_band": names[int(np.argmax(values[i, 1:]))]}
                       for i in np.flatnonzero(peaks)]

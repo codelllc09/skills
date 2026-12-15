@@ -39,7 +39,7 @@ class MediaCase(unittest.TestCase):
             return list(csv.DictReader(src))
 
     def data(self, path):
-        return json.loads((self.root / path).read_text())
+        return json.loads((self.root / path).read_text(encoding="utf-8"))
 
     def movie(self, images):
         # Lossless frames avoid platform-specific codec heuristics in the assertions.

@@ -202,6 +202,8 @@ def main():
         ap.error("give exactly one of --points or --grid")
     if args.threads < 1:
         ap.error("--threads must be >= 1")
+    from media_io import protect
+    protect([args.input], [args.out + suffix for suffix in (".csv", ".npy", ".png")])
     return cmd(args)
 
 

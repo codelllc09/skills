@@ -11,7 +11,7 @@ import numpy as np
 
 from audio_signal import parse_channel, spectrogram_extent, stft_env
 from frame_sheet import parse_crop
-from listen import subtitles
+from listen import observed_cues, subtitles
 from media_io import Audio, Source, Video, fingerprint, protect, sample_frames, save_json, window
 from media_probe import file_sha256
 
@@ -27,12 +27,13 @@ def audio_track(src, args, end):
     x = audio.samples(rate, args.channel, allow_empty=True)
     if not len(x):
         return None, None
-    from audio_features import reduce_spectra, transients
+    from audio_features import flux_validity, reduce_spectra, transients
 
     freq, t, power, _ = stft_env(x, rate, length, (0, rate / 2))
     centers = t + audio.start
     values = reduce_spectra([np.sqrt(power.T)], [freq < min(rate, audio.rate) / 2])
-    peaks = transients(values, 0.008, length, rate, 0.08, -65)
+    valid = audio.valid_centers(centers, length / (2 * rate))
+    peaks = transients(values, 0.008, length, rate, 0.08, -65, flux_validity(valid))
     onsets = [
         dict(time_s=float(centers[i]), flux=float(values[i, 0]))
         for i in np.flatnonzero(peaks)
@@ -43,6 +44,7 @@ def audio_track(src, args, end):
         channel=args.channel,
         start_s=audio.start,
         hop_s=0.008,
+        gaps_s=audio.gaps,
         end_s=audio.start + len(x) / rate,
         onsets=onsets,
     )
@@ -50,7 +52,7 @@ def audio_track(src, args, end):
     return report, (x, rate, power, extent)
 
 
-def annotations(args, src, stream, end):
+def annotations(args, src, stream, end, audio):
     rows = []
     for path in args.annotations:
         if path.suffix.lower() in (".vtt", ".srt"):
@@ -69,6 +71,8 @@ def annotations(args, src, stream, end):
                     raise ValueError("annotation source or audio stream mismatch")
                 if doc["channel"] not in (args.channel, "all"):
                     raise ValueError("annotation channel mismatch")
+                gaps = doc.get("gaps_s", []) + (audio["gaps_s"] if audio else [])
+                cues = observed_cues(cues, gaps)
         for row in cues:
             window(row["start_s"], row["end_s"])
             if "channel" in row and args.channel != "mix" and row["channel"] != args.channel:
@@ -120,7 +124,8 @@ def survey(video, args, end, audio):
         raise ValueError("no video frames in requested window")
     initial = sorted(frames)
     radius = 1 / args.fps
-    centers = strongest(score(frames), radius, 6)
+    coarse = score(frames)
+    centers = strongest(coarse, radius, 6)
     if audio:
         centers += [r["time_s"] for r in sorted(audio["onsets"], key=lambda r: -r["flux"])[:4]]
     regions = []
@@ -133,6 +138,13 @@ def survey(video, args, end, audio):
     for a, b in regions:
         scan(a, b, args.detail_fps)
     rows = score(frames)
+    # Fine sampling can split a gradual change into sub-threshold differences.
+    # Keep its original interval, without assigning it a finer timestamp.
+    candidates = [r["time_s"] for r in rows if r["kind"]]
+    for row in coarse:
+        if row["kind"] and not any(row["from_s"] < t <= row["time_s"] for t in candidates):
+            rows.append(dict(row, scale="coarse"))
+    rows.sort(key=lambda r: r["time_s"])
     # Reserve the first image for context, then show the most distinct changes.
     chosen = [initial[0]]
     spacing = max(0.08, (end - args.start) / (2 * args.max_frames))
@@ -157,7 +169,7 @@ def associate(rows, motion, key, tolerance=0.5):
         t = row[key]
         nearest = min(changes, key=lambda r: abs(t - r["time_s"]), default=None)
         match = None
-        if nearest and abs(t - nearest["time_s"]) <= tolerance:
+        if not row.get("overlap_gap") and nearest and abs(t - nearest["time_s"]) <= tolerance:
             match = dict(
                 time_s=nearest["time_s"],
                 previous_s=nearest["from_s"],
@@ -212,6 +224,9 @@ def plot(path, video, data, samples):
             interpolation="nearest",
         )
         axes[2].set_ylabel("Hz")
+        for a, b in audio["gaps_s"]:
+            for ax in axes[1:3]:
+                ax.axvspan(a, b, color="0.6", alpha=0.8)
         for row in audio["onsets"]:
             axes[1].axvline(row["time_s"], color="#ce5730", lw=0.9)
     if data["cues"]:
@@ -248,12 +263,14 @@ def review(args):
     src = Source(args.input)
     video = Video(src, args.video_stream, args.crop)
     stop = min(args.end or math.inf, video.end or math.inf)
-    end = min(stop, args.start + args.page_seconds)
+    args.start = round(args.start, 9)
+    stop = round(stop, 9)
+    end = min(stop, round(args.start + args.page_seconds, 9))
     window(args.start, end)
     dest, png = Path(args.out + ".json"), Path(args.out + ".png")
     protect([src.path, *args.annotations], [dest, png])
     opts = {k: v for k, v in vars(args).items() if k not in ("input", "annotations", "out", "reuse")}
-    key = fingerprint([2, src.id, opts, [(p.suffix, file_sha256(p)) for p in args.annotations]])
+    key = fingerprint([3, src.id, opts, [(p.suffix, file_sha256(p)) for p in args.annotations]])
     if args.reuse and dest.is_file() and png.is_file():
         try:
             cache = json.loads(dest.read_text(encoding="utf-8"))
@@ -263,8 +280,8 @@ def review(args):
         except (ValueError, AttributeError, KeyError):
             pass
     stream = None if args.no_audio else src.select("audio", args.audio_stream, optional=True)
-    cues = annotations(args, src, stream, end)
     audio, samples = audio_track(src, args, end)
+    cues = annotations(args, src, stream, end, audio)
     data = survey(video, args, end, audio)
     associate(cues, data["motion"], "start_s")
     if audio:

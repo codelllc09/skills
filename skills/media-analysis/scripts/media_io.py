@@ -1,9 +1,11 @@
 """Shared stream selection, playback clock and bounded frame decoding."""
 
+from fractions import Fraction
 import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -23,10 +25,22 @@ def save_json(path, data):
 
 
 def protect(inputs, outputs):
-    sources = {Path(p).resolve() for p in inputs if p}
-    targets = [Path(p).resolve() for p in outputs if p]
-    if sources.intersection(targets) or len(set(targets)) != len(targets):
-        raise ValueError("output would overwrite input or another output")
+    def identity(path):
+        p = Path(path).resolve()
+        try:
+            stat = p.stat()
+        except FileNotFoundError:
+            return p
+        # Distinct names can be hard links to the same input or output.
+        return (stat.st_dev, stat.st_ino) if stat.st_ino else p
+
+    reserved = {identity(p) for p in inputs if p}
+    for path in outputs:
+        if path:
+            key = identity(path)
+            if key in reserved:
+                raise ValueError("output would overwrite input or another output")
+            reserved.add(key)
 
 
 def channel_arg(value):
@@ -47,6 +61,29 @@ def number(value):
 
 def fingerprint(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def stream_start(stream):
+    # Decimal start_time is truncated to microsecond precision by ffprobe.
+    if stream.get("start_pts") is not None and stream.get("time_base"):
+        return float(int(stream["start_pts"]) * Fraction(stream["time_base"]))
+    return number(stream.get("start_time"))
+
+
+def display_transform(stream):
+    for item in stream.get("side_data_list", []):
+        if "displaymatrix" not in item:
+            continue
+        # ffprobe reports a rotation derived from the first basis vector.
+        # A reflected second vector means flip source Y before that rotation.
+        rows = [line.split(":", 1)[1].split() for line in item["displaymatrix"].splitlines() if ":" in line]
+        (a, b, u), (c, d, v), (_, _, w) = [[int(n) for n in row] for row in rows]
+        if u or v or w <= 0 or a * c + b * d or not (a * d - b * c):
+            return None, False
+        return math.degrees(math.atan2(-b, a)) % 360, a * d < b * c
+    rotation = next((d["rotation"] for d in stream.get("side_data_list", []) if "rotation" in d),
+                    stream.get("tags", {}).get("rotate", 0))
+    return float(rotation) % 360, False
 
 
 class Source:
@@ -79,8 +116,9 @@ class Source:
         fmt = info.get("format", {})
         self.streams = info.get("streams", [])
         origin = number(fmt.get("start_time"))
-        starts = [number(s.get("start_time")) for s in self.streams]
-        self.origin = origin if origin is not None else min((v for v in starts if v is not None), default=0)
+        starts = [stream_start(s) for s in self.streams]
+        candidates = [v for v in starts if v is not None and (origin is None or abs(v - origin) <= 0.00000051)]
+        self.origin = min(candidates, default=origin or 0.0)
         self.format = fmt.get("format_name")
         self.raw_duration = self.duration = number(fmt.get("duration"))
         # FFmpeg Matroska muxing includes an initial positive PTS in Segment.Duration.
@@ -102,11 +140,7 @@ class Source:
                 except ValueError:
                     pass
             if s["codec_type"] == "video":
-                rotation = next(
-                    (d["rotation"] for d in s.get("side_data_list", []) if "rotation" in d),
-                    s.get("tags", {}).get("rotate", 0),
-                )
-                s["rotation"] = float(rotation) % 360
+                s["rotation"], s["mirror_y_before_rotation"] = display_transform(s)
 
     def select(self, kind, index=None, optional=False):
         options = [
@@ -130,6 +164,7 @@ class Source:
             "width",
             "height",
             "rotation",
+            "mirror_y_before_rotation",
             "avg_frame_rate",
             "sample_rate",
             "channels",
@@ -172,7 +207,7 @@ class Video:
         self.source = path if isinstance(path, Source) else Source(path)
         self.stream = s = self.source.select("video", index)
         self.end = s.get("end_s", self.source.duration)
-        if s["rotation"] % 90:
+        if s["rotation"] is None or s["rotation"] % 90:
             raise ValueError("unsupported non-right-angle rotation")
         self.turns = int(s["rotation"] / 90)
         self.width, self.height = s["width"], s["height"]
@@ -188,6 +223,8 @@ class Video:
         import av
         import numpy as np
 
+        start = round(start, 9)
+        end = None if end is None else round(end, 9)
         window(start, end)
         x, y, w, h = self.crop
         with av.open(str(self.source.path), options={"protocol_whitelist": "file"}) as container:
@@ -217,9 +254,11 @@ class Video:
                 prev = t
                 if repeated or t < start or t + 1e-9 < due:
                     continue
-                if targets is not None and (not targets or t + 1e-9 < targets[0]):
+                if targets is not None and (not targets or t < targets[0]):
                     continue
                 image = frame.to_ndarray(format="bgr24")
+                if self.stream["mirror_y_before_rotation"]:
+                    image = np.flipud(image)
                 if self.turns:
                     image = np.rot90(image, self.turns)
                 roi = image[y : y + h, x : x + w]
@@ -242,6 +281,7 @@ class Audio:
         self.stream = s = self.source.select("audio", index)
         self.rate = int(s["sample_rate"])
         self.channels = int(s["channels"])
+        self.gaps = []
         self.start = max(start, s["offset_s"] or 0)
         self.end = end
         if end is not None and self.start >= end:
@@ -258,7 +298,9 @@ class Audio:
         args = [
             "ffmpeg",
             "-v",
-            "error",
+            "info",
+            "-hide_banner",
+            "-nostats",
             "-nostdin",
             "-threads",
             "1",
@@ -276,7 +318,14 @@ class Audio:
         if self.end is not None:
             trim += f":end={self.end:.9f}"
         # Keep internal timestamp gaps as silence, then reset only the extracted file.
-        filters += [trim, f"asetpts=PTS-{self.start:.9f}/TB", f"aresample={rate}:async=1:first_pts=0"]
+        # Allow millisecond timestamp quantization but repair dropped packets
+        # well below the resampler's default 100 ms correction threshold.
+        filters += [
+            trim, f"asetpts=PTS-{self.start:.9f}/TB", "asettb=1/sr", "ashowinfo",
+            f"aresample={rate}:async=1:min_hard_comp=0.002:first_pts=0",
+        ]
+        if self.end is not None:
+            filters.append(f"atrim=end_sample={round((self.end-self.start)*rate)}")
         args += ["-af", ",".join(filters), "-ar", str(rate)]
         if channel != "all":
             args += ["-ac", "1"]
@@ -284,15 +333,48 @@ class Audio:
             return args + ["-y", "-c:a", "pcm_s16le", "-f", "wav", str(wav)]
         return args + ["-c:a", "pcm_f32le", "-f", "f32le", "-"]
 
+    def read_gaps(self, log):
+        """Inspect decoder timestamps before padding. Do not treat synthetic silence as evidence."""
+        log.seek(0)
+        self.gaps = []
+        previous = 0.0
+        pattern = re.compile(rb"\[Parsed_ashowinfo_\d+ [^]]+\]\s+n:\s*\d+\s+pts:\s*(-?\d+).*?rate:(\d+)\s+nb_samples:(\d+)")
+        for line in log:
+            match = pattern.search(line)
+            if not match:
+                continue
+            pts, rate, length = map(int, match.groups())
+            start = pts / rate
+            if start - previous > 0.002:
+                self.gaps.append([round(self.start + previous, 9), round(self.start + start, 9)])
+            previous = max(previous, (pts + length) / rate)
+
+    def valid_centers(self, centers, radius):
+        import numpy as np
+
+        valid = np.ones(len(centers), dtype=bool)
+        for a, b in self.gaps:
+            i, j = np.searchsorted(centers, [a - radius, b + radius])
+            valid[i:j] = False
+        return valid
+
+    def decode(self, rate, channel, wav=None):
+        with tempfile.TemporaryFile() as log:
+            result = subprocess.run(self.command(rate, channel, wav), stdout=subprocess.PIPE,
+                                    stderr=log, stdin=subprocess.DEVNULL)
+            if result.returncode:
+                log.seek(max(0, log.tell() - 500))
+                raise ValueError("ffmpeg: " + log.read().decode(errors="replace"))
+            self.read_gaps(log)
+        return result.stdout
+
     def samples(self, rate, channel="mix", *, allow_empty=False):
         import numpy as np
 
-        r = subprocess.run(self.command(rate, channel), capture_output=True, stdin=subprocess.DEVNULL)
-        if r.returncode:
-            raise ValueError("ffmpeg: " + r.stderr.decode(errors="replace")[-500:])
-        if not r.stdout and not allow_empty:
+        raw = self.decode(rate, channel)
+        if not raw and not allow_empty:
             raise ValueError("no audio samples in interval")
-        result = np.frombuffer(r.stdout, dtype="<f4")
+        result = np.frombuffer(raw, dtype="<f4")
         if not np.isfinite(result).all():
             raise ValueError("invalid audio samples")
         return result.reshape(-1, self.channels) if channel == "all" else result
@@ -302,7 +384,7 @@ def sample_frames(video, times, end):
     """Yield the first frame at/after each sorted request, coalescing equal PTS."""
     from collections import deque
 
-    todo = deque(times)
+    todo = deque(round(t, 9) for t in times)
     while todo:
         # Stream nearby requests together, seek over sparse gaps.
         start = todo[0]
@@ -310,7 +392,7 @@ def sample_frames(video, times, end):
         try:
             for _, t, image in with_frames:
                 requested = todo[0]
-                while todo and todo[0] <= t + 1e-9:
+                while todo and todo[0] <= t:
                     todo.popleft()
                 yield requested, t, image
                 if not todo or todo[0] - t > 5:

@@ -218,6 +218,8 @@ def main():
     if args.font and not os.path.exists(args.font):
         fail(f"error: --font file not found: {args.font}")
 
+    from media_io import protect
+    protect([args.track, args.audio, args.font], [args.out, args.json])
     np, plt = require()
     t, x, y, adjacent = read_track(args.track)
     linked = adjacent & within_gap(np.diff(t), args.max_gap)

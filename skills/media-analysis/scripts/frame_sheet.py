@@ -124,6 +124,9 @@ def main():
                 "-frames:v", "1", "-vf", vf, "-threads:v", "1", "-update", "1", frame,
             ])
             match = re.search(r"showinfo.*?\bpts:\s*(-?\d+)", result.stderr)
+            if args.fps and seen and not os.path.exists(frame):
+                # A final grid point may follow the last frame's PTS.
+                break
             if not match or not os.path.exists(frame):
                 raise SystemExit(f"error: no frame at {t:g}s (past end of media?)")
             pts = int(match.group(1))

@@ -114,7 +114,9 @@ def band_envelope(path, rate, nperseg, band, channel="mix", stream=None, start=0
     check_bands(audio, rate, [band])
     x = audio.samples(rate, channel).astype("f8")
     _, t, _, db = stft_env(x, rate, nperseg, band)
-    return t + audio.start, db
+    t += audio.start
+    db[~audio.valid_centers(t, nperseg / (2*rate))] = float("nan")
+    return t, db
 
 
 def dbfs(v):
@@ -153,7 +155,7 @@ def probe(args):
     if len(windows) > args.table_limit:
         print(f"... ({len(windows) - args.table_limit} more windows)")
 
-    result = {"start": audio.start, "audio_stream": audio.stream["index"], "duration": dur, "rate": sr, "channel": args.channel, "rms_dbfs": round(dbfs(rms), 2),
+    result = {"start": audio.start, "gaps_s": audio.gaps, "audio_stream": audio.stream["index"], "duration": dur, "rate": sr, "channel": args.channel, "rms_dbfs": round(dbfs(rms), 2),
               "peak_dbfs": round(dbfs(peak), 2), "window": win, "windows": windows, "bands": {}}
 
     nperseg = args.nperseg
@@ -308,32 +310,37 @@ def align(args):
                             audio.stream["index"], args.start, args.end)
     ts, vs = read_signal(args.signal, args.signal_cols)
 
-    # Range is in motion time. Only intersect with the audio after shifting.
-    lo, hi = ts[0], ts[-1]
+    # Limit both evidence sources before shifting, including what gets plotted.
+    keep = ts >= args.start
+    if args.end is not None:
+        keep &= ts < args.end
     if args.time_range:
         a, _, b = args.time_range.partition(",")
         try:
             a, b = float(a), float(b)
             if not (math.isfinite(a) and math.isfinite(b) and a < b):
                 raise ValueError
-            lo, hi = max(lo, a), min(hi, b)
+            keep &= (ts >= a) & (ts < b)
         except ValueError:
             raise SystemExit("error: --time-range must be A,B in seconds")
-    if hi <= lo:
+    ts, vs = ts[keep], vs[keep]
+    if not len(ts):
         fail("error: no signal in requested time range")
+    lo, hi = ts[0], ts[-1]
 
     radius = int(math.floor(args.max_lag / args.step + 1e-9))
     lags = np.arange(-radius, radius + 1) * args.step
     rs = []
     ns = []
     for lag in lags:
-        m = (ts >= lo) & (ts <= hi) & audio_coverage(ts + lag, ta)
+        interpolated = np.interp(ts + lag, ta, env)
+        m = audio_coverage(ts + lag, ta) & np.isfinite(interpolated)
         n = int(m.sum())
         if n < 8:
             rs.append(float("nan"))
             ns.append(n)
             continue
-        av = np.interp(ts[m] + lag, ta, env)
+        av = interpolated[m]
         sv = vs[m]
         if np.ptp(sv) == 0 or np.ptp(av) == 0:
             rs.append(float("nan"))

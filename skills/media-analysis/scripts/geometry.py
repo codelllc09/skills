@@ -147,8 +147,8 @@ def main():
     outputs = [Path(prefix + ext) for ext in ([".json"] if args.line else [".json", ".png"])]
     if args.track:
         outputs.append(Path(prefix + ".csv"))
-    if any(dst.resolve() == Path(src).resolve() for dst in outputs for src in (args.input, args.track) if src):
-        ap.error("--out would overwrite input")
+    from media_io import protect
+    protect([args.input, args.track], outputs)
     cap, width, height = open_cap(args.input, args.video_stream)
     x, y, w, h = check_rect(args.roi, width, height)
     origin = np.array([x, y])

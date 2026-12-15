@@ -39,6 +39,17 @@ def subtitles(path):
     return sorted(result, key=lambda row: row["start_s"])
 
 
+def observed_cues(cues, gaps):
+    """Discard estimates entirely inside synthetic padding. Flag partial support."""
+    for row in cues:
+        start, end = row["start_s"], row["end_s"]
+        if any(a <= start + 1e-9 and b >= end - 1e-9 for a, b in gaps):
+            continue
+        if any(a < end and start < b for a, b in gaps):
+            row = dict(row, overlap_gap=True)
+        yield row
+
+
 def speech(audio, model, channel, language):
     if channel == "all":
         raise ValueError("select mix or one channel for speech")
@@ -164,6 +175,8 @@ def main():
     try:
         window(args.start, args.end)
         protect([args.input, getattr(args, "model", None), getattr(args, "labels", None)], [args.out])
+        if args.mode == "speech" and Path(args.out).absolute().parent.resolve().is_relative_to(args.model.resolve()):
+            raise ValueError("output must be outside the speech model directory")
         if args.mode == "subtitles":
             data = dict(
                 cues=[
@@ -182,11 +195,13 @@ def main():
                 data = events(audio, args.model, args.labels, args.channel, args.top)
             else:
                 data = speech(audio, args.model, args.channel, args.language)
+            data["cues"] = list(observed_cues(data["cues"], audio.gaps))
             data.update(
                 source_id=src.id,
                 audio_stream=audio.stream["index"],
                 channel=args.channel,
                 start_s=audio.start,
+                gaps_s=audio.gaps,
                 model=args.model.name,
             )
         save_json(args.out, dict(kind=args.mode, **data))

@@ -5,8 +5,6 @@ import argparse
 import json
 import math
 from pathlib import Path
-import subprocess
-import wave
 
 from frame_sheet import parse_crop
 from media_io import (
@@ -80,9 +78,9 @@ def extract_audio(args, source, start, end, wav):
         return None
     audio = Audio(source, stream["index"], start, end)
     wav.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(audio.command(args.audio_rate, args.channel, wav), check=True)
-    with wave.open(str(wav)) as f:
-        duration = f.getnframes() / f.getframerate()
+    audio.decode(args.audio_rate, args.channel, wav)
+    # Includes WAVE_FORMAT_EXTENSIBLE (e.g. surround sound) on Python 3.11.
+    duration = Source(wav).duration
     if not duration:
         wav.unlink()
         return None
@@ -92,6 +90,7 @@ def extract_audio(args, source, start, end, wav):
         channel=args.channel,
         start_s=audio.start,
         duration_s=duration,
+        gaps_s=audio.gaps,
         rate=args.audio_rate,
     )
 
@@ -102,7 +101,8 @@ def view(args):
     cv.setNumThreads(1)
     source = Source(args.input)
     video = Video(source, args.video_stream, args.crop)
-    end = min(args.end, video.end or args.end)
+    args.start = round(args.start, 9)
+    end = round(min(args.end, video.end or args.end), 9)
     window(args.start, end)
     if args.no_audio and (args.audio_out or args.audio_stream is not None or args.channel != "mix"):
         raise ValueError("conflicting --no-audio options")
@@ -110,21 +110,24 @@ def view(args):
         raise ValueError("invalid columns, width or frame limit")
     if args.page_size is not None and not 1 <= args.page_size <= args.max_frames:
         raise ValueError("--page-size must be within 1..max-frames")
-    times = requests(args, end)
+    times = [round(t, 9) for t in requests(args, end)]
     if len(times) > args.max_frames and not args.page_size:
         raise ValueError("exceeds --max-frames")
     key = fingerprint(
         [
-            2,
+            3,
             source.id,
             {k: v for k, v in vars(args).items() if k not in ("input", "resume", "out", "audio_out")},
         ]
     )
     start = args.start
+    inputs = [source.path, args.resume]
     if args.resume:
         prev = json.loads(Path(args.resume).read_text(encoding="utf-8"))
         if key != prev.get("key") or prev.get("next_s") is None:
             raise ValueError("resume mismatch or no more pages")
+        inputs.append((prev.get("audio") or {}).get("path"))
+        inputs.extend(row.get("path") for row in prev["frames"])
         start = prev["next_s"]
         target = prev["next_request_s"]
         times = [t for t in times if t >= target]
@@ -134,10 +137,12 @@ def view(args):
     manifest = out.with_suffix(".json")
     wav = Path(args.audio_out).resolve() if args.audio_out else out.with_suffix(".wav")
     outputs = [manifest, out, None if args.no_audio else wav]
-    protect([source.path, args.resume], outputs)
+    protect(inputs, outputs)
     items, rows = [], []
     next_s = next_request = None
     for target, t, image in samples(video, times, start, end, args.frames == 1):
+        if args.resume and not rows and t != start:
+            raise ValueError("resume cursor no longer matches video PTS")
         if len(rows) >= (args.page_size or args.max_frames):
             next_s, next_request = t, target
             break
@@ -147,7 +152,7 @@ def view(args):
         row = dict(request_s=target, pts_s=t)
         if args.save_frames:
             path = out.parent / (out.stem + ".frames") / f"{len(rows):04}.png"
-            protect([source.path, args.resume], [*outputs, path])
+            protect(inputs, [*outputs, path])
             write_png(path, image)
             row["path"] = str(path)
         rows.append(row)

@@ -93,6 +93,123 @@ class Workflow(MediaCase):
         with wave.open(str(self.root / "clip.wav")) as f:
             self.assertEqual(f.getnframes(), 3200)
 
+    def encode(self, *args):
+        subprocess.run(["ffmpeg", "-v", "error", "-threads", "1", "-filter_threads", "1", *args],
+                       cwd=self.root, check=True, timeout=20)
+
+    def test_fractional_page_boundaries(self):
+        self.mux()
+        opts = ["check.mkv", "--start", ".1", "--end", ".6", "--fps", "5",
+                "--page-size", "1", "--no-audio"]
+        self.cli("clip_view", *opts, "--out", "p1.png")
+        self.cli("clip_view", *opts, "--resume", "p1.json", "--out", "p2.png")
+        self.assertEqual(self.data("p1.json")["next_s"], .3)
+        self.assertEqual(self.data("p2.json")["frames"][0]["pts_s"], .3)
+        opts = ["check.mkv", "--page-seconds", ".1", "--end", ".4", "--no-audio", "--out", "r"]
+        self.cli("review", *opts, "--start", ".2")
+        self.assertEqual(self.data("r.json")["next_s"], .3)
+        self.cli("review", *opts, "--start", ".3")
+        self.assertEqual(self.data("r.json")["coarse_pts_s"], [.3])
+        self.assertIsNone(self.data("r.json")["next_s"])
+
+    def test_mpegts_fractional_origin(self):
+        self.encode("-f", "lavfi", "-i", "testsrc2=size=96x64:rate=30:duration=1", "-threads", "1",
+                    "-c:v", "mpeg2video", "-muxdelay", "0", "-output_ts_offset", "0.066667", "odd.ts")
+        pts = [t for _, t, _ in Video(self.root/"odd.ts").frames(0, .1)]
+        np.testing.assert_allclose(pts, [0, 1/30, 2/30], atol=1e-9)
+
+    def test_display_transform(self):
+        from media_io import display_transform
+        matrix = "00000000: -65536 0 0\n00000001: 0 65536 0\n00000002: 0 0 1073741824"
+        self.assertEqual(display_transform({"side_data_list": [{"displaymatrix": matrix}]}), (180, True))
+        help_text = subprocess.check_output(["ffmpeg", "-hide_banner", "-h", "full"], stderr=subprocess.STDOUT)
+        if b"-display_hflip" not in help_text:
+            self.skipTest("ffmpeg cannot create reflected display matrices")
+        self.encode("-f", "lavfi", "-i", "testsrc2=size=96x64:rate=10:duration=1",
+                    "-threads", "1", "-c:v", "mpeg4", "src.mp4")
+        self.encode("-display_rotation", "90", "-display_hflip", "-i", "src.mp4", "-c", "copy", "flip.mp4")
+        src = next(Video(self.root/"src.mp4").frames())[2]
+        transformed = next(Video(self.root/"flip.mp4", crop=(1, 4, 30, 50)).frames())[2]
+        np.testing.assert_array_equal(transformed, np.rot90(src)[:, ::-1][4:54, 1:31])
+
+    def test_protect_evidence(self):
+        self.mux()
+        original = self.root/"check.mkv"
+        (self.root/"dup.png").hardlink_to(original)
+        before = original.read_bytes()
+        opts = ["check.mkv", "--start", "0", "--end", "1.5"]
+        self.cli("clip_view", *opts, "--out", "dup.png", error="overwrite")
+        self.cli("track", "phase", "check.mkv", "--roi", "0,0,32,32", "--out", "dup", error="overwrite")
+        self.assertEqual(original.read_bytes(), before)
+        self.cli("listen", "speech", "check.mkv", "--out", "model/config.json", "--model", "model",
+                 error="outside the speech model")
+        opts += ["--page-size", "1", "--fps", "2", "--audio-out", "shared.wav"]
+        self.cli("clip_view", *opts, "--out", "p1.png")
+        first = (self.root/"shared.wav").read_bytes()
+        self.cli("clip_view", *opts, "--out", "p2.png", "--resume", "p1.json", error="overwrite")
+        self.assertEqual((self.root/"shared.wav").read_bytes(), first)
+
+    def test_surround_and_fractional_tail(self):
+        self.encode("-f", "lavfi", "-i", "testsrc2=size=96x64:rate=10:duration=1.1", "-f", "lavfi",
+                    "-i", "anullsrc=channel_layout=5.1:sample_rate=16000:d=0.5",
+                    "-threads", "1", "-c:v", "ffv1", "-c:a", "pcm_s16le", "six.mkv")
+        self.cli("clip_view", "six.mkv", "--start", "0", "--end", ".5", "--channel", "all", "--out", "w.png")
+        self.assertEqual(Audio(self.root/"w.wav").channels, 6)
+        self.assertEqual(self.data("w.json")["audio"]["duration_s"], .5)
+        self.assertIn("frames=3 ", self.cli("frame_sheet", "six.mkv", "--fps", "2.8", "--out", "tile.png"))
+
+    def test_audio_gap_and_alignment_window(self):
+        from audio_signal import band_envelope
+        self.encode("-f", "lavfi", "-i", r"aevalsrc=if(lt(t\,0.65)\,0\,0.5):s=16000:d=1:n=800",
+                    "-af", r"aselect=not(eq(n\,5))", "-c:a", "pcm_s16le", "gap.mka")
+        path = self.root/"gap.mka"
+        audio = Audio(path)
+        x = audio.samples(16000)
+        self.assertEqual(len(x), 16000)
+        self.assertEqual(np.flatnonzero(x)[0], 10400)
+        self.assertEqual(audio.gaps, [[.25, .3]])
+        t, db = band_envelope(path, 16000, 512, (40, 1000))
+        self.assertTrue(np.isnan(db[(t >= .25) & (t < .3)]).all())
+        self.cli("audio_signal", "features", "gap.mka", "--bands", "40-1000", "--out", "feat")
+        self.assertEqual(self.data("feat.json")["gaps_s"], [[.25, .3]])
+        self.assertTrue(any(r["ok"] == "0" for r in self.rows("feat.csv")))
+        recovered = next(r for r in self.rows("feat.csv") if float(r["time"]) == .32)
+        self.assertEqual((recovered["ok"], recovered["flux"]), ("1", ""))
+        ts = np.arange(40, 50) / 100
+        np.save(self.root/"early.npy", np.column_stack([ts, ts]))
+        self.cli("audio_signal", "align", "gap.mka", "--signal", "early.npy", "--start", ".6",
+                 "--end", ".8", "--band", "40-1000", error="no signal in requested")
+
+    def test_padding_is_not_evidence(self):
+        from listen import observed_cues
+        from review import associate
+
+        cues = [dict(start_s=1.4, end_s=2.4), dict(start_s=.9, end_s=1.3), dict(start_s=.9, end_s=1)]
+        rows = list(observed_cues(cues, [[1, 3]]))
+        self.assertEqual(len(rows), 2)
+        associate(rows, [dict(time_s=.9, from_s=.8, kind="motion")], "start_s")
+        self.assertTrue(rows[0]["overlap_gap"])
+        self.assertIsNone(rows[0]["nearest_visual"])
+        self.assertIsNotNone(rows[1]["nearest_visual"])
+
+    def test_missing_flux_cannot_suppress_onset(self):
+        from audio_features import flux_validity, transients
+
+        values = np.zeros((48, 2))
+        values[20, 0], values[23, 0] = 1, .5
+        valid = np.ones(48, dtype=bool)
+        valid[19] = False
+        peaks = transients(values, .008, 512, 16000, .05, -65, flux_validity(valid))
+        self.assertEqual(np.flatnonzero(peaks).tolist(), [23])
+
+    def test_slow_changes_survive_detail_scan(self):
+        self.movie([np.full((40, 60), 3*i, dtype=np.uint8) for i in range(35)])
+        self.cli("review", "target.mkv", "--detail-fps", "20", "--out", "r", "--no-audio")
+        data = self.data("r.json")
+        self.assertGreater(data["sampled_count"], len(data["coarse_pts_s"]))
+        self.assertGreater(len(data["representative_pts_s"]), 1)
+        self.assertTrue(any(r.get("scale") == "coarse" for r in data["motion"]))
+
     def test_vfr_pages(self):
         subprocess.run(
             [

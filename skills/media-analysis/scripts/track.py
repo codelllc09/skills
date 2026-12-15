@@ -559,6 +559,9 @@ def main():
         ap.error("give exactly one of --points or --grid")
     if args.max_frames is not None and args.max_frames < 1:
         ap.error("--max-frames must be >= 1")
+    from media_io import protect
+    extensions = (".csv", ".json") if args.cmd == "auto" else (".csv", ".npy", ".png")
+    protect([args.input], [args.out + suffix for suffix in extensions])
     if args.cmd == "auto":
         if not (0 < args.min_score <= 1 and 0 <= args.margin <= 1):
             ap.error("--min-score must be in (0,1] and --margin in [0,1]")
