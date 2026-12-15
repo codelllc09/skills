@@ -24,10 +24,22 @@ metadata:
 
 ## 环境
 
-`<skill>` 指本文件所在目录。需要 uv、本机 Python 3.11–3.14、FFmpeg 和 ffprobe。所有工具共用本目录的 `.venv`，首次需要依赖时按 `uv.lock` 创建。安装和仅用 `transcribe` 取字幕时不建环境。无需激活，不修改全局 Python。Windows 可用 `py` 代替 `python3`。
+`<skill>` 指本文件所在目录。准备 Python 3.11–3.14、FFmpeg 和 ffprobe。Windows 可用 `py` 代替 `python3`。
 
-- 依赖按需安装。离线时只用已有文件，在工具名前加 `--offline`，缺依赖直接报错。识别模型需另备本地权重。
-- 仅需元数据、无标签帧页或字幕解析时，可直接用系统 Python 运行 `scripts/media_probe.py`、`scripts/frame_sheet.py` 或 `scripts/listen.py subtitles`，跳过依赖同步。
+- 统一用 `scripts/run.py`。`media_probe`、`frame_sheet`、`motion_trace`、`listen subtitles`、`ablate compare`、仅取字幕的 `transcribe` 及帮助页无需 uv。
+- 其他功能由 uv 按命令和参数从 `uv.lock` 补装依赖，共用本目录的 `.venv`，保留已装组。模型权重另备。
+- 离线前可预装，如 `python3 "<skill>/scripts/run.py" setup video audio plot`。`setup` 不带组名只准备环境。离线时在工具名前加 `--offline`，缺依赖即报错。
+
+| 用途 | 预装组 |
+|---|---|
+| 数组、基础音量 | `array` |
+| 音频特征、频带、对齐 | `audio`，出图加 `plot` |
+| 画面处理 | `video`，文字识别加 `ocr` |
+| 概览 | `video plot`，含声音加 `audio` |
+| 自动跟踪 | `video refine` |
+| 其他跟踪 | `video plot`，高精度相位加 `phase`，CoTracker 加 `cotracker` |
+| 转写 | Whisper 用 `speech`，SenseVoice 用 `sensevoice`，分人加 `diarization` |
+| 声音事件 | `events` |
 
 ## 从概览到复核
 

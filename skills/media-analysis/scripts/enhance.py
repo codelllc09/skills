@@ -4,15 +4,15 @@
 import argparse
 from pathlib import Path
 
-import cv2 as cv
-import numpy as np
-
 from frame_sheet import parse_crop
 from media_io import Video, protect, save_json, window, write_png
 
 
 def register(reference, image, points):
     """Map the current frame to reference coordinates. Reject poorly constrained motion."""
+    import cv2 as cv
+    import numpy as np
+
     if points is None or len(points) < 8:
         return None, dict(reason="few_corners")
     flow = dict(winSize=(19, 19), maxLevel=3)
@@ -41,6 +41,8 @@ def register(reference, image, points):
 
 
 def recognize(engine, image):
+    import numpy as np
+
     result, _ = engine(image)
     return [
         dict(box=np.asarray(box).tolist(), text=text, score=float(score))
@@ -49,6 +51,9 @@ def recognize(engine, image):
 
 
 def enhance(args):
+    import cv2 as cv
+    import numpy as np
+
     window(args.start, args.end)
     if not 1 <= args.max_frames <= 32:
         raise ValueError("--max-frames must be within 1..32")
@@ -143,8 +148,9 @@ def main():
     ap.add_argument("--ocr", action="store_true")
     ap.add_argument("--out", required=True, help="directory for PNGs and report.json")
     args = ap.parse_args()
-    cv.setNumThreads(1)
     try:
+        import cv2 as cv
+        cv.setNumThreads(1)
         enhance(args)
     except ImportError as exc:
         ap.error(f"check the environment and ocr extra ({exc})")

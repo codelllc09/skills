@@ -7,9 +7,6 @@ import json
 import math
 from pathlib import Path
 
-import cv2 as cv
-import numpy as np
-
 from audio_signal import activity, parse_channel, spectrogram_extent, stft_env
 from frame_sheet import parse_crop
 from listen import observed_cues, subtitles
@@ -28,6 +25,7 @@ def audio_track(src, args, end):
     x = audio.samples(rate, args.channel, allow_empty=True)
     if not len(x):
         return None, None
+    import numpy as np
     from audio_features import flux_validity, reduce_spectra, transients
 
     freq, t, power, _ = stft_env(x, rate, length, (0, rate / 2))
@@ -96,6 +94,9 @@ def annotations(args, src, stream, end, audio):
 
 
 def change_row(a, previous, b, current):
+    import cv2 as cv
+    import numpy as np
+
     delta = cv.absdiff(previous, current)
     change = float(delta.mean() / 255)
     fraction = float(np.mean(delta > 28))
@@ -210,7 +211,9 @@ def associate(rows, motion, key, tolerance=0.5):
 
 
 def plot(path, video, data, samples):
+    import cv2 as cv
     import matplotlib
+    import numpy as np
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -384,8 +387,9 @@ def main():
     ap.add_argument("--reuse", action="store_true")
     ap.add_argument("--out", required=True, help="output prefix")
     args = ap.parse_args()
-    cv.setNumThreads(1)
     try:
+        import cv2 as cv
+        cv.setNumThreads(1)
         review(args)
     except Exception as exc:
         ap.error(str(exc))

@@ -9,21 +9,57 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ("media_probe", "frame_sheet", "review", "clip_view", "audio_signal", "listen", "transcribe", "enhance",
-         "geometry", "track", "motion_trace", "traj_render", "ablate", "cotracker_track")
+TOOLS = {
+    "media_probe": (), "frame_sheet": (), "motion_trace": (),
+    "clip_view": ("video",), "geometry": ("video",),
+    "cotracker_track": ("video", "plot", "cotracker"),
+    # The remaining tools select dependencies from their arguments.
+    "review": ("video", "plot"), "enhance": ("video",), "track": ("video",),
+    "traj_render": ("plot",), "audio_signal": (), "listen": (), "ablate": (), "transcribe": (),
+}
 
 
 def needed_extras(tool, args):
-    if tool == "listen" and args and args[0] in ("speech", "events"):
-        return (args[0],)
-    if tool == "enhance" and "--ocr" in args:
-        return ("ocr",)
-    if tool == "track" and args[:1] == ["phase"]:
-        method = argparse.ArgumentParser(add_help=False)
-        method.add_argument("--method", default="cv2")
-        if method.parse_known_args(args)[0].method in ("skimage", "auto"):
-            return ("phase",)
-    return ()
+    if "--" in args:
+        args = args[:args.index("--")]
+    if "-h" in args or "--help" in args:
+        return ()
+    mode = args[0] if args else None
+    flags = {arg.partition("=")[0] for arg in args if arg.startswith("--")}
+
+    def has(option):
+        # The tools use argparse, which accepts unambiguous long-option prefixes.
+        return any(option.startswith(flag) for flag in flags)
+
+    extras = TOOLS[tool]
+    if tool == "listen" and mode in ("speech", "events"):
+        return (mode,)
+    if tool == "ablate" and mode == "zero":
+        return ("array",)
+    if tool == "audio_signal":
+        if mode == "probe":
+            if has("--spectrogram") or has("--band-plot"):
+                return ("audio", "plot")
+            return ("audio",) if has("--bands") else ("array",)
+        if mode == "align" and has("--out"):
+            return ("audio", "plot")
+        return ("audio",)
+    if tool == "review" and not has("--no-audio"):
+        return extras + ("audio",)
+    if tool == "traj_render" and has("--audio"):
+        return extras + ("audio",)
+    if tool == "enhance" and has("--ocr"):
+        return extras + ("ocr",)
+    if tool == "track":
+        if mode == "auto":
+            return extras + ("refine",)
+        extras += ("plot",)
+        if mode == "phase":
+            method = argparse.ArgumentParser(add_help=False)
+            method.add_argument("--method", default="cv2")
+            if method.parse_known_args(args)[0].method in ("skimage", "auto"):
+                extras += ("phase",)
+    return extras
 
 
 def prepare(extras=(), *, offline=False, all_extras=False):
@@ -67,18 +103,22 @@ def main():
     ap.add_argument("--offline", action="store_true", help="forbid fetching dependencies")
     ap.add_argument("--all-extras", action="store_true", help="include optional libraries (no model downloads)")
     ap.add_argument("tool", choices=("setup", *TOOLS))
-    ap.add_argument("args", nargs=argparse.REMAINDER)
+    ap.add_argument("args", nargs=argparse.REMAINDER, help="tool arguments or groups to preinstall with setup")
     args = ap.parse_args()
-    if args.tool == "setup" and args.args:
-        ap.error("setup options go before the tool name")
+    if args.tool == "setup":
+        if args.args and (args.all_extras or any(name.startswith("-") for name in args.args)):
+            ap.error("use setup [GROUP ...] or --all-extras setup")
+        python, _ = prepare(args.args, offline=args.offline, all_extras=args.all_extras)
+        print(f"ready={python}")
+        return 0
     if args.tool == "transcribe":
         import transcribe
         return transcribe.main(args.args, offline=args.offline, prepare=partial(prepare, all_extras=args.all_extras))
-    python, env = prepare(needed_extras(args.tool, args.args), offline=args.offline, all_extras=args.all_extras)
-    if args.tool == "setup":
-        print(f"ready={python}")
-        return 0
+    extras = needed_extras(args.tool, args.args)
     script = ROOT / "scripts" / (args.tool + ".py")
+    if not extras and not args.all_extras:
+        return subprocess.run([sys.executable, "-B", str(script), *args.args]).returncode
+    python, env = prepare(extras, offline=args.offline, all_extras=args.all_extras)
     return subprocess.run([str(python), str(script), *args.args], env=env).returncode
 
 

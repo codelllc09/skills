@@ -41,5 +41,5 @@ jobs:
       - name: Check the visualization lockfile
         run: uv lock --project skills/visualize --check --offline --no-config
       - name: Sync the skill's isolated Python environment
-        run: uv sync --project skills/media-analysis --locked --python 3.12 --extra phase
+        run: uv sync --project skills/media-analysis --locked --python 3.12 --extra video --extra audio --extra plot --extra phase
       - run: npm test

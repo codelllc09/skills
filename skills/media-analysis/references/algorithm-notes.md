@@ -25,6 +25,7 @@
 
 ## 音频与音画同步
 
+- SenseVoice 暂保留 FunASR 1.4.18。用模型自带的中、粤、日、韩、英样例和一段合成中文数字语音（共 35.64 秒）对比 [ONNX INT8](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/blob/6a65851692da9706cbddfac66ea9b96ebb1dee21/model.int8.onnx)。单线程第二轮耗时 3.64 / 1.80 秒，主权重 936 / 239 MB。忽略标点和空格后 5 段一致，英文 `gold` 变为 `code`。样本太少，无法推断总体准确率。
 - 音画同步学习：StreamSync（WACV 2025，`jvoas655/StreamSync`，MIT，仓库未放 checkpoint）；AS-Synchformer（BMVC 2025）。工程上更直接的是 GCC-PHAT/互相关（`audio_signal.py align` 已覆盖频带包络互相关，偏重 `band` 与确定性）。
 - 音频特征：`librosa` 1.0.0 与 `soundfile` 在本机已装；`--spectrogram`/`--bands` 可用 onset/spectral flux 扩展（未接入）。
 

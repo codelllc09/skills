@@ -2,26 +2,27 @@
 name = "media-analysis"
 version = "0.1.0"
 requires-python = ">=3.11,<3.15"
-dependencies = [
-    "av>=16",
-    "numpy>=1.26,<3",
-    "scipy>=1.13",
-    "opencv-python-headless>=4.9",
-    "matplotlib>=3.8",
-]
+dependencies = []
 
 [project.optional-dependencies]
-diarization = ["onnxruntime>=1.20"]
-events = ["onnxruntime>=1.20"]
-speech = ["faster-whisper>=1.2.1"]
+array = ["numpy>=1.26,<3"]
+video = ["av>=16", "numpy>=1.26,<3", "opencv-python-headless>=4.9"]
+audio = ["numpy>=1.26,<3", "scipy>=1.13"]
+refine = ["scipy>=1.13"]
+plot = ["numpy>=1.26,<3", "matplotlib>=3.8"]
+diarization = ["numpy>=1.26,<3", "scipy>=1.13", "onnxruntime>=1.20"]
+events = ["numpy>=1.26,<3", "onnxruntime>=1.20"]
+speech = ["numpy>=1.26,<3", "faster-whisper>=1.2.1"]
 sensevoice = [
+    "numpy>=1.26,<3",
     "funasr==1.4.18",
     "kaldi-native-fbank==1.22.5",
     "soundfile==0.14.0",
     "torch==2.9.1",
 ]
-ocr = ["rapidocr-onnxruntime>=1.4.4,<2"]
+ocr = ["rapidocr-onnxruntime>=1.4.4,<2", "opencv-python-headless>=4.9"]
 phase = ["scikit-image>=0.24"]
+cotracker = ["torch==2.9.1"]
 
 [tool.uv]
 package = false
