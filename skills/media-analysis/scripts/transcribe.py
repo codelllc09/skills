@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fetch subtitles or transcribe speech to timed JSON, Markdown, SRT and WebVTT."""
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,8 @@ from urllib.parse import urlsplit
 
 from acquire import Unavailable, audio_download, embedded, platform, run_child, timed_text
 from listen import subtitles
-from media_io import Source, channel_arg, protect, save_json, window
+from media_io import Source, channel_arg, fingerprint, protect, publish_new, save_json, window
+from speech_engine import report
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -76,6 +78,11 @@ def parse_args(argv):
             parser.error("invalid --sub-langs")
     if not re.fullmatch("[a-z]{2,4}", args.language):
         parser.error("invalid spoken language")
+    if args.engine == "sensevoice":
+        if args.language not in ("auto", "zh", "en", "ja", "ko", "yue"):
+            parser.error("SenseVoice supports auto, zh, en, ja, ko or yue")
+        if args.device != "cpu":
+            parser.error("the bundled SenseVoice environment supports CPU only")
     return args
 
 
@@ -86,11 +93,16 @@ def clock(ms, sep="."):
     return f"{hours:02}:{minute:02}:{sec:02}{sep}{frac:03}"
 
 
+def markdown_text(text):
+    # Keep links, HTML and images from untrusted captions inert in Markdown viewers.
+    return re.sub(r"([\\\x60*_\[\]<>!&~|$])", r"\\\1", " ".join(text.splitlines()))
+
+
 def render(data, fmt):
     if fmt == "vtt":
         yield "WEBVTT\n\n"
     if fmt == "md":
-        yield f"# Transcript\n\n{data['origin']} · {data.get('language') or 'und'}\n\n"
+        yield f"# Transcript\n\n{data['origin']} · {markdown_text(data.get('language') or 'und')}\n\n"
         if data.get("no_speech"):
             yield "No speech detected.\n"
     for index, row in enumerate(data["cues"], 1):
@@ -98,7 +110,7 @@ def render(data, fmt):
         end = max(start + 1, round(row["end_s"] * 1000))
         text = row["text"].strip()
         if fmt == "md":
-            yield f"[{clock(start)} – {clock(end)}] {text.replace(chr(10), ' ')}\n\n"
+            yield f"[{clock(start)} – {clock(end)}] {markdown_text(text)}\n\n"
         else:
             if fmt == "srt":
                 yield f"{index}\n"
@@ -107,16 +119,18 @@ def render(data, fmt):
 
 
 def export(data, outputs):
-    for fmt in ("md", "srt", "vtt"):
-        path = outputs[fmt]
-        temp = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
-        try:
-            with temp:
-                temp.writelines(render(data, fmt))
-            os.replace(temp.name, path)
-        finally:
-            Path(temp.name).unlink(missing_ok=True)
-    save_json(outputs["json"], data)
+    # Stage the whole set. Claim each name exclusively, then publish JSON last.
+    with tempfile.TemporaryDirectory(dir=outputs["json"].parent) as tmp, ExitStack() as undo:
+        staged = {fmt: Path(tmp) / path.name for fmt, path in outputs.items()}
+        for fmt in ("md", "srt", "vtt"):
+            staged[fmt].touch(mode=0o600)
+            with staged[fmt].open("w", encoding="utf-8") as file:
+                file.writelines(render(data, fmt))
+        save_json(staged["json"], data)
+        for fmt in ("md", "srt", "vtt", "json"):
+            publish_new(staged[fmt], outputs[fmt])
+            undo.callback(outputs[fmt].unlink, missing_ok=True)
+        undo.pop_all()
 
 
 def model_path(explicit, name, files):
@@ -126,7 +140,7 @@ def model_path(explicit, name, files):
     return str(path.resolve())
 
 
-def speech(args, tmp, checkpoint, prepare, outputs):
+def speech(args, tmp, checkpoint, prepare):
     sense = args.engine == "sensevoice"
     if sense:
         model = model_path(args.model, "sensevoice", ["model.pt", "config.yaml", "configuration.json"])
@@ -134,9 +148,6 @@ def speech(args, tmp, checkpoint, prepare, outputs):
     else:
         model = model_path(args.model, "whisper", ["model.bin", "tokenizer.json", "config.json"])
         vad = None
-    for directory in (model, vad):
-        if directory and any(path and path.resolve().is_relative_to(Path(directory)) for path in outputs):
-            raise ValueError("outputs must be outside model directories")
     media = audio_download(args, tmp) if args.remote else Path(args.source)
     src = Source(media)
     src.select("audio", args.audio_stream)
@@ -157,6 +168,22 @@ def speech(args, tmp, checkpoint, prepare, outputs):
     return json.loads(result.read_text(encoding="utf-8"))
 
 
+def begin_progress(args):
+    path = args.progress_file
+    args.progress_key = fingerprint(["transcribe", str(Path(args.out + ".json").resolve())])
+    fresh = not path.exists()
+    if not fresh:
+        previous = None
+        if args.resume:
+            try:
+                previous = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                pass
+        if not isinstance(previous, dict) or previous.get("job") != args.progress_key:
+            raise ValueError("progress file exists, choose a new path") from None
+    report(path, "starting", 0, 1, job=args.progress_key, exclusive=fresh)
+
+
 def execute(args, prepare):
     if args.offline and args.remote:
         raise ValueError("offline mode requires local input")
@@ -165,13 +192,42 @@ def execute(args, prepare):
     checkpoint = Path(args.out + ".partial.json")
     outputs = [*paths.values(), args.progress_file, checkpoint]
     protect([local, args.cookies, args.network_config], outputs)
-    if any(p and (p.is_symlink() or p.is_dir()) for p in outputs):
+    names = {p.resolve() for p in outputs if p}
+    if any(names.intersection(p.parents) for p in names):
+        raise ValueError("an output cannot be a parent directory of another output")
+    if any(p and (p.is_symlink() or (p.exists() and not p.is_file())) for p in outputs):
         raise ValueError("expected regular output files")
+    if any(path.exists() for path in paths.values()):
+        raise ValueError("output exists, choose a new output prefix")
+    models = ROOT / ".models"
+    for directory in (models, models / args.engine, models / "fsmn-vad", args.model, args.vad_model):
+        if directory and any(p and p.resolve().is_relative_to(directory.resolve()) for p in outputs):
+            raise ValueError("outputs must be outside model directories")
     if checkpoint.exists():
         if not args.resume or args.mode == "subtitle":
             raise ValueError("checkpoint exists, use --resume for ASR or choose a new output prefix")
         args.mode = "asr"
     paths["json"].parent.mkdir(parents=True, exist_ok=True)
+    if args.progress_file:
+        begin_progress(args)
+    try:
+        data = collect(args, prepare, local, checkpoint)
+        export(data, paths)
+        if data["kind"] == "speech":
+            checkpoint.unlink(missing_ok=True)
+    except BaseException as exc:
+        if args.progress_file:
+            stage = "cancelled" if isinstance(exc, KeyboardInterrupt) else "failed"
+            report(args.progress_file, stage, 1, 1, job=args.progress_key, note=stage)
+        raise
+    if args.progress_file:
+        report(args.progress_file, "done", 1, 1, job=args.progress_key, cues=len(data["cues"]))
+    print(f"origin={data['origin']} cues={len(data['cues'])} out={paths['json']} checks={data['checks']}")
+    if data.get("no_speech"):
+        print("NO SPEECH DETECTED")
+
+
+def collect(args, prepare, local, checkpoint):
     data = None
     with tempfile.TemporaryDirectory(prefix="media-transcribe-") as tmp:
         tmp = Path(tmp)
@@ -187,16 +243,8 @@ def execute(args, prepare):
                     raise
                 print(f"Subtitles unavailable: {exc}. Trying ASR.", file=sys.stderr)
         if data is None:
-            data = speech(args, tmp, checkpoint, prepare, outputs)
-    export(data, paths)
-    if data["kind"] == "speech":
-        checkpoint.unlink(missing_ok=True)
-    if args.progress_file:
-        from speech_engine import report
-        report(args.progress_file, "done", 1, 1, cues=len(data["cues"]))
-    print(f"origin={data['origin']} cues={len(data['cues'])} out={paths['json']} checks={data['checks']}")
-    if data.get("no_speech"):
-        print("NO SPEECH DETECTED")
+            data = speech(args, tmp, checkpoint, prepare)
+    return data
 
 
 def interrupted(signum, frame):

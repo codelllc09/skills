@@ -11,6 +11,7 @@ import numpy as np
 from media_analysis_advanced import MediaCase, SCRIPTS
 import acquire
 from listen import subtitles
+import media_io
 import speech_engine
 import transcribe
 
@@ -91,14 +92,78 @@ class Transcript(MediaCase):
         self.assertNotIn("proxy-value", json.dumps(data))
         self.assertEqual(jar.read_text(), "cookie")
         self.cli("run", "--offline", "transcribe", args.source, "--out", "bad", error="offline mode")
+        args.out = str(self.root / "fallback")
         with patch("transcribe.platform", side_effect=acquire.Unavailable("none")), \
                 patch("transcribe.speech", return_value=dict(kind="speech", origin="asr", cues=[], checks=[])) as asr:
             transcribe.execute(args, None)
             asr.assert_called_once()
+            args.out = str(self.root / "missing")
             args.mode = "subtitle"
             with self.assertRaises(acquire.Unavailable):
                 transcribe.execute(args, None)
             asr.assert_called_once()
+
+    def test_unusable_captions_and_partial_download(self):
+        args = transcribe.parse_args(["https://example.invalid/video", "--out", str(self.root / "captions-out")])
+        bad = self.root / "sub.zh.vtt"
+        bad.write_text("WEBVTT\n\n00:00.000 -->\nbroken", encoding="utf-8")
+        (self.root / "sub.zh-Hans.vtt").write_text(VTT.replace("test", "<c>�</c>").replace("2026", "&nbsp;\u200b"), encoding="utf-8")
+        (self.root / "sub.en.vtt").write_text(VTT.replace("2026", " "), encoding="utf-8")
+        with patch("acquire.download", side_effect=acquire.Unavailable("another track failed")):
+            data = acquire.platform(args, self.root)
+        self.assertEqual(data["language"], "en")
+        self.assertEqual([r["text"] for r in data["cues"]], ["test", "test"])
+        self.cli("transcribe", bad, "--out", "bad", error="malformed")
+
+    def test_preserve_existing_files_and_report_failure(self):
+        old = self.root / "old.md"
+        old.write_text("keep")
+        self.cli("transcribe", self.track, "--out", "old", error="exists")
+        for option in ([], ["--resume"]):
+            self.cli("transcribe", self.track, "--out", "new", "--progress-file", old, *option, error="exists")
+        self.assertEqual(old.read_text(), "keep")
+        self.assertFalse((self.root / "old.json").exists())
+        self.cli("transcribe", self.track, "--out", "bad", "--progress-file", "bad.json/status.json",
+                 error="parent directory")
+        self.assertFalse((self.root / "bad.json").exists())
+        status = self.root / "progress.json"
+        for exc, stage in [(RuntimeError(), "failed"), (KeyboardInterrupt(), "cancelled")]:
+            args = transcribe.parse_args(["https://example.invalid/v", "--out", str(self.root / "job"),
+                                          "--progress-file", str(status), "--resume"])
+            with patch("transcribe.platform", side_effect=exc), self.assertRaises(type(exc)):
+                transcribe.execute(args, None)
+            progress = self.data(status)
+            self.assertEqual(progress["stage"], stage)
+            self.assertEqual(progress["done"], progress["total"])
+        self.cli("transcribe", self.track, "--out", "other", "--progress-file", status, "--resume", error="exists")
+
+    def test_exclusive_publication_and_rollback(self):
+        paths = {fmt: self.root / ("race." + fmt) for fmt in ("json", "md", "srt", "vtt")}
+        paths["json"].write_text("earlier job")
+        with self.assertRaises(FileExistsError):
+            transcribe.export(dict(origin="sidecar", cues=subtitles(self.track)), paths)
+        self.assertEqual(paths["json"].read_text(), "earlier job")
+        self.assertFalse(any(paths[fmt].exists() for fmt in ("md", "srt", "vtt")))
+        args = transcribe.parse_args([str(self.track), "--out", "new", "--progress-file", str(self.root / "p")])
+        with patch("media_io.json.dump", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            transcribe.begin_progress(args)
+        self.assertFalse(args.progress_file.exists())
+        with patch("media_io.os.link", side_effect=OSError(1, "no links")):
+            media_io.save_json(args.progress_file, {"ok": True}, exclusive=True)
+            with self.assertRaises(FileExistsError):
+                media_io.save_json(args.progress_file, {"ok": False}, exclusive=True)
+        self.assertTrue(self.data(args.progress_file)["ok"])
+
+    def test_untrusted_markdown(self):
+        text = "![image](https://example.invalid/image) <img src=x>"
+        self.track.write_text(VTT.replace("2026", text), encoding="utf-8")
+        self.cli("transcribe", self.track, "--out", "text")
+        self.assertEqual(self.data("text.json")["cues"][1]["text"], text)
+        self.assertNotIn(text, (self.root / "text.md").read_text(encoding="utf-8"))
+
+    def test_sensevoice_options(self):
+        for flag, value in [("--device", "cuda"), ("--language", "fr")]:
+            self.cli("transcribe", "a.wav", "--engine", "sensevoice", flag, value, "--out", "bad", error="SenseVoice")
 
     def test_window_and_validation(self):
         self.cli("transcribe", self.track, "--start", ".4", "--end", ".7", "--out", "r")
@@ -147,6 +212,42 @@ class Transcript(MediaCase):
             self.assertEqual(result["language"], "zh")
             self.assertEqual(speech_engine.transcribe(job), result)
             self.assertEqual(len(calls), 3)
+
+    @patch("speech_engine.version", return_value="fixture")
+    def test_initial_checkpoint_failure_and_retry(self, _):
+        job = self.job(np.zeros(16000))
+        with patch("media_io.json.dump", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            speech_engine.transcribe(job)
+        self.assertFalse(Path(job["checkpoint"]).exists())
+        result = speech_engine.transcribe(dict(job, resume=True))
+        self.assertTrue(result["no_speech"])
+        self.assertEqual(speech_engine.transcribe(dict(job, resume=True)), result)
+
+    @patch("speech_engine.version", return_value="fixture")
+    def test_language_per_chunk(self, _):
+        job = self.job(np.full(13 * 16000, .2))
+        def simulate(samples, start):
+            return [dict(start_s=start, end_s=start+1, text="x")], "en" if start == 0 else "zh"
+        with patch("speech_engine.recognizer", return_value=simulate):
+            report = speech_engine.transcribe(job)
+            self.assertEqual(report["language"], "mul")
+            self.assertEqual([r["language"] for r in report["cues"]], ["en", "zh", "zh"])
+            mismatch = speech_engine.transcribe(dict(job, end=3, language="zh", checkpoint=self.root / "en.json"))
+            self.assertEqual(mismatch["language"], "en")
+            self.assertIn("language_mismatch", mismatch["checks"])
+
+    @patch("speech_engine.version", return_value="fixture")
+    def test_no_samples_across_chunks(self, _):
+        job = self.job(np.zeros(16000))
+        subprocess.run(["ffmpeg", "-v", "error", "-threads", "1", "-filter_threads", "1",
+                        "-f", "lavfi", "-i", "sine=frequency=450:sample_rate=16000:duration=21",
+                        "-af", "aselect='lt(t,2)+gt(t,18)'", "-c:a", "pcm_s16le", "gap.mkv"],
+                       cwd=self.root, check=True)
+        for chunk in (5, 90):
+            with self.assertRaisesRegex(ValueError, "no audio samples"):
+                speech_engine.transcribe(dict(job, path=str(self.root / "gap.mkv"), start=4, end=17,
+                                              chunk_seconds=chunk))
+            self.assertFalse(Path(job["checkpoint"]).exists())
 
     @patch("speech_engine.version", return_value="fixture")
     def test_long_silence(self, _):

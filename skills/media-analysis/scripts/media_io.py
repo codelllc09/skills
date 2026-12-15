@@ -1,5 +1,6 @@
 """Shared stream selection, playback clock and bounded frame decoding."""
 
+import errno
 from fractions import Fraction
 import hashlib
 import json
@@ -11,7 +12,23 @@ import subprocess
 import tempfile
 
 
-def save_json(path, data):
+def publish_new(staged, path):
+    """Publish a completed file without replacing an existing destination."""
+    try:
+        os.link(staged, path)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSYS, errno.ENOTSUP, errno.EPERM, errno.EXDEV):
+            raise
+        # Some removable and network filesystems cannot create hard links.
+        path.touch(mode=0o600, exist_ok=False)
+        try:
+            os.replace(staged, path)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
+
+def save_json(path, data, *, exclusive=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
@@ -19,7 +36,10 @@ def save_json(path, data):
         with tmp as f:
             json.dump(data, f, indent=1, ensure_ascii=False, allow_nan=False)
             f.write("\n")
-        os.replace(tmp.name, path)
+        if exclusive:
+            publish_new(tmp.name, path)
+        else:
+            os.replace(tmp.name, path)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 

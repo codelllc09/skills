@@ -61,9 +61,14 @@ class SenseVoice:
             raise ValueError("SenseVoice returned the wrong number of segments")
         rows = []
         for (a, b), item in zip(parts, results):
-            text = re.sub(r"<\|[^|]+\|>", "", item.get("text") or "").strip()
+            raw = item.get("text") or ""
+            text = re.sub(r"<\|[^|]+\|>", "", raw).strip()
             if text:
-                rows.append(dict(start_s=start + a, end_s=start + b, text=text))
+                row = dict(start_s=start + a, end_s=start + b, text=text)
+                tag = re.match(r"<\|(zh|en|ja|ko|yue)\|>", raw)
+                if tag:
+                    row["language"] = tag[1]
+                rows.append(row)
         return rows, None
 
 
@@ -99,12 +104,12 @@ def model_identity(directory):
             for p in sorted(Path(directory).iterdir()) if p.is_file()]
 
 
-def report(path, stage, done, total, **fields):
+def report(path, stage, done, total, *, exclusive=False, **fields):
     status = dict(id=Path(path).stem, label="Transcribe", stage=stage, done=done, total=total,
                   updated=int(time.time()), **fields)
     if os.getenv("PI_SESSION_ID"):
         status["owner"] = os.environ["PI_SESSION_ID"]
-    save_json(path, status)
+    save_json(path, status, exclusive=exclusive)
 
 
 def progress(args, start, cursor, end):
@@ -114,7 +119,7 @@ def progress(args, start, cursor, end):
     if args.get("progress_file"):
         # Reserve the last step for exporting all files.
         report(args["progress_file"], "asr", round(done * 1000), round(total * 1000) + 1,
-               done_s=done, total_s=total)
+               done_s=done, total_s=total, job=args["progress_key"])
 
 
 def transcribe(args):
@@ -133,18 +138,19 @@ def transcribe(args):
                                    "chunk_seconds", "device", "channel", "threads")}
     models = [model_identity(d) for d in (args["model"], args["vad_model"]) if d]
     identity = file_sha256(src.path) if args["remote"] else src.id
-    key = fingerprint([1, identity, stream["index"], start, end, params, models, library])
+    key = fingerprint([2, identity, stream["index"], start, end, params, models, library])
     checkpoint = Path(args["checkpoint"])
     cues, gaps, cuts = [], [], []
     cursor = start
-    language = args["language"]
+    have_samples = False
     if args["resume"] and checkpoint.exists():
         data = json.loads(checkpoint.read_text(encoding="utf-8"))
         if data["key"] != key or data["digest"] != fingerprint(data["state"]):
             raise ValueError("checkpoint does not match source, engine, options or saved content")
-        cursor, cues, gaps, cuts, language = data["state"]
+        cursor, cues, gaps, cuts = data["state"]
         if not start <= cursor <= end:
             raise ValueError("invalid resume time")
+        have_samples = True  # Only save after the first nonempty decode.
     progress(args, start, cursor, end)
     recognize = None
     while cursor < end:
@@ -155,8 +161,6 @@ def transcribe(args):
             limit = end - 2
         audio = Audio(src, stream["index"], cursor, limit)
         samples = audio.samples(16000, args["channel"], allow_empty=True)
-        if not len(samples) and not cues and cursor == start and limit == end:
-            raise ValueError("no audio samples in requested range")
         stop = limit
         if len(samples) and limit < end and len(samples) >= round((limit - cursor) * 16000):
             count = boundary(samples)
@@ -176,26 +180,35 @@ def transcribe(args):
             if recognize is None:
                 recognize = recognizer(args)
             rows, detected = recognize(samples.copy(), cursor)
-            if detected and rows and language == "auto":
-                language = detected
             for row in observed_cues(rows, gaps):
                 row["start_s"] = max(cursor, row["start_s"])
                 row["end_s"] = min(stop, row["end_s"])
                 if row["end_s"] > row["start_s"]:
+                    if detected:
+                        row["language"] = detected
                     cues.append(row)
         cursor = stop
-        state = [cursor, cues, gaps, cuts, language]
-        save_json(checkpoint, dict(key=key, state=state, digest=fingerprint(state)))
+        if have_samples or len(samples):
+            state = [cursor, cues, gaps, cuts]
+            save_json(checkpoint, dict(key=key, state=state, digest=fingerprint(state)), exclusive=not have_samples)
+            have_samples = True
         progress(args, start, cursor, end)
+    if not have_samples:
+        raise ValueError("no audio samples in requested range")
     if not args["remote"] and Source(src.path).id != src.id:
         raise ValueError("input changed during transcription")
     checks = []
+    languages = {row["language"] for row in cues if row.get("language")}
+    language = "mul" if len(languages) > 1 else next(iter(languages), args["language"])
+    if args["language"] != "auto" and language != args["language"]:
+        checks.append("language_mismatch")
     if gaps:
         checks.append("audio_gaps")
     if cuts:
         checks.append("inspect_chunk_boundaries")
     return dict(kind="speech", origin="asr", engine=engine, version=library, model=Path(args["model"]).name,
-                language=language, channel=args["channel"], audio_stream=stream["index"], source_id=src.id,
+                language=language, requested_language=args["language"], channel=args["channel"],
+                audio_stream=stream["index"], source_id=src.id,
                 start_s=start, end_s=end, gaps_s=gaps, hard_cuts_s=cuts, cues=cues, checks=checks,
                 timestamp_basis="vad" if engine == "sensevoice" else "whisper",
                 no_speech=not cues, remote_audio=args["remote"])

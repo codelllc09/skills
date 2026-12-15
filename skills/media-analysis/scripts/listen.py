@@ -28,11 +28,16 @@ def subtitles(path):
             continue
         if "-->" not in lines[0]:
             lines = lines[1:]
-        if len(lines) < 2 or "-->" not in lines[0]:
+        if not lines or "-->" not in lines[0]:
             raise ValueError("malformed SRT/VTT cue")
         left, right = lines[0].split("-->", 1)
-        start, end = timestamp(left.strip()), timestamp(right.strip().split()[0])
+        fields = right.split()
+        if not fields:
+            raise ValueError("malformed SRT/VTT end time")
+        start, end = timestamp(left.strip()), timestamp(fields[0])
         window(start, end)
+        if len(lines) == 1:
+            continue  # Empty placeholder between real cues.
         result.append(dict(start_s=start, end_s=end, text="\n".join(lines[1:])))
     if not result:
         raise ValueError("no SRT/VTT cues")

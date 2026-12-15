@@ -1,10 +1,12 @@
 """Obtain timed text or an audio download without invoking a speech engine."""
+import html
 import os
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import unicodedata
 
 from listen import subtitles
 from media_io import window
@@ -35,10 +37,11 @@ def run_child(command, *, payload=None, timeout=None, env=None, quiet=False):
 
 
 def language_rank(lang, preferences):
-    tag = lang.lower().replace("_", "-").removeprefix("ai-")
+    raw = lang.lower().replace("_", "-")
     for i, pref in enumerate(preferences):
+        tag = raw if pref.startswith("ai-") else raw.removeprefix("ai-")
         if tag == pref or tag.startswith(pref + "-"):
-            return (i, lang.startswith("ai-"), tag != pref)
+            return (i, raw.startswith("ai-"), tag != pref)
     return (len(preferences), False, True)
 
 
@@ -49,15 +52,15 @@ def select_cues(rows, start, end):
         window(a, b)
         if b <= start or (end is not None and a >= end):
             continue
-        if not re.sub(r"<[^>]+>", "", row["text"]).strip():
+        plain = html.unescape(re.sub(r"<[^>]+>", "", row["text"]))
+        if not any(ch != "\ufffd" and not ch.isspace() and unicodedata.category(ch) not in ("Cc", "Cf")
+                   for ch in plain):
             continue
         if a < start or (end is not None and b > end):
             row = dict(row, partial=True)
         selected.append(row)
     if not selected:
         raise Unavailable("no subtitle text in requested time range")
-    if all(not r["text"].replace("\ufffd", "").strip() for r in selected):
-        raise Unavailable("unreadable subtitle text")
     return selected
 
 
@@ -135,15 +138,27 @@ def platform(args, tmp):
     # Some extractors put machine captions under regular tracks. Request both.
     langs = args.sub_langs or ["zh", "en"]
     patterns = [f"(?:ai-)?{lang}(?:-.*)?" for lang in langs]
-    download(args, tmp, ["--skip-download", "--write-subs", "--write-auto-subs",
-                         "--sub-langs", ",".join(patterns), "--sub-format", "vtt/srt/best",
-                         "--convert-subs", "vtt", "-o", str(tmp / "sub.%(ext)s")])
+    failure = None
+    try:
+        download(args, tmp, ["--skip-download", "--write-subs", "--write-auto-subs",
+                             "--sub-langs", ",".join(patterns), "--sub-format", "vtt/srt/best",
+                             "--convert-subs", "vtt", "-o", str(tmp / "sub.%(ext)s")])
+    except Unavailable as exc:
+        # yt-dlp can finish one language before a later track fails.
+        failure = exc
     tracks = [p for p in tmp.glob("sub.*") if p.suffix in (".vtt", ".srt") and p.is_file()]
     for path in sorted(tracks, key=lambda p: (language_rank(p.stem[4:], langs), p.name)):
+        if language_rank(path.stem[4:], langs)[0] == len(langs):
+            continue
         try:
-            return timed_text(subtitles(path), args, "platform", path.stem[4:])
+            data = timed_text(subtitles(path), args, "platform", path.stem[4:])
         except ValueError:
             continue
+        if failure:
+            data["checks"].append("some_tracks_failed")
+        return data
+    if failure:
+        raise failure
     raise Unavailable("no usable platform subtitles for the requested language and window")
 
 

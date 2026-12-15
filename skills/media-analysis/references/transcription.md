@@ -22,11 +22,13 @@ python3 "<skill>/scripts/run.py" review video.mp4 --start 8 --end 36 --audio-str
 | 默认 `whisper`，适合多语言、技术术语 | `.models/whisper`，含 model.bin、config.json、tokenizer.json | faster-whisper 分段并过滤非语音 |
 | `sensevoice`，适合中文 | `.models/sensevoice` 和 `.models/fsmn-vad`，完整的 SenseVoiceSmall 和 FSMN-VAD 模型目录 | 按语音活动边界估计，非逐字时间戳 |
 
-路径相对 skill。可用 `--model` 和 `--vad-model` 指定可信本地目录。脚本不下载权重。首次实际转写才同步对应依赖。SenseVoice 独立安装 CPU 版 PyTorch。默认 CPU 单线程，`--threads` 调整。指定语言用 `--language zh` 等，默认自动。SenseVoice 默认合并间隔小于 800 毫秒的短段，每段最多 30 秒，可调 `--gap-ms`、`--max-seg-s`。
+路径相对 skill。用 `--model` 和 `--vad-model` 指定可信本地目录。脚本不下载权重。首次转写才同步依赖。默认 CPU 单线程，`--threads` 调整。
+
+SenseVoice 使用独立的 CPU 版 PyTorch。`--language` 支持 `auto`（默认）、`zh`、`en`、`ja`、`ko`、`yue`。默认合并间隔小于 800 毫秒的短段，每段最多 30 秒，可调 `--gap-ms`、`--max-seg-s`。多语言结果标为 `mul`，各段语言见 JSON。
 
 ## 长任务与输出
 
 - 长素材先抽取代表片段估时，报出时长和开销。默认每次解码约 90 秒，在附近低能量处切分。用 `--chunk-seconds` 设 5–120 秒。对 `hard_cuts_s` 附近的断词、漏词及 `gaps_s` 标出的音轨缺口单独复查。无语音时转看画面或做声音分析。
-- 每次任务使用新前缀。进度写入标准错误。中断后用原命令加 `--resume`，依据同前缀的 `.partial.json` 继续。源文件、模型、引擎和参数须匹配。网络源需重新下载核对内容。
-- 可选 `--progress-file work/status.json` 原子写入进度。接入 pi-taskwatcher 时用专属的新任务文件，设置所属会话的 `PI_SESSION_ID`，勿与其他写入者共用。
+- 每次使用新前缀，已有输出不会覆盖。中断后用原命令加 `--resume`，依据同前缀的 `.partial.json` 继续。源文件、模型、引擎和参数须匹配。网络源需重新下载核对内容。Windows 取消后检查下载器或解码器是否仍在运行。
+- 进度写到标准错误。可加 `--progress-file work/status.json`，最终状态见 `stage`（`done`、`failed` 或 `cancelled`）。接入 pi-taskwatcher 时用专属的新任务文件，设置所属会话的 `PI_SESSION_ID`。
 - 输出 `.json`、`.md`、`.srt` 和 `.vtt`。JSON 保留原始文本、来源、检查项和播放秒。时间相对原媒体，不随 `--start` 归零。逐字稿可能含不可信内容。修订另存，保留原稿。

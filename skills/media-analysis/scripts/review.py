@@ -86,7 +86,12 @@ def annotations(args, src, stream, end, audio):
             if "channel" in row and args.channel != "mix" and row["channel"] != args.channel:
                 continue
             if row["start_s"] < end and row["end_s"] > args.start:
-                rows.append(dict(row, kind=kind, **attributes))
+                record = dict(row, kind=kind, **attributes)
+                if row.get("language"):
+                    record["language"] = row["language"]
+                if row["start_s"] < args.start or row["end_s"] > end:
+                    record["partial"] = True
+                rows.append(record)
     return sorted(rows, key=lambda r: r["start_s"])
 
 
@@ -317,7 +322,7 @@ def review(args):
     dest, png = Path(args.out + ".json"), Path(args.out + ".png")
     protect([src.path, *args.annotations], [dest, png])
     opts = {k: v for k, v in vars(args).items() if k not in ("input", "annotations", "out", "reuse")}
-    key = fingerprint([7, src.id, opts, [(p.suffix, file_sha256(p)) for p in args.annotations]])
+    key = fingerprint([8, src.id, opts, [(p.suffix, file_sha256(p)) for p in args.annotations]])
     if args.reuse and dest.is_file() and png.is_file():
         try:
             cache = json.loads(dest.read_text(encoding="utf-8"))
