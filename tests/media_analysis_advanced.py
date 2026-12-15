@@ -17,7 +17,7 @@ sys.path.insert(0, str(SCRIPTS))
 cv.setNumThreads(1)
 
 
-class Media(unittest.TestCase):
+class MediaCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -50,6 +50,9 @@ class Media(unittest.TestCase):
                               cwd=self.root, input=np.stack(images).tobytes(), capture_output=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+
+
+class Media(MediaCase):
     def test_occlusion_and_ambiguous_reappearance(self):
         patch = np.random.default_rng(72).integers(20, 230, (20, 20), dtype="uint8")
         images = []

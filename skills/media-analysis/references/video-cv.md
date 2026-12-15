@@ -2,16 +2,33 @@
 
 ## 看什么
 
-1. 看 `media_probe.py` 的宽高、旋转、帧率、时长、音视频起点。旋转 90° 或 270° 时交换显示宽高。脚本矩形顺序为 `x,y,w,h`，FFmpeg 的 crop 为 `w:h:x:y`。盲测先限定安全矩形，给边界留余量。只在允许区域内选模板和跟踪点。
+1. 看 `media_probe.py` 的宽高、旋转、帧率、时长、音视频起点。JSON 的 `format_duration_s` 保留容器原值，`duration_s` 为播放时长估计，优先核对流的 `end_s` 和最后一帧。旋转 90° 或 270° 时交换显示宽高。脚本矩形顺序为 `x,y,w,h`，FFmpeg 的 crop 为 `w:h:x:y`。盲测先限定安全矩形，给边界留余量。只在允许区域内选模板和跟踪点。
 2. 缩略图先定位，再抽原尺寸裁切看局部。量坐标时扣掉帧页边距和标签，按缩放比例换算并加裁切原点。找遮挡最少的时刻，必要时前后各补一帧。增强图中的细节须回原帧核实。
-3. `clip_view.py` 的图和标准输出标注实际采样时间，多个请求可能落在同一帧。看运动前核对帧间隔。视频脚本默认选首条视频流。
+3. `clip_view.py` 按实际 PTS 取帧并去重。`--fps` 从窗口起点采样，`--times` 指定秒数，均选不早于请求时刻的首帧。`--frames` 均匀取样，多帧时末项取终点前的最后一帧。只看 JSON 中实际返回的 `pts_s`。
 
 ```bash
 python <skill>/scripts/clip_view.py in.mp4 --start 1 --end 3 --frames 6 --crop 0,0,640,240 --width 640 --out work/view.png --no-audio
 python <skill>/scripts/frame_sheet.py in.mp4 --times 1,1.5,2 --crop 0,0,640,240 --width 640 --out work/plain.png
 ```
 
-两个脚本均支持 `--fps`，默认最多 48 帧。`frame_sheet.py` 仅需标准库和 FFmpeg 工具，无标签。`clip_view.py` 另需 OpenCV、NumPy，默认另存同名 WAV，可用 `--audio-out` 改名。只有 stdout 报告本次输出的音频才可用。
+两个脚本均支持 `--video-stream`，默认最多 48 帧。`frame_sheet.py` 仅需标准库和 FFmpeg 工具，无标签。`clip_view.py --save-frames` 同时保存原尺寸无标注 PNG。允许音频时默认输出同名 WAV，`--channel all` 保留多声道。以本页 JSON 的 `audio.start_s` 还原播放时间，字段为空时不使用同名旧文件。
+
+```bash
+python <skill>/scripts/clip_view.py in.mp4 --start 0 --end 10 --fps 8 --page-size 12 --out work/p1.png --no-audio
+python <skill>/scripts/clip_view.py in.mp4 --start 0 --end 10 --fps 8 --page-size 12 --resume work/p1.json --out work/p2.png --no-audio
+```
+
+续页保留原参数，换输出路径。`next_s` 为空时结束。长片先用[分段浏览](review.md)缩小区间。
+
+## 稳像、降噪与识别
+
+```bash
+python <skill>/scripts/enhance.py in.mp4 --start 1 --end 2 --crop 0,0,640,240 --max-frames 9 --out work/registered --ocr
+```
+
+以首帧为参考，在允许区域内估计平移、旋转和等比缩放。用背景角点稳定的短片，检查 `report.json` 的内点、重叠率、配准前后误差与拒绝原因。局部运动、视差及重复纹理可能误导拟合。每个成功帧保留对齐图、有效掩码和灰度绝对残差，掩码外不参与比较。
+
+融合只平均变化小的有效像素。`support.png` 像素值为参与帧数，含参考帧。无可融合帧时 `fused` 为 null。选用 `--ocr` 时，ocr 依赖自带的 RapidOCR 分别读取参考图与可用融合图，框坐标相对裁切原点。对照原帧检查错误和重影。仅需 OCR 可用 `--max-frames 1`。
 
 ## 怎么跟踪
 

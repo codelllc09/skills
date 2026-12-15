@@ -38,10 +38,6 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@v7
-      - name: Install Python media deps into a uv venv
-        shell: bash
-        run: |
-          uv venv .ci-venv
-          if [ "$RUNNER_OS" = "Windows" ]; then PY=".ci-venv/Scripts/python.exe"; else PY=".ci-venv/bin/python"; fi
-          uv pip install --python "$PY" numpy scipy matplotlib scikit-image opencv-python-headless
+      - name: Sync the skill's isolated Python environment
+        run: uv sync --project skills/media-analysis --locked --python 3.12 --extra phase
       - run: npm test

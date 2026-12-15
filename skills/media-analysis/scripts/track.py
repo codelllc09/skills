@@ -133,34 +133,15 @@ def parse_grid(value):
     return pts
 
 
-def open_cap(path):
-    cv2, np = _cv()
-    cap = cv2.VideoCapture(path)
-    if not cap.isOpened():
-        fail(f"error: cannot open video {path}")
-    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    return cap, w, h
+def open_cap(path, index=None):
+    from media_io import Video
+    video = Video(path, index)
+    return video, video.width, video.height
 
 
 def video_frames(cap, start, limit):
-    """Use decoder presentation times, including on variable-rate material."""
-    cv2, _ = _cv()
-    previous = -math.inf
-    index = 0
-    count = 0
-    while (limit is None or count < limit) and cap.grab():
-        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-        if not math.isfinite(t) or t <= previous:
-            fail(f"error: missing or non-increasing video timestamp at frame {index}; check PTS with ffprobe")
-        previous = t
-        if t >= start - 1e-6:
-            ok, frame = cap.retrieve()
-            if not ok:
-                fail(f"error: cannot decode frame {index}")
-            yield index, t, frame
-            count += 1
-        index += 1
+    # Original frame numbers must survive a nonzero start.
+    return cap.frames(start=start, limit=limit, seek=False)
 
 
 def check_rect(rect, W, H, allow_default=True):
@@ -241,7 +222,7 @@ def write_outputs(prefix, header, rows, t, series, ylabels, invert_y=(), title=N
 
 def cmd_template(args):
     cv2, np = _cv()
-    cap, W, H = open_cap(args.input)
+    cap, W, H = open_cap(args.input, args.video_stream)
     t_ref, tx, ty, tw, th = args.template
     if tx + tw > W or ty + th > H:
         fail(f"error: template rect {tx},{ty},{tw},{th} exceeds frame {W}x{H}")
@@ -249,7 +230,6 @@ def cmd_template(args):
     if tx < rx or ty < ry or tx + tw > rx + rw or ty + th > ry + rh:
         fail("error: template must be inside --roi")
     reference = next(video_frames(cap, t_ref, 1), None)
-    cap.release()
     if reference is None:
         fail(f"error: no frame at template time {t_ref:g}s")
     ref_index, ref_time, ref = reference
@@ -266,7 +246,7 @@ def cmd_template(args):
             M = cv2.getRotationMatrix2D((tw / 2.0, th / 2.0), ang, 1.0)
             rt = cv2.warpAffine(tmpl, M, (tw, th), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             variants.append((ang, rt))
-    cap, _, _ = open_cap(args.input)
+    cap, _, _ = open_cap(args.input, args.video_stream)
     rows = []
     times = []
     for i, tt, frame in video_frames(cap, args.start, args.max_frames):
@@ -283,7 +263,6 @@ def cmd_template(args):
         cy = ry + ly + th / 2.0 + dy
         rows.append((i, tt, cx, cy, mx, ang))
         times.append(tt)
-    cap.release()
     if not rows:
         fail("error: no frames read")
     arr = np.array(rows)
@@ -304,7 +283,7 @@ def cmd_template(args):
 
 def cmd_phase(args):
     cv2, np = _cv()
-    cap, W, H = open_cap(args.input)
+    cap, W, H = open_cap(args.input, args.video_stream)
     rx, ry, rw, rh = check_rect(args.roi, W, H)
     method = args.method
     if method == "auto":
@@ -342,7 +321,6 @@ def cmd_phase(args):
             (dx, dy), response = cv2.phaseCorrelate(ref.copy(), roi, win)
         rows.append((i, tt, rx + rw / 2.0 + dx, ry + rh / 2.0 + dy, float(response)))
         times.append(tt)
-    cap.release()
     if not rows:
         fail("error: no frames read")
     arr = np.array(rows)
@@ -358,7 +336,7 @@ def cmd_phase(args):
 def cmd_lk(args):
     cv2, np = _cv()
     pts0 = args.points if args.points else args.grid
-    cap, W, H = open_cap(args.input)
+    cap, W, H = open_cap(args.input, args.video_stream)
     rx, ry, rw, rh = check_rect(args.roi, W, H)
     pts = []
     for x, y in pts0:
@@ -393,7 +371,6 @@ def cmd_lk(args):
         ok_frames += int(good.any())
         frames.append((i, tt, new + np.array([rx, ry], dtype=np.float32), good.astype(float)))
         prev = gray
-    cap.release()
     if not frames:
         fail("error: no frames read")
     # np array (N, K, 5): frame, time, x, y, ok
@@ -438,7 +415,7 @@ def cmd_flow(args):
     """Advect points through dense DIS optical flow (no template needed; good for textured motion)."""
     cv2, np = _cv()
     pts0 = args.points if args.points else args.grid
-    cap, W, H = open_cap(args.input)
+    cap, W, H = open_cap(args.input, args.video_stream)
     rx, ry, rw, rh = check_rect(args.roi, W, H)
     pts = []
     for x, y in pts0:
@@ -481,7 +458,6 @@ def cmd_flow(args):
         ok_frames += int(good.any())
         frames.append((i, tt, cur + np.array([rx, ry], dtype=np.float32), good.astype(float)))
         prev = gray
-    cap.release()
     if not frames:
         fail("error: no frames read")
     out = np.zeros((len(frames), K, 5), dtype=np.float32)
@@ -574,6 +550,7 @@ def main():
     fl.set_defaults(func=cmd_flow)
 
     for parser in (auto, t, p, l, fl):
+        parser.add_argument("--video-stream", type=int, help="global stream index from media_probe")
         parser.add_argument("--start", type=float, default=0, help="first time in seconds, keep original frame numbers and times")
     args = ap.parse_args()
     if not math.isfinite(args.start) or args.start < 0:

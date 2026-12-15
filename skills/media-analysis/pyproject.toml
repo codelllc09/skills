@@ -1,0 +1,22 @@
+[project]
+name = "media-analysis"
+version = "0.1.0"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "av>=16",
+    "numpy>=1.26,<3",
+    "scipy>=1.13",
+    "opencv-python-headless>=4.9",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+events = ["onnxruntime>=1.20"]
+speech = ["faster-whisper>=1.2.1"]
+ocr = ["rapidocr-onnxruntime>=1.4.4,<2"]
+phase = ["scikit-image>=0.24"]
+
+[tool.uv]
+package = false
+# RapidOCR needs cv2. The headless build above supplies the same module.
+exclude-dependencies = ["opencv-python"]

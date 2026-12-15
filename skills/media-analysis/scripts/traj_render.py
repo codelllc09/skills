@@ -189,6 +189,7 @@ def main():
     ap.add_argument("--no-invert-y", action="store_true", help="keep image y downward (default: invert so up=-y)")
     ap.add_argument("--font", help="font file for non-ASCII title text")
     ap.add_argument("--audio", help="optional media for highlighting edges with band power above a threshold")
+    ap.add_argument("--audio-stream", type=int, help="global audio stream index")
     ap.add_argument("--channel", type=parse_channel, help="mix (default) or zero-based audio channel")
     ap.add_argument("--band", type=parse_band, help="LO-HI Hz, as in audio_signal.py")
     ap.add_argument("--min-db", type=float, help="band power threshold in dB, calibrated on labelled audio")
@@ -203,7 +204,7 @@ def main():
             ap.error("--min-db and --lag must be finite")
         if args.channel is None:
             args.channel = "mix"
-    elif any(v is not None for v in (args.band, args.min_db, args.lag, args.channel)):
+    elif any(v is not None for v in (args.band, args.min_db, args.lag, args.channel, args.audio_stream)):
         ap.error("audio parameters require --audio")
 
     for name in ("max_gap", "min_speed", "pause_min", "min_seg"):
@@ -222,7 +223,10 @@ def main():
     linked = adjacent & within_gap(np.diff(t), args.max_gap)
     selected = linked.copy()
     if args.audio:
-        ta, db = band_envelope(args.audio, args.rate, args.nperseg, args.band, args.channel)
+        from media_io import Source
+        source = Source(args.audio)
+        stream = source.select("audio", args.audio_stream)["index"]
+        ta, db = band_envelope(source, args.rate, args.nperseg, args.band, args.channel, stream)
         mid = (t[1:] + t[:-1]) / 2 + args.lag
         power = np.interp(mid, ta, db)
         power[~audio_coverage(mid, ta)] = np.nan
@@ -261,7 +265,7 @@ def main():
 
         if args.audio:
             stats[-1]["audio"] = {
-                "band_hz": list(args.band), "lag_s": args.lag, "min_db": args.min_db, "channel": args.channel,
+                "band_hz": list(args.band), "lag_s": args.lag, "min_db": args.min_db, "channel": args.channel, "audio_stream": stream,
                 "rate": args.rate, "nperseg": args.nperseg,
                 "supported_edges": int(keep.sum()),
                 "unknown_edges": int((valid & ~np.isfinite(power[a:b-1])).sum()),

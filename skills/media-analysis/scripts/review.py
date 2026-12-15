@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Bounded coarse-to-fine survey with a synchronized visual and acoustic timeline."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+
+from audio_signal import parse_channel, spectrogram_extent, stft_env
+from frame_sheet import parse_crop
+from listen import subtitles
+from media_io import Audio, Source, Video, fingerprint, protect, sample_frames, save_json, window
+from media_probe import file_sha256
+
+
+def audio_track(src, args, end):
+    if args.no_audio:
+        return None, None
+    stream = src.select("audio", args.audio_stream, optional=True)
+    if not stream or (stream["offset_s"] or 0) >= end:
+        return None, None
+    audio = Audio(src, stream["index"], args.start, end)
+    rate, length = 16000, 512
+    x = audio.samples(rate, args.channel, allow_empty=True)
+    if not len(x):
+        return None, None
+    from audio_features import reduce_spectra, transients
+
+    freq, t, power, _ = stft_env(x, rate, length, (0, rate / 2))
+    centers = t + audio.start
+    values = reduce_spectra([np.sqrt(power.T)], [freq < min(rate, audio.rate) / 2])
+    peaks = transients(values, 0.008, length, rate, 0.08, -65)
+    onsets = [
+        dict(time_s=float(centers[i]), flux=float(values[i, 0]))
+        for i in np.flatnonzero(peaks)
+        if centers[i] < end
+    ]
+    report = dict(
+        stream=stream["index"],
+        channel=args.channel,
+        start_s=audio.start,
+        hop_s=0.008,
+        end_s=audio.start + len(x) / rate,
+        onsets=onsets,
+    )
+    extent = spectrogram_extent(centers, freq, rate, length)
+    return report, (x, rate, power, extent)
+
+
+def annotations(args, src, stream, end):
+    rows = []
+    for path in args.annotations:
+        if path.suffix.lower() in (".vtt", ".srt"):
+            kind, cues = "subtitles", subtitles(path)
+        else:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            kind, cues = doc["kind"], doc["cues"]
+            if kind not in ("events", "speech", "subtitles"):
+                raise ValueError("unknown annotation kind")
+            if kind != "subtitles":
+                if (
+                    not stream
+                    or doc.get("source_id") != src.id
+                    or doc.get("audio_stream") != stream["index"]
+                ):
+                    raise ValueError("annotation source or audio stream mismatch")
+                if doc["channel"] not in (args.channel, "all"):
+                    raise ValueError("annotation channel mismatch")
+        for row in cues:
+            window(row["start_s"], row["end_s"])
+            if "channel" in row and args.channel != "mix" and row["channel"] != args.channel:
+                continue
+            if row["start_s"] < end and row["end_s"] > args.start:
+                rows.append(dict(row, kind=kind))
+    return sorted(rows, key=lambda r: r["start_s"])
+
+
+def score(frames):
+    rows = []
+    prior = None
+    for t in sorted(frames):
+        if prior is not None:
+            delta = cv.absdiff(frames[prior], frames[t])
+            change = float(delta.mean() / 255)
+            fraction = float(np.mean(delta > 28))
+            kind = (
+                "cut"
+                if change > 0.20 and fraction > 0.60
+                else ("motion" if fraction >= 0.012 or change >= 0.035 else None)
+            )
+            rows.append(dict(from_s=prior, time_s=t, change=change, fraction=fraction, kind=kind))
+        prior = t
+    return rows
+
+
+def strongest(rows, spacing, limit):
+    selected = []
+    for row in sorted(rows, key=lambda r: r["change"], reverse=True):
+        if row["kind"] and all(abs(row["time_s"] - t) >= spacing for t in selected):
+            selected.append(row["time_s"])
+            if len(selected) >= limit:
+                break
+    return selected
+
+
+def survey(video, args, end, audio):
+    frames = {}
+    factor = min(1, 128 / max(video.width, video.height))
+    size = tuple(max(1, round(n * factor)) for n in (video.width, video.height))
+
+    def scan(a, b, fps):
+        for _, t, image in video.frames(a, b, step=1 / fps):
+            frames[t] = cv.resize(image, size, interpolation=cv.INTER_AREA)
+
+    scan(args.start, end, args.fps)
+    if not frames:
+        raise ValueError("no video frames in requested window")
+    initial = sorted(frames)
+    radius = 1 / args.fps
+    centers = strongest(score(frames), radius, 6)
+    if audio:
+        centers += [r["time_s"] for r in sorted(audio["onsets"], key=lambda r: -r["flux"])[:4]]
+    regions = []
+    for t in sorted(centers):
+        a, b = max(args.start, t - radius), min(end, t + radius)
+        if regions and regions[-1][1] >= a:
+            regions[-1][1] = max(regions[-1][1], b)
+        else:
+            regions.append([a, b])
+    for a, b in regions:
+        scan(a, b, args.detail_fps)
+    rows = score(frames)
+    # Reserve the first image for context, then show the most distinct changes.
+    chosen = [initial[0]]
+    spacing = max(0.08, (end - args.start) / (2 * args.max_frames))
+    for t in strongest(rows, spacing, args.max_frames):
+        if len(chosen) < args.max_frames and t not in chosen:
+            chosen.append(t)
+    if len(chosen) < args.max_frames and max(frames) not in chosen:
+        if any(r["kind"] for r in rows):
+            chosen.append(max(frames))
+    return dict(
+        coarse_pts_s=initial,
+        detail_windows_s=regions,
+        motion=rows,
+        sampled_count=len(frames),
+        representative_pts_s=sorted(chosen),
+    )
+
+
+def associate(rows, motion, key, tolerance=0.5):
+    changes = [r for r in motion if r["kind"]]
+    for row in rows:
+        t = row[key]
+        nearest = min(changes, key=lambda r: abs(t - r["time_s"]), default=None)
+        match = None
+        if nearest and abs(t - nearest["time_s"]) <= tolerance:
+            match = dict(
+                time_s=nearest["time_s"],
+                previous_s=nearest["from_s"],
+                event_minus_visual_s=round(t - nearest["time_s"], 9),
+            )
+        row["nearest_visual"] = match
+
+
+def plot(path, video, data, samples):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    times = data["representative_pts_s"]
+    tracks = 1 + (2 if samples else 0) + bool(data["cues"])
+    fig = plt.figure(figsize=(13, 2.2 + 1.4 * tracks), layout="constrained")
+    grid = fig.add_gridspec(1 + tracks, len(times), height_ratios=[1.5] + [1] * tracks)
+    start, end = data["start_s"], data["end_s"]
+    axes = [fig.add_subplot(grid[i + 1, :]) for i in range(tracks)]
+    for i, (_, t, image) in enumerate(sample_frames(video, times, end)):
+        ax = fig.add_subplot(grid[0, i])
+        factor = min(1, 500 / max(image.shape[:2]))
+        size = tuple(max(1, round(n * factor)) for n in image.shape[1::-1])
+        ax.imshow(cv.resize(image, size, interpolation=cv.INTER_AREA)[:, :, ::-1])
+        ax.set_title(f"{i + 1}   {t:.3f}s", fontsize=9)
+        ax.set_axis_off()
+        axes[0].axvline(t, color="#1f7966", lw=0.9, alpha=0.55)
+        axes[0].text(t, 0.92, str(i + 1), transform=axes[0].get_xaxis_transform(), va="top")
+    rows = data["motion"]
+    axes[0].plot([r["time_s"] for r in rows], [r["change"] for r in rows], color="#1f7966")
+    axes[0].set_ylabel("Frame change")
+    axes[0].set_ylim(bottom=0, top=max(0.03, 1.25 * max((r["change"] for r in rows), default=0)))
+    if samples:
+        x, rate, power, extent = samples
+        audio = data["audio"]
+        hop = max(1, math.ceil(len(x) / 3000))
+        starts = np.arange(0, len(x), hop)
+        t = audio["start_s"] + starts / rate
+        axes[1].fill_between(
+            t, np.minimum.reduceat(x, starts), np.maximum.reduceat(x, starts), step="post", color="#356ea1"
+        )
+        axes[1].set_ylabel("PCM")
+        axes[2].imshow(
+            10 * np.log10(power + 1e-12),
+            extent=extent,
+            aspect="auto",
+            origin="lower",
+            vmin=-90,
+            vmax=-20,
+            cmap="magma",
+            interpolation="nearest",
+        )
+        axes[2].set_ylabel("Hz")
+        for row in audio["onsets"]:
+            axes[1].axvline(row["time_s"], color="#ce5730", lw=0.9)
+    if data["cues"]:
+        ax = axes[-1]
+        for i, r in enumerate(data["cues"]):
+            lane = ("subtitles", "speech", "events").index(r["kind"])
+            a, b = max(start, r["start_s"]), min(end, r["end_s"])
+            ax.hlines(lane, a, b, lw=5, alpha=0.55, color="#426885")
+            if len(data["cues"]) <= 24:
+                ax.text(a, lane + 0.12, str(i + 1), fontsize=8)
+        ax.set_yticks(range(3), ["Subtitle", "Speech", "Sound"])
+        ax.set_ylim(-0.5, 2.6)
+    for ax in axes:
+        ax.set_xlim(start, end)
+        ax.grid(alpha=0.14)
+    axes[-1].set_xlabel("Playback time (s)")
+    fig.savefig(path, dpi=115)
+    plt.close(fig)
+
+
+def review(args):
+    window(args.start, args.end)
+    if not (
+        0.5 <= args.fps <= args.detail_fps <= 30
+        and args.fps <= 8
+        and 1 <= args.max_frames <= 10
+        and 0.1 <= args.page_seconds <= 60
+    ):
+        raise ValueError(
+            "check fps (0.5..8), detail-fps (fps..30), max-frames (1..10), page-seconds (0.1..60)"
+        )
+    if args.no_audio and (args.audio_stream is not None or args.channel != "mix" or args.annotations):
+        raise ValueError("--no-audio excludes audio and annotations")
+    src = Source(args.input)
+    video = Video(src, args.video_stream, args.crop)
+    stop = min(args.end or math.inf, video.end or math.inf)
+    end = min(stop, args.start + args.page_seconds)
+    window(args.start, end)
+    dest, png = Path(args.out + ".json"), Path(args.out + ".png")
+    protect([src.path, *args.annotations], [dest, png])
+    opts = {k: v for k, v in vars(args).items() if k not in ("input", "annotations", "out", "reuse")}
+    key = fingerprint([2, src.id, opts, [(p.suffix, file_sha256(p)) for p in args.annotations]])
+    if args.reuse and dest.is_file() and png.is_file():
+        try:
+            cache = json.loads(dest.read_text(encoding="utf-8"))
+            if cache.get("key") == key and cache.get("png_sha256") == file_sha256(png):
+                print(f"reused={dest} next_s={cache['next_s']}")
+                return
+        except (ValueError, AttributeError, KeyError):
+            pass
+    stream = None if args.no_audio else src.select("audio", args.audio_stream, optional=True)
+    cues = annotations(args, src, stream, end)
+    audio, samples = audio_track(src, args, end)
+    data = survey(video, args, end, audio)
+    associate(cues, data["motion"], "start_s")
+    if audio:
+        associate(audio["onsets"], data["motion"], "time_s")
+    data.update(
+        source_id=src.id,
+        key=key,
+        start_s=args.start,
+        end_s=end,
+        next_s=end if end < stop else None,
+        video_stream=video.stream["index"],
+        crop=video.crop,
+        audio=audio,
+        cues=cues,
+        fps=args.fps,
+        detail_fps=args.detail_fps,
+    )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    plot(png, video, data, samples)
+    data["png_sha256"] = file_sha256(png)
+    save_json(dest, data)
+    print(f"sampled={data['sampled_count']} report={dest} next_s={data['next_s']}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("input")
+    ap.add_argument("--start", type=float, default=0)
+    ap.add_argument("--end", type=float)
+    ap.add_argument("--page-seconds", type=float, default=60)
+    ap.add_argument("--fps", type=float, default=2)
+    ap.add_argument("--detail-fps", type=float, default=12)
+    ap.add_argument("--max-frames", type=int, default=6)
+    ap.add_argument("--crop", type=parse_crop)
+    ap.add_argument("--video-stream", type=int)
+    ap.add_argument("--no-audio", action="store_true")
+    ap.add_argument("--audio-stream", type=int)
+    ap.add_argument("--channel", type=parse_channel, default="mix")
+    ap.add_argument(
+        "--annotations",
+        type=Path,
+        action="append",
+        default=[],
+        help="repeat for SRT, VTT or listen.py JSON",
+    )
+    ap.add_argument("--reuse", action="store_true")
+    ap.add_argument("--out", required=True, help="output prefix")
+    args = ap.parse_args()
+    cv.setNumThreads(1)
+    try:
+        review(args)
+    except Exception as exc:
+        ap.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

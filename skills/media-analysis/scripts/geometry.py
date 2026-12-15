@@ -118,6 +118,7 @@ def main():
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--line", type=parse_points, help="x,y;x,y near one straight edge")
     mode.add_argument("--quad", type=parse_points, help="four x,y pairs separated by ; in TL,TR,BR,BL order")
+    ap.add_argument("--video-stream", type=int, help="global stream index from media_probe")
     ap.add_argument("--time", type=float, default=0, help="first frame at or after this time in seconds")
     ap.add_argument("--roi", type=parse_rect, help="only analyze this x,y,w,h crop")
     ap.add_argument("--edge-radius", type=int, help="search +/- pixels (line: 5, quad: 0 uses supplied corners)")
@@ -148,14 +149,13 @@ def main():
         outputs.append(Path(prefix + ".csv"))
     if any(dst.resolve() == Path(src).resolve() for dst in outputs for src in (args.input, args.track) if src):
         ap.error("--out would overwrite input")
-    cap, width, height = open_cap(args.input)
+    cap, width, height = open_cap(args.input, args.video_stream)
     x, y, w, h = check_rect(args.roi, width, height)
     origin = np.array([x, y])
     local = points - origin
     if not np.all((local >= 0) & (local <= [w-1, h-1])):
         ap.error("coordinates must be finite and inside the allowed ROI")
     reference = next(video_frames(cap, args.time, 1), None)
-    cap.release()
     if reference is None:
         fail("error: no frame at requested time")
     frame, t, source = reference

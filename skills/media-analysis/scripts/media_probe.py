@@ -67,7 +67,7 @@ def print_tools():
     print(f"ffmpeg {ff or 'MISSING'}" + (f" | {first_line(['ffmpeg', '-version'])}" if ff else ""))
     print(f"ffprobe {fp or 'MISSING'}" + (f" | {first_line(['ffprobe', '-version'])}" if fp else ""))
     missing = []
-    for mod in ("cv2", "numpy", "scipy", "matplotlib", "PIL"):
+    for mod in ("av", "cv2", "numpy", "scipy", "matplotlib", "PIL"):
         try:
             m = __import__(mod)
             print(f"{mod} {getattr(m, '__version__', '?')}")
@@ -75,11 +75,7 @@ def print_tools():
             missing.append(mod)
             print(f"{mod} MISSING")
     if missing:
-        example = r"%VIRTUAL_ENV%\Scripts\python.exe" if sys.platform == "win32" else "$VIRTUAL_ENV/bin/python"
-        print(
-            f"hint: missing {', '.join(missing)}; rerun with the venv python that has them "
-            f"(e.g. {example})"
-        )
+        print(f"hint: missing {', '.join(missing)}; use this skill's .venv (see SKILL.md)")
     print(f"cpu {os.cpu_count()}")
     try:
         mem = {}
@@ -154,7 +150,22 @@ def main():
     )
     ap.add_argument("media", nargs="*", help="audio/video files to probe")
     ap.add_argument("--sha256", action="store_true", help="also print each file's sha256")
+    ap.add_argument("--json", metavar="FILE", help="stream indexes and source clock for one file")
     args = ap.parse_args()
+    if args.json:
+        from media_io import Source, protect, save_json
+        if len(args.media) != 1:
+            ap.error("--json requires exactly one media file")
+        path = args.media[0]
+        try:
+            protect([path], [args.json])
+            info = Source(path).summary()
+            if args.sha256:
+                info["sha256"] = file_sha256(path)
+            save_json(args.json, info)
+            return 0
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            ap.error(str(exc))
 
     tools_ok = print_tools()
     if not tools_ok:

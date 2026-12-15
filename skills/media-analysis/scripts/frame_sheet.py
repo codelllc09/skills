@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Extract frames at given times (or a uniform fps) and tile them into one PNG."""
 import argparse
-import json
+import re
 import math
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+
+from media_io import Source, Video, protect
 
 if sys.platform == "win32":
     for _stream in (sys.stdout, sys.stderr):
@@ -34,42 +36,6 @@ def run(cmd):
     return r
 
 
-def video_info(path, crop):
-    r = run([
-        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-        "stream=width,height,duration,avg_frame_rate:stream_tags=rotate:"
-        "stream_side_data=rotation:format=duration", "-of", "json", path,
-    ])
-    info = json.loads(r.stdout)
-    if not info.get("streams"):
-        raise SystemExit("error: no video stream")
-    video = info["streams"][0]
-    if crop:
-        rotation = float(video.get("tags", {}).get("rotate", 0))
-        for sd in video.get("side_data_list", []):
-            rotation = float(sd.get("rotation", rotation))
-        w, h = video["width"], video["height"]
-        if rotation % 90:
-            raise SystemExit("error: cannot verify crop for non-right-angle rotation")
-        if rotation % 180:
-            w, h = h, w
-        x, y, cw, ch = crop
-        if x + cw > w or y + ch > h:
-            raise SystemExit(f"error: crop exceeds displayed frame {w}x{h}")
-    return video, info.get("format", {})
-
-
-def duration_of(video, fmt):
-    for stream in (video, fmt):
-        try:
-            duration = float(stream["duration"])
-            if math.isfinite(duration) and duration > 0:
-                return duration
-        except (KeyError, ValueError):
-            pass
-    raise SystemExit("error: cannot read duration with ffprobe")
-
-
 def parse_crop(value):
     parts = value.split(",")
     if len(parts) != 4:
@@ -89,6 +55,7 @@ def main():
     )
     ap.add_argument("input", help="video file")
     ap.add_argument("--out", required=True, help="output PNG path")
+    ap.add_argument("--video-stream", type=int, help="global video stream index")
     ap.add_argument("--times", help="comma-separated seconds, e.g. 1.5,3,4.5")
     ap.add_argument("--fps", type=float, help="uniform sampling rate (frames per second)")
     ap.add_argument("--cols", type=int, default=4, help="columns in the sheet (default 4)")
@@ -113,30 +80,29 @@ def main():
             ap.error("--times must be comma-separated numbers")
         if any(not math.isfinite(t) or t < 0 for t in times):
             ap.error("--times values must be non-negative finite numbers")
-    else:
-        if not math.isfinite(args.fps) or args.fps <= 0:
-            ap.error("--fps must be a positive finite number")
-        duration = duration_of(*video_info(args.input, args.crop))
-        count = max(1, int(duration * args.fps))
+        if not times:
+            ap.error("no frames selected")
+        if len(times) > args.max_frames:
+            ap.error(f"{len(times)} frames exceed --max-frames {args.max_frames}")
+    elif not math.isfinite(args.fps) or args.fps <= 0:
+        ap.error("--fps must be a positive finite number")
+    if not shutil.which("ffmpeg"):
+        ap.error("cannot run ffmpeg")
+    protect([args.input], [args.out])
+    src = Source(args.input)
+    video = Video(src, args.video_stream, args.crop)
+    if args.fps:
+        if not video.end:
+            ap.error("unknown duration, specify --times")
+        count = max(1, math.ceil(video.end * args.fps - 1e-9))
         if count > args.max_frames:
-            ap.error(
-                f"--fps yields {count} frames (> --max-frames {args.max_frames}); "
-                "lower --fps or use --times"
-            )
+            ap.error(f"--fps yields {count} frames (> --max-frames {args.max_frames})")
         times = [i / args.fps for i in range(count)]
-
-    if not times:
-        ap.error("no frames selected")
-    if len(times) > args.max_frames:
-        ap.error(f"{len(times)} frames exceed --max-frames {args.max_frames}")
-
     vf = []
     if args.crop:
-        if args.times is not None:
-            video_info(args.input, args.crop)
         x, y, w, h = args.crop
         vf.append(f"crop={w}:{h}:{x}:{y}:exact=1")
-    vf.append(f"scale={args.width}:-2")
+    vf.append(f"scale={args.width}:-2,showinfo")
     vf = ",".join(vf)
 
     out = os.path.abspath(args.out)
@@ -148,16 +114,23 @@ def main():
         sys.stderr.write(f"error: cannot create temp dir in {outdir}: {exc}\n")
         raise SystemExit(1)
     try:
-        for i, t in enumerate(times, 1):
-            frame = os.path.join(tmp, f"frame_{i:03d}.png")
-            run([
-                "ffmpeg", "-loglevel", "error", "-y", "-threads", "1",
-                "-filter_threads", "1", "-ss", f"{t:.3f}", "-i", args.input,
-                "-map", "0:v:0", "-frames:v", "1", "-vf", vf, "-threads:v", "1", frame,
+        seen = set()
+        for t in times:
+            frame = os.path.join(tmp, f"frame_{len(seen)+1:03d}.png")
+            result = run([
+                "ffmpeg", "-hide_banner", "-loglevel", "info", "-y", "-threads", "1",
+                "-filter_threads", "1", "-ss", f"{t:.9f}", "-copyts", "-start_at_zero",
+                "-protocol_whitelist", "file", "-i", str(src.path), "-map", f"0:{video.stream['index']}",
+                "-frames:v", "1", "-vf", vf, "-threads:v", "1", "-update", "1", frame,
             ])
-            if not os.path.exists(frame):
+            match = re.search(r"showinfo.*?\bpts:\s*(-?\d+)", result.stderr)
+            if not match or not os.path.exists(frame):
                 raise SystemExit(f"error: no frame at {t:g}s (past end of media?)")
-        rows = math.ceil(len(times) / args.cols)
+            pts = int(match.group(1))
+            if pts in seen:
+                os.unlink(frame)
+            seen.add(pts)
+        rows = math.ceil(len(seen) / args.cols)
         run([
             "ffmpeg", "-loglevel", "error", "-y", "-threads", "1",
             "-filter_threads", "1", "-framerate", "1", "-i",
@@ -168,8 +141,11 @@ def main():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    print(f"frames={len(times)} cols={args.cols} rows={rows} width={args.width} out={out}")
+    print(f"frames={len(seen)} cols={args.cols} rows={rows} width={args.width} out={out}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        raise SystemExit(f"error: {exc}")

@@ -6,7 +6,7 @@
 python <skill>/scripts/audio_signal.py features in.mp4 --bands 100-500,500-2000,2000-7500 --out work/features
 ```
 
-首条音轨默认逐声道处理，编号从 0 开始。用 `--channel 1` 只取第二声道，`--channel mix` 对照混音。先检查各声道再决定是否合并，反相信号会相消。上限取源采样率和解码采样率较小者的一半。
+默认音轨逐声道处理。用 `--audio-stream` 指定全局流编号，声道编号从 0 开始。用 `--channel 1` 只取第二声道，`--channel mix` 对照混音。先检查各声道再决定是否合并，反相信号会相消。上限取源采样率和解码采样率较小者的一半。
 
 - CSV 每声道、每窗一行，含中心时间、正向频谱通量 `flux`、各频带功率 `db_低频_高频` 和 `transient`。JSON 给出各声道峰值和候选起音。将特征表用作 `align --signal` 时，先导出单声道，指定 `--signal-cols time,flux` 或 `--signal-cols time,db_100_500`。
 - 默认 16 kHz、512 点 Hann 窗、步长 128 点（8 ms）。检测依据所选频带并集的频谱上升量、局部中位数和绝对中位差，排除总能量下降的窗。最低频带功率 `--min-db -65`，最小峰间距 `--min-interval 0.05` 秒。首尾半窗、缓慢起音和相邻事件可能漏检。抽查原波形和画面。
@@ -18,7 +18,7 @@ python <skill>/scripts/audio_signal.py features in.mp4 --bands 100-500,500-2000,
 python <skill>/scripts/audio_signal.py probe in.mp4 --bands "500-2000,2000-4000,4000-7500" --spectrogram work/spec.png --band-plot work/bands.png --json work/probe.json
 ```
 
-默认取首条音轨，转单声道、16 kHz。RMS/峰值用 dBFS，频带用 STFT 功率 dB。选频带时比较已知接触、移动和环境声区间。频带上限不超过采样率一半。使用同一 `--rate` 和 `--nperseg` 做探测、对齐和渲染。脚本整段加载音频，长录音先截取短片，记下时间原点。
+默认混音到单声道、16 kHz。RMS/峰值用 dBFS，频带用 STFT 功率 dB。选频带时比较已知接触、移动和环境声区间。频带上限不超过采样率一半。使用同一 `--rate` 和 `--nperseg` 做探测、对齐和渲染。`probe` 和 `align` 加载选定区间，长录音用 `--start` 与 `--end` 限制范围，`features` 分批处理。
 
 ## 时延
 
@@ -28,7 +28,7 @@ python <skill>/scripts/audio_signal.py align in.mp4 --signal work/observed.csv -
 
 - 先用 [motion_trace.py](motion.md) 生成速度表。普通 CSV 可指定 `--signal-cols time,x`，NPY 用列号。多点长表先选点。
 - 对齐定义为 `corr(signal(t), audio_dB(t + lag))`。正值表示声音较晚。报告峰值 r、lag、样本数 n，检查曲线是否多峰、顶在边界或只覆盖很短的重叠区。用另一区间复验。相关不足以证明接触。
-- 轨迹用视频原帧时间，音频从解码起点计时。核对两流起点和截取区间。若原片轨迹配起于 3 秒的 WAV，同步事件在 WAV 中需减 3 秒。已从这两份数据直接估出的 lag 已包含原点差，别重复补偿。
+- 同一文件的轨迹和音频均按播放时间计时，保留流起点差。分文件时核对各自起点。若原片轨迹配起于 3 秒的 WAV，同步事件在 WAV 中需减 3 秒。已从这两份数据直接估出的 lag 已包含原点差，别重复补偿。
 
 ## 录音是否改变了轨迹标记
 
@@ -38,4 +38,4 @@ ffmpeg -v error -threads 1 -filter_threads 1 -i in.mp4 -map 0:a:0 -vn -af volume
 python <skill>/scripts/traj_render.py work/observed.csv --audio work/silent.wav --band 4000-7500 --lag 0 --min-db -65 --out work/control.png --json work/control.json
 ```
 
-示例参数须换成实测值。每条有效边取中点加 lag，频带功率达到阈值时画深色。对比两次 JSON 的 `edges`、`path_len`（视觉基线应相同）和 `audio.supported_edges`、`supported_path_len`（声音筛选结果）。超出音频范围计入 `unknown_edges`。音频只改变标记，轨迹坐标保持不变。判断事件识别是否更准仍需独立标注。
+此例假设首条音轨从零开始。延迟音轨需校正独立 WAV 的时间原点。每条有效边取中点加 lag，频带功率达到阈值时画深色。对比两次 JSON 的 `edges`、`path_len`（视觉基线应相同）和 `audio.supported_edges`、`supported_path_len`（声音筛选结果）。超出音频范围计入 `unknown_edges`。音频只改变标记，轨迹坐标保持不变。判断事件识别是否更准仍需独立标注。

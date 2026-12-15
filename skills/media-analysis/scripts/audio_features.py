@@ -10,7 +10,8 @@ import numpy as np
 from scipy.ndimage import median_filter
 from scipy.signal import find_peaks, get_window
 
-from audio_signal import check_bands, decode_command, fail, parse_bands, parse_channel
+from media_io import Audio
+from audio_signal import check_bands, fail, parse_bands, parse_channel
 
 
 def spectrum_blocks(cmd, length, hop):
@@ -47,10 +48,14 @@ def spectrum_blocks(cmd, length, hop):
 
 
 def extract(cmd, length, hop, masks):
+    return reduce_spectra(spectrum_blocks(cmd, length, hop), masks)
+
+
+def reduce_spectra(blocks, masks):
     selected = np.logical_or.reduce(masks)
     previous = None
     reduced = []
-    for amplitude in spectrum_blocks(cmd, length, hop):
+    for amplitude in blocks:
         a = amplitude[:, selected]
         if previous is None:
             previous = a[:1]
@@ -99,7 +104,9 @@ def features(args):
     if not math.isfinite(args.min_db) or not 0 < args.min_interval <= 60:
         fail("error: require finite --min-db and --min-interval in (0,60]")
     bands = parse_bands(args.bands)
-    channels, original_rate = check_bands(args.input, args.rate, bands)
+    audio = Audio(args.input, args.audio_stream, args.start, args.end)
+    check_bands(audio, args.rate, bands)
+    channels, original_rate = audio.channels, audio.rate
     chosen = list(range(channels)) if args.channel == "all" else [parse_channel(args.channel)]
     names = [f"db_{lo:g}_{hi:g}" for lo, hi in bands]
     if len(set(names)) != len(names) or len(names) > 64:
@@ -110,14 +117,15 @@ def features(args):
         fail("error: band has no frequency bins; increase --nperseg")
     hop = args.nperseg // 4
     dt = hop / args.rate
-    report = dict(rate=args.rate, source_rate=original_rate, source_channels=channels,
+    report = dict(source_id=audio.source.id, audio_stream=audio.stream["index"], start=audio.start,
+                  rate=args.rate, source_rate=original_rate, source_channels=channels,
                   bands_hz=bands, nperseg=args.nperseg, hop_s=dt, min_db=args.min_db,
                   min_interval_s=args.min_interval, channels=[])
     dest = Path(args.out + ".csv")
     summary = Path(args.out + ".json")
     if Path(args.input).resolve() in (dest.resolve(), summary.resolve()):
         fail("error: --out would overwrite input")
-    commands = [decode_command(args.input, args.rate, ch, channels) for ch in chosen]
+    commands = [audio.command(args.rate, ch) for ch in chosen]
     dest.parent.mkdir(parents=True, exist_ok=True)
     with dest.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -128,8 +136,8 @@ def features(args):
                 fail("error: invalid audio samples")
             peaks = transients(values, dt, args.nperseg, args.rate, args.min_interval, args.min_db)
             for i, row in enumerate(values):
-                writer.writerow([ch, i*dt, *row, int(peaks[i])])
-            events = [{"time": float(i*dt), "flux": float(values[i, 0]),
+                writer.writerow([ch, audio.start + i*dt, *row, int(peaks[i])])
+            events = [{"time": float(audio.start + i*dt), "flux": float(values[i, 0]),
                        "strongest_band": names[int(np.argmax(values[i, 1:]))]}
                       for i in np.flatnonzero(peaks)]
             report["channels"].append(dict(channel=ch, frames=len(values), events=events,

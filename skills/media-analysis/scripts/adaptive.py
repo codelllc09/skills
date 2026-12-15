@@ -96,7 +96,7 @@ def refine(raw, weights, links):
 
 
 def run(args):
-    cap, width, height = open_cap(args.input)
+    cap, width, height = open_cap(args.input, args.video_stream)
     rx, ry, rw, rh = check_rect(args.roi, width, height)
     x, y, w, h = args.target
     x, y = x - rx, y - ry
@@ -159,7 +159,6 @@ def run(args):
                     links.append((j, i, shift))
             history.append((i, image, center, corners(image, center, size)))
         rows.append((frame, t, center, score, route, reason, gap))
-    cap.release()
     if not rows:
         fail("error: no frames in the requested range")
     raw = np.array([r[2] if r[2] is not None else [np.nan, np.nan] for r in rows])

@@ -11,7 +11,7 @@ import math
 import os
 import sys
 
-from track import video_frames
+from track import open_cap, video_frames
 
 if sys.platform == "win32":
     for _stream in (sys.stdout, sys.stderr):
@@ -96,11 +96,7 @@ def cmd(args):
     torch.set_num_threads(max(1, args.threads))
 
     pts0 = args.points if args.points else args.grid
-    cap = cv2.VideoCapture(args.input)
-    if not cap.isOpened():
-        fail(f"error: cannot open video {args.input}")
-    W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap, W, H = open_cap(args.input, args.video_stream)
     if args.roi is None:
         rx, ry, rw, rh = 0, 0, W, H
     else:
@@ -116,19 +112,18 @@ def cmd(args):
         fail("error: --frames must be >= 1")
 
     frames = []
-    times = []
+    times, indices = [], []
     for idx, t, fr in video_frames(cap, args.start, args.frames):
-        if not frames:
-            f0 = idx
+        indices.append(idx)
         frames.append(cv2.cvtColor(fr[ry:ry + rh, rx:rx + rw], cv2.COLOR_BGR2RGB))
         times.append(t)
-    cap.release()
     if not frames:
         fail("error: no frames read")
     if len(frames) < 2:
         fail("error: need at least 2 frames to track")
 
     try:
+        torch.hub.set_dir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".cache", "torch"))
         cotracker = torch.hub.load("facebookresearch/co-tracker", "cotracker3_offline",
                                     trust_repo=True, skip_validation=True)
     except Exception as exc:
@@ -149,7 +144,7 @@ def cmd(args):
 
     out = np.zeros((N, K, 5), dtype=np.float32)
     for t in range(N):
-        out[t, :, 0] = f0 + t
+        out[t, :, 0] = indices[t]
         out[t, :, 1] = times[t]
         out[t, :, 2:4] = tr[t]
         out[t, :, 4] = vv[t]
@@ -162,7 +157,7 @@ def cmd(args):
         w.writerow(["frame", "time", "point", "x", "y", "vis"])
         for t in range(N):
             for k in range(K):
-                w.writerow([f0 + t, f"{times[t]:.12g}", k, f"{tr[t, k, 0]:.6g}", f"{tr[t, k, 1]:.6g}", f"{vv[t, k]:.3g}"])
+                w.writerow([indices[t], f"{times[t]:.12g}", k, f"{tr[t, k, 0]:.6g}", f"{tr[t, k, 1]:.6g}", f"{vv[t, k]:.3g}"])
 
     try:
         import matplotlib
@@ -197,6 +192,7 @@ def main():
     ap.add_argument("--points", type=parse_points, help="x,y;x,y;... in source pixels (at the first processed frame)")
     ap.add_argument("--grid", type=parse_grid, help="x0,y0,x1,y1,step in source pixels")
     ap.add_argument("--roi", type=parse_rect, help="crop x,y,w,h (default whole frame)")
+    ap.add_argument("--video-stream", type=int, help="global video stream index")
     ap.add_argument("--start", type=float, default=0.0, help="start time in seconds (default 0)")
     ap.add_argument("--frames", type=int, default=60, help="number of frames from --start (default 60)")
     ap.add_argument("--threads", type=int, default=4, help="torch CPU threads (default 4)")

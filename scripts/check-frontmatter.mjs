@@ -10,6 +10,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 
 function* skillFiles(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if ([".venv", ".cache", ".uv-cache", ".models"].includes(entry.name)) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) yield* skillFiles(path);
     else if (entry.name === "SKILL.md") yield path;

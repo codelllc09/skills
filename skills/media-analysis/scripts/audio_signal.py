@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Audio signal analysis: level/band/spectrogram probe and audio-vs-motion alignment."""
+from media_io import Audio, protect
 import argparse
 import csv
 import json
 import math
 import os
-import subprocess
 import sys
 
 if sys.platform == "win32":
@@ -43,46 +43,6 @@ def parse_channel(value):
     if not value.isdecimal():
         raise argparse.ArgumentTypeError("channel must be mix or a zero-based channel number")
     return int(value)
-
-
-def audio_info(path):
-    result = subprocess.run([
-        "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-        "stream=channels,sample_rate", "-of", "json", path,
-    ], capture_output=True, stdin=subprocess.DEVNULL)
-    if result.returncode:
-        fail("error: ffprobe: " + result.stderr.decode(errors="replace")[-400:])
-    streams = json.loads(result.stdout).get("streams", [])
-    if not streams:
-        fail("error: no audio stream")
-    return int(streams[0]["channels"]), int(streams[0]["sample_rate"])
-
-
-def decode_command(path, rate, channel, channels=None):
-    cmd = ["ffmpeg", "-loglevel", "error", "-threads", "1", "-filter_threads", "1",
-           "-i", path, "-vn", "-map", "0:a:0"]
-    if channel != "mix":
-        if channels is None:
-            channels, _ = audio_info(path)
-        if not 0 <= channel < channels:
-            fail(f"error: channel {channel} out of range, source has {channels} channels")
-        cmd += ["-af", f"pan=mono|c0=c{channel}"]
-    return cmd + ["-ac", "1", "-ar", str(rate), "-c:a", "pcm_f32le", "-f", "f32le", "-"]
-
-
-def load_audio(path, rate, channel="mix", channels=None):
-    cmd = decode_command(path, rate, channel, channels)
-    try:
-        r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL)
-    except OSError as exc:
-        fail(f"error: cannot run ffmpeg: {exc}")
-    if r.returncode != 0:
-        detail = (r.stderr or b"").decode("utf-8", "replace")[-500:]
-        fail("error: ffmpeg failed to extract audio:\n" + detail)
-    if not r.stdout:
-        fail("error: no audio samples (no audio stream?)")
-    np = require(["numpy"])["numpy"]
-    return np.frombuffer(r.stdout, dtype="<f4").astype("f8")
 
 
 def stft_env(x, rate, nperseg, band):
@@ -144,18 +104,17 @@ def parse_bands(text):
     return bands
 
 
-def check_bands(path, rate, bands):
-    channels, original_rate = audio_info(path)
-    if any(hi > min(original_rate, rate) / 2 for _, hi in bands):
+def check_bands(audio, rate, bands):
+    if any(hi > min(audio.rate, rate) / 2 for _, hi in bands):
         fail("error: bands exceed source or decoded Nyquist frequency")
-    return channels, original_rate
 
 
-def band_envelope(path, rate, nperseg, band, channel="mix"):
-    channels, _ = check_bands(path, rate, [band])
-    x = load_audio(path, rate, channel, channels)
+def band_envelope(path, rate, nperseg, band, channel="mix", stream=None, start=0, end=None):
+    audio = Audio(path, stream, start, end)
+    check_bands(audio, rate, [band])
+    x = audio.samples(rate, channel).astype("f8")
     _, t, _, db = stft_env(x, rate, nperseg, band)
-    return t, db
+    return t + audio.start, db
 
 
 def dbfs(v):
@@ -171,8 +130,9 @@ def pyplot():
 def probe(args):
     np = require(["numpy"])["numpy"]
     bands = parse_bands(args.bands) if args.bands else []
-    channels = check_bands(args.input, args.rate, bands)[0] if bands else None
-    x = load_audio(args.input, args.rate, args.channel, channels)
+    audio = Audio(args.input, args.audio_stream, args.start, args.end)
+    check_bands(audio, args.rate, bands)
+    x = audio.samples(args.rate, args.channel).astype("f8")
     sr = args.rate
     dur = len(x) / sr
     rms = float(np.sqrt(np.mean(x ** 2))) if len(x) else 0.0
@@ -186,20 +146,21 @@ def probe(args):
         seg = x[i:i + w]
         if len(seg) < w // 2:
             break
-        windows.append({"start": round(i / sr, 3), "end": round((i + len(seg)) / sr, 3),
+        windows.append({"start": round(audio.start + i / sr, 6), "end": round(audio.start + (i + len(seg)) / sr, 6),
                         "rms_dbfs": round(dbfs(float(np.sqrt(np.mean(seg ** 2)))), 1)})
     for row in windows[:args.table_limit]:
         print(f"win {row['start']:6.2f}-{row['end']:6.2f}s  rms {row['rms_dbfs']:6.1f} dBFS")
     if len(windows) > args.table_limit:
         print(f"... ({len(windows) - args.table_limit} more windows)")
 
-    result = {"duration": dur, "rate": sr, "channel": args.channel, "rms_dbfs": round(dbfs(rms), 2),
+    result = {"start": audio.start, "audio_stream": audio.stream["index"], "duration": dur, "rate": sr, "channel": args.channel, "rms_dbfs": round(dbfs(rms), 2),
               "peak_dbfs": round(dbfs(peak), 2), "window": win, "windows": windows, "bands": {}}
 
     nperseg = args.nperseg
     band_envs = []
     if args.bands or args.spectrogram or args.band_plot:
         f, t, P, _ = stft_env(x, sr, nperseg, (0.0, sr / 2 + 1))
+        t += audio.start
         if args.spectrogram:
             ensure_parent(args.spectrogram)
             plt = pyplot()
@@ -209,7 +170,7 @@ def probe(args):
                            vmin=-110, vmax=-30, cmap="magma")
             ax.set_xlabel("time (s)")
             ax.set_ylabel("frequency (Hz)")
-            ax.set_xlim(0, dur)
+            ax.set_xlim(audio.start, audio.start + dur)
             ax.set_ylim(0, min(args.fmax or sr / 2, sr / 2))
             ax.set_title(f"STFT magnitude (nperseg={nperseg})")
             fig.colorbar(im, ax=ax, label="dB")
@@ -342,7 +303,9 @@ def read_signal(path, cols_spec):
 def align(args):
     np = require(["numpy"])["numpy"]
     band = args.band
-    ta, env = band_envelope(args.input, args.rate, args.nperseg, band, args.channel)
+    audio = Audio(args.input, args.audio_stream, args.start, args.end)
+    ta, env = band_envelope(audio.source, args.rate, args.nperseg, band, args.channel,
+                            audio.stream["index"], args.start, args.end)
     ts, vs = read_signal(args.signal, args.signal_cols)
 
     # Range is in motion time. Only intersect with the audio after shifting.
@@ -391,7 +354,7 @@ def align(args):
     if args.json:
         ensure_parent(args.json)
         with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump({"channel": args.channel, "band": list(band), "best_lag_s": best_lag, "r": best_r, "n": ns[best],
+            json.dump({"audio_stream": audio.stream["index"], "channel": args.channel, "band": list(band), "best_lag_s": best_lag, "r": best_r, "n": ns[best],
                        "max_lag_s": args.max_lag, "step_s": args.step,
                        "lags": lags.tolist(), "n_curve": ns,
                        "r_curve": [round(float(v), 4) if np.isfinite(v) else None for v in rs]},
@@ -463,7 +426,13 @@ def main():
     f.add_argument("--min-interval", type=float, default=0.05, help="minimum spacing between peaks in seconds")
     f.add_argument("--min-db", type=float, default=-65, help="minimum in-band power for an event")
     f.add_argument("--out", required=True, help="prefix for CSV features and JSON events")
+    for parser in (p, a, f):
+        parser.add_argument("--audio-stream", type=int, help="global audio stream index")
+        parser.add_argument("--start", type=float, default=0, help="first playback second")
+        parser.add_argument("--end", type=float, help="exclusive playback end")
     args = ap.parse_args()
+    protect([args.input, getattr(args, "signal", None)],
+            [getattr(args, key, None) for key in ("json", "out", "spectrogram", "band_plot")])
     if args.rate <= 0:
         ap.error("--rate must be positive")
     if args.cmd == "features":

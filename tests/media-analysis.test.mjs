@@ -31,9 +31,8 @@ function pickPython() {
 }
 
 function pickPythonWith(imports) {
-	const venvPy = path.join(os.homedir(), ".virtualenvs/main", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-	const ciVenvPy = path.join(root, ".ci-venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-	const cands = [process.env.MEDIA_ANALYSIS_PY, venvPy, ciVenvPy, "python3", "python"].filter(Boolean);
+	const venvPy = path.join(scripts, "..", ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+	const cands = [process.env.MEDIA_ANALYSIS_PY, venvPy].filter(Boolean);
 	for (const c of cands) {
 		if (run(c, ["-c", `import ${imports}`]).status === 0) return c;
 	}
@@ -43,13 +42,13 @@ function pickPythonWith(imports) {
 const py = pickPython();
 const ffmpegOk = run("ffmpeg", ["-version"]).status === 0;
 const needFfmpeg = py ? (ffmpegOk ? false : "ffmpeg not found") : "python not found";
-const cvPy = pickPythonWith("cv2, numpy");
+const cvPy = pickPythonWith("cv2, numpy, av");
 const sciPy = pickPythonWith("numpy, scipy, matplotlib");
 const plotPy = pickPythonWith("numpy, matplotlib");
 const npPy = pickPythonWith("numpy");
-const skPy = pickPythonWith("numpy, scipy, skimage, cv2");
-const advancedPy = pickPythonWith("numpy, scipy, matplotlib, cv2");
-const torchPy = process.env.COTRACKER_TEST === "1" ? pickPythonWith("torch, numpy, cv2") : null;
+const skPy = pickPythonWith("numpy, scipy, skimage, cv2, av");
+const advancedPy = pickPythonWith("numpy, scipy, matplotlib, cv2, av");
+const torchPy = process.env.COTRACKER_TEST === "1" ? pickPythonWith("torch, numpy, cv2, av") : null;
 const needCv = cvPy ? needFfmpeg : "cv2/numpy python not found";
 const needSci = sciPy ? needFfmpeg : "numpy/scipy/matplotlib python not found";
 const needPlot = plotPy ? false : "numpy/matplotlib python not found";
@@ -100,6 +99,13 @@ test("adaptive tracking, image geometry and multichannel audio", {
 	skip: advancedPy ? needFfmpeg : "numpy/scipy/matplotlib/cv2 python not found",
 }, () => {
 	const r = run(advancedPy, [path.join(root, "tests", "media_analysis_advanced.py")]);
+	assert.equal(r.status, 0, r.stderr);
+});
+
+test("playback clock, review, annotations and registration", {
+	skip: advancedPy ? needFfmpeg : "skill environment missing",
+}, () => {
+	const r = run(advancedPy, [path.join(root, "tests", "media_analysis_workflow.py")]);
 	assert.equal(r.status, 0, r.stderr);
 });
 
