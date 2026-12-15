@@ -2,7 +2,7 @@
 """render.py — 把交互 fragment 包装成独立 HTML 页（sandbox iframe），可选起本地服务预览。
 
 用法: render.py <fragment.html> <out.html> [--serve [--port N]]
-fragment 契约见 references/interactive.md 与 lanes/interactive.md：无 doctype/html/head/body，根元素唯一 id。
+fragment 契约见 lanes/interactive.md：无 doctype/html/head/body，根元素唯一 id。
 """
 import argparse
 import html

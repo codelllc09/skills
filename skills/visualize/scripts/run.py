@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPORT_PNG = ROOT / "vendor" / "diagram-design" / "scripts" / "export_png.py"
+EXPORT_PNG = ROOT / "scripts" / "export_png.py"
 
 
 def prepare(extras, offline):

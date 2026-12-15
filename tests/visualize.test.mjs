@@ -9,7 +9,7 @@ import { bashOk, root, run } from "./helpers.mjs";
 const py = ["python3", "python"].find(cmd => run(cmd, ["-V"]).status === 0);
 const src = path.join(root, "skills", "visualize");
 
-test("visualize ships the diagrams, lanes and license without creating an environment", {
+test("visualize ships the lanes and license without creating an environment", {
 	skip: bashOk && py ? false : "needs Bash and Python",
 }, t => {
 	const config = parse(readFileSync(path.join(root, "skills.yaml"), "utf8"));
@@ -28,11 +28,6 @@ test("visualize ships the diagrams, lanes and license without creating an enviro
 			assert.deepEqual(readFileSync(path.join(dest, file)), readFileSync(path.join(src, file)), file);
 		}
 	}
-	const diagram = path.join(dest, "vendor", "diagram-design");
-	const svg = run(py, ["-ISB", path.join(diagram, "scripts", "export_svg.py"), "--system-fonts",
-		path.join(diagram, "assets", "example-architecture.html"), "diagram.svg"], { cwd, env });
-	assert.equal(svg.status, 0, svg.stderr);
-	assert.match(readFileSync(path.join(cwd, "diagram.svg"), "utf8"), /<svg\b/);
 	writeFileSync(path.join(cwd, "fragment.html"), '<div id="example">plot</div>');
 	const html = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "fragment.html", "out.html"], { cwd, env });
 	assert.equal(html.status, 0, html.stderr);
