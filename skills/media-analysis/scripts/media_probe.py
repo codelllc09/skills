@@ -9,11 +9,20 @@ import shutil
 import subprocess
 import sys
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
+
 
 def sh(cmd):
     try:
         return subprocess.run(
-            cmd, capture_output=True, text=True, timeout=60, errors="replace"
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, stdin=subprocess.DEVNULL,
         )
     except Exception:
         return None
@@ -66,9 +75,10 @@ def print_tools():
             missing.append(mod)
             print(f"{mod} MISSING")
     if missing:
+        example = r"%VIRTUAL_ENV%\Scripts\python.exe" if sys.platform == "win32" else "$VIRTUAL_ENV/bin/python"
         print(
             f"hint: missing {', '.join(missing)}; rerun with the venv python that has them "
-            "(e.g. $VIRTUAL_ENV/bin/python)"
+            f"(e.g. {example})"
         )
     print(f"cpu {os.cpu_count()}")
     try:

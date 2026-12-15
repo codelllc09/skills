@@ -13,10 +13,10 @@
 ```bash
 cp out.png out.baseline.png
 # 同一脚本，读入前把目标特征清零，重新生成 out.png
-sha256sum out.baseline.png out.ablated.png   # 相同 = 该路未参与；不同 = 记录变化幅度
+sha256sum out.baseline.png out.png   # 相同 = 该路未参与；不同 = 记录变化幅度
 ```
 
-结论引用哈希/数值，不引用“我觉得”。
+Windows / 无 `sha256sum` 用 `python <skill>/scripts/media_probe.py --sha256 out.baseline.png out.png`。结论引用哈希/数值，不引用“我觉得”。
 
 ## 汇报模板
 

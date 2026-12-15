@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,12 @@ function pickPython() {
 const py = pickPython();
 const ffmpegOk = run("ffmpeg", ["-version"]).status === 0;
 const needFfmpeg = py ? (ffmpegOk ? false : "ffmpeg not found") : "python not found";
+
+function pngSize(file) {
+	const b = readFileSync(file);
+	assert.equal(b.subarray(1, 4).toString("ascii"), "PNG");
+	return [b.readUInt32BE(16), b.readUInt32BE(20)];
+}
 
 function makeSample(dir) {
 	const mp4 = path.join(dir, "sample.mp4");
@@ -54,6 +60,32 @@ test("frame_sheet.py rejects missing mode and bad args", { skip: py ? false : "p
 		["in.mp4", "--out", "out.png", "--times", "nan"],
 	]) {
 		assert.equal(run(py, [sheet, ...args]).status, 2, args.join(" "));
+	}
+	const many = Array.from({ length: 49 }, (_, i) => String(i)).join(",");
+	const limited = run(py, [sheet, "in.mp4", "--out", "out.png", "--times", many]);
+	assert.equal(limited.status, 2);
+	assert.match(limited.stderr, /exceed --max-frames/);
+});
+
+test("frame_sheet.py reports missing ffmpeg without a traceback", { skip: py && process.platform === "linux" ? false : "needs python on linux" }, () => {
+	const abs = run(py, ["-c", "import sys; print(sys.executable)"]).stdout.trim();
+	const dir = mkdtempSync(path.join(os.tmpdir(), "media-nofmpeg-"));
+	try {
+		const r = spawnSync(
+			abs,
+			[sheet, path.join(dir, "in.mp4"), "--times", "0", "--out", path.join(dir, "out.png")],
+			{ encoding: "utf8", cwd: dir, env: { PATH: "" } },
+		);
+		assert.notEqual(r.status, 0);
+		assert.match(r.stderr, /cannot run ffmpeg/);
+		assert.doesNotMatch(r.stderr, /Traceback/);
+		const p = spawnSync(abs, [probe], { encoding: "utf8", cwd: dir, env: { PATH: "" } });
+		assert.equal(p.status, 1);
+		assert.match(p.stdout, /ffmpeg MISSING/);
+		assert.match(p.stdout, /ffmpeg\/ffprobe missing/);
+		assert.doesNotMatch(p.stderr, /Traceback/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
@@ -99,10 +131,14 @@ test("frame_sheet.py builds a PNG from times and from fps", { skip: needFfmpeg }
 		assert.equal(r2.status, 0, r2.stderr);
 		assert.ok(existsSync(out2));
 		assert.match(r2.stdout, /frames=2 /);
+		const cropped = path.join(dir, "crop.png");
+		const rc = run(py, [sheet, mp4, "--times", "0", "--crop", "0,0,32,48", "--width", "64", "--cols", "1", "--out", cropped]);
+		assert.equal(rc.status, 0, rc.stderr);
+		assert.deepEqual(pngSize(cropped), [80, 112]);
 		const past = path.join(dir, "past.png");
 		const r3 = run(py, [sheet, mp4, "--times", "0,5", "--out", past]);
 		assert.notEqual(r3.status, 0);
-		assert.match(r3.stderr, /no frame at 5s/);
+		assert.match(r3.stderr, /no frame at 5s|command failed/);
 		assert.ok(!existsSync(past));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

@@ -8,9 +8,24 @@ import subprocess
 import sys
 import tempfile
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
+
 
 def run(cmd):
-    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    try:
+        r = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        sys.stderr.write(f"error: cannot run {cmd[0]}: {exc}\n")
+        raise SystemExit(1)
     if r.returncode != 0:
         sys.stderr.write("command failed: " + " ".join(cmd) + "\n")
         sys.stderr.write((r.stderr or "")[-800:] + "\n")
@@ -98,8 +113,12 @@ def main():
 
     out = os.path.abspath(args.out)
     outdir = os.path.dirname(out) or "."
-    os.makedirs(outdir, exist_ok=True)
-    tmp = tempfile.mkdtemp(prefix=".frame_sheet-", dir=outdir)
+    try:
+        os.makedirs(outdir, exist_ok=True)
+        tmp = tempfile.mkdtemp(prefix=".frame_sheet-", dir=outdir)
+    except OSError as exc:
+        sys.stderr.write(f"error: cannot create temp dir in {outdir}: {exc}\n")
+        raise SystemExit(1)
     try:
         for i, t in enumerate(times, 1):
             frame = os.path.join(tmp, f"frame_{i:03d}.png")
