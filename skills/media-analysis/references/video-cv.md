@@ -7,15 +7,15 @@
 3. `clip_view.py` 按实际 PTS 取帧并去重。`--fps` 从窗口起点采样，`--times` 指定秒数，均选不早于请求时刻的首帧。`--frames` 均匀取样，多帧时末项取终点前的最后一帧。只看 JSON 中实际返回的 `pts_s`。
 
 ```bash
-python <skill>/scripts/clip_view.py in.mp4 --start 1 --end 3 --frames 6 --crop 0,0,640,240 --width 640 --out work/view.png --no-audio
-python <skill>/scripts/frame_sheet.py in.mp4 --times 1,1.5,2 --crop 0,0,640,240 --width 640 --out work/plain.png
+python3 "<skill>/scripts/run.py" clip_view in.mp4 --start 1 --end 3 --frames 6 --crop 0,0,640,240 --width 640 --out work/view.png --no-audio
+python3 "<skill>/scripts/run.py" frame_sheet in.mp4 --times 1,1.5,2 --crop 0,0,640,240 --width 640 --out work/plain.png
 ```
 
 两个脚本均支持 `--video-stream`，默认最多 48 帧。`frame_sheet.py` 仅需标准库和 FFmpeg 工具，无标签。`clip_view.py --save-frames` 同时保存原尺寸无标注 PNG。允许音频时默认输出同名 WAV，`--channel all` 保留多声道。以本页 JSON 的 `audio.start_s` 还原播放时间，字段为空时不使用同名旧文件。
 
 ```bash
-python <skill>/scripts/clip_view.py in.mp4 --start 0 --end 10 --fps 8 --page-size 12 --out work/p1.png --no-audio
-python <skill>/scripts/clip_view.py in.mp4 --start 0 --end 10 --fps 8 --page-size 12 --resume work/p1.json --out work/p2.png --no-audio
+python3 "<skill>/scripts/run.py" clip_view in.mp4 --start 0 --end 10 --fps 8 --page-size 12 --out work/p1.png --no-audio
+python3 "<skill>/scripts/run.py" clip_view in.mp4 --start 0 --end 10 --fps 8 --page-size 12 --resume work/p1.json --out work/p2.png --no-audio
 ```
 
 续页保留采样参数，每页使用不同的 `--out` 和 `--audio-out` 路径。`next_s` 为空时结束。长片先用[分段浏览](review.md)缩小区间。
@@ -23,7 +23,7 @@ python <skill>/scripts/clip_view.py in.mp4 --start 0 --end 10 --fps 8 --page-siz
 ## 稳像、降噪与识别
 
 ```bash
-python <skill>/scripts/enhance.py in.mp4 --start 1 --end 2 --crop 0,0,640,240 --max-frames 9 --out work/registered --ocr
+python3 "<skill>/scripts/run.py" enhance in.mp4 --start 1 --end 2 --crop 0,0,640,240 --max-frames 9 --out work/registered --ocr
 ```
 
 以首帧为参考，在允许区域内估计平移、旋转和等比缩放。用背景角点稳定的短片，检查 `report.json` 的内点、重叠率、配准前后误差与拒绝原因。局部运动、视差及重复纹理可能误导拟合。每个成功帧保留对齐图、有效掩码和灰度绝对残差，掩码外不参与比较。
@@ -33,10 +33,10 @@ python <skill>/scripts/enhance.py in.mp4 --start 1 --end 2 --crop 0,0,640,240 --
 ## 怎么跟踪
 
 ```bash
-python <skill>/scripts/track.py template in.mp4 --template 1,180,60,36,32 --roi 80,0,320,200 --start 1 --max-frames 60 --out work/label
-python <skill>/scripts/track.py phase in.mp4 --roi 80,0,320,200 --method cv2 --out work/drift
-python <skill>/scripts/track.py lk in.mp4 --points "180,40;190,110" --roi 80,0,320,200 --out work/lk
-python <skill>/scripts/track.py flow in.mp4 --grid 180,40,220,100,10 --roi 80,0,320,200 --out work/flow
+python3 "<skill>/scripts/run.py" track template in.mp4 --template 1,180,60,36,32 --roi 80,0,320,200 --start 1 --max-frames 60 --out work/label
+python3 "<skill>/scripts/run.py" track phase in.mp4 --roi 80,0,320,200 --method cv2 --out work/drift
+python3 "<skill>/scripts/run.py" track lk in.mp4 --points "180,40;190,110" --roi 80,0,320,200 --out work/lk
+python3 "<skill>/scripts/run.py" track flow in.mp4 --grid 180,40,220,100,10 --roi 80,0,320,200 --out work/flow
 ```
 
 - `--start` 与模板时间选首个不早于该时刻的解码帧。逐帧跳过前段以保留原帧号与时间。前段很长时先截短片并记录偏移。先限 `--max-frames`，确认目标没丢再扩展。
@@ -51,7 +51,7 @@ python <skill>/scripts/track.py flow in.mp4 --grid 180,40,220,100,10 --roi 80,0,
 反复分析同一短片可一次解码灰度 ROI，用 `np.memmap` 复用。先核对裁切边界，按实际字节数和时间戳核对帧数。避免用时长乘平均帧率生成时间轴。下例假设首条视频流即目标，改选时同步修改两处 `v:0`。
 
 ```bash
-python <skill>/scripts/media_probe.py in.mp4 --json work/info.json
+python3 "<skill>/scripts/run.py" media_probe in.mp4 --json work/info.json
 ffmpeg -v error -threads 1 -filter_threads 1 -i in.mp4 -map 0:v:0 -vf "crop=640:240:0:0:exact=1,format=gray" -an -fps_mode passthrough -threads:v 1 -f rawvideo -n work/roi.gray
 ffprobe -v error -threads 1 -select_streams v:0 -show_entries frame=best_effort_timestamp_time -of json in.mp4 > work/pts.json
 ```

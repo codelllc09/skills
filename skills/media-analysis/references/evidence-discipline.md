@@ -5,9 +5,9 @@
 3. **消融**　固定片段、阈值和其他输入，只替换一路信号，重跑从该输入到结论的全部步骤。比较关键数值、分段或预测。音画例见[静音对照](audio-signal.md)。
 
 ```bash
-python <skill>/scripts/ablate.py zero features.npy zeroed.npy --cols 3,4
+python3 "<skill>/scripts/run.py" ablate zero features.npy zeroed.npy --cols 3,4
 # 下游分别读取两个数组，参数相同，输出分开保存
-python <skill>/scripts/ablate.py compare baseline.png control.png
+python3 "<skill>/scripts/run.py" ablate compare baseline.png control.png
 ```
 
 `identical True` 只表明本次替换未改变文件。阈值饱和、信号冗余或结果取整也会导致相同输出。核查调用链和中间数值再判断是否接入。`False` 也可能只是标题、路径或元数据变化。只有独立真值上的误差下降才能支持“更准”。

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Bounded coarse-to-fine survey with a synchronized visual and acoustic timeline."""
+"""Bounded frame survey with a synchronized visual and acoustic timeline."""
 
 import argparse
+from bisect import bisect_right
 import json
 import math
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
-from audio_signal import parse_channel, spectrogram_extent, stft_env
+from audio_signal import activity, parse_channel, spectrogram_extent, stft_env
 from frame_sheet import parse_crop
 from listen import observed_cues, subtitles
 from media_io import Audio, Source, Video, fingerprint, protect, sample_frames, save_json, window
@@ -47,6 +48,7 @@ def audio_track(src, args, end):
         gaps_s=audio.gaps,
         end_s=audio.start + len(x) / rate,
         onsets=onsets,
+        activity=activity(x, rate, audio),
     )
     extent = spectrogram_extent(centers, freq, rate, length)
     return report, (x, rate, power, extent)
@@ -82,31 +84,30 @@ def annotations(args, src, stream, end, audio):
     return sorted(rows, key=lambda r: r["start_s"])
 
 
+def change_row(a, previous, b, current):
+    delta = cv.absdiff(previous, current)
+    change = float(delta.mean() / 255)
+    fraction = float(np.mean(delta > 28))
+    kind = None
+    if change > .20 and fraction > .60:
+        kind = "cut"
+    elif fraction >= .012 or change >= .035:
+        kind = "motion"
+    return dict(from_s=a, time_s=b, change=change, fraction=fraction, kind=kind)
+
+
 def score(frames):
-    rows = []
-    prior = None
-    for t in sorted(frames):
-        if prior is not None:
-            delta = cv.absdiff(frames[prior], frames[t])
-            change = float(delta.mean() / 255)
-            fraction = float(np.mean(delta > 28))
-            kind = (
-                "cut"
-                if change > 0.20 and fraction > 0.60
-                else ("motion" if fraction >= 0.012 or change >= 0.035 else None)
-            )
-            rows.append(dict(from_s=prior, time_s=t, change=change, fraction=fraction, kind=kind))
-        prior = t
-    return rows
+    times = sorted(frames)
+    return [change_row(a, frames[a], b, frames[b]) for a, b in zip(times, times[1:])]
 
 
-def strongest(rows, spacing, limit):
-    selected = []
+def strongest(rows, spacing, limit, reserved=()):
+    selected = list(reserved)
     for row in sorted(rows, key=lambda r: r["change"], reverse=True):
+        if len(selected) >= limit:
+            break
         if row["kind"] and all(abs(row["time_s"] - t) >= spacing for t in selected):
             selected.append(row["time_s"])
-            if len(selected) >= limit:
-                break
     return selected
 
 
@@ -115,17 +116,24 @@ def survey(video, args, end, audio):
     factor = min(1, 128 / max(video.width, video.height))
     size = tuple(max(1, round(n * factor)) for n in (video.width, video.height))
 
-    def scan(a, b, fps):
-        for _, t, image in video.frames(a, b, step=1 / fps):
-            frames[t] = cv.resize(image, size, interpolation=cv.INTER_AREA)
-
-    scan(args.start, end, args.fps)
+    # Decode once. Retain only the previous miniature and the sparse grid.
+    previous = None
+    rows = []
+    due = args.start
+    step = 1 / args.fps if args.sparse else 0
+    for _, t, image in video.frames(args.start, end, step=step, preview=size):
+        if previous is not None and not args.sparse:
+            rows.append(change_row(last_t, previous, t, image))
+        if args.sparse or t + 1e-9 >= due:
+            frames[t] = image
+            due = args.start + (math.floor((t - args.start) * args.fps + 1e-8) + 1) / args.fps
+        last_t, previous = t, image
     if not frames:
         raise ValueError("no video frames in requested window")
     initial = sorted(frames)
     radius = 1 / args.fps
     coarse = score(frames)
-    centers = strongest(coarse, radius, 6)
+    centers = strongest(rows + coarse, radius, 6)
     if audio:
         centers += [r["time_s"] for r in sorted(audio["onsets"], key=lambda r: -r["flux"])[:4]]
     regions = []
@@ -135,30 +143,42 @@ def survey(video, args, end, audio):
             regions[-1][1] = max(regions[-1][1], b)
         else:
             regions.append([a, b])
-    for a, b in regions:
-        scan(a, b, args.detail_fps)
-    rows = score(frames)
+    if args.sparse:
+        for a, b in regions:
+            for _, t, image in video.frames(a, b, step=1 / args.detail_fps, preview=size):
+                frames[t] = image
+        rows = score(frames)
+    last_t = rows[-1]["time_s"] if rows else initial[0]
+    count = len(rows) + 1
+    max_gap = max((r["time_s"] - r["from_s"] for r in rows), default=None)
+    cuts = [r for r in rows if r["kind"] == "cut"]
+    brief = [[a["time_s"], b["time_s"]] for a, b in zip(cuts, cuts[1:])
+             if b["time_s"] - a["time_s"] <= .15 + 1e-9]
     # Fine sampling can split a gradual change into sub-threshold differences.
     # Keep its original interval, without assigning it a finer timestamp.
     candidates = [r["time_s"] for r in rows if r["kind"]]
     for row in coarse:
-        if row["kind"] and not any(row["from_s"] < t <= row["time_s"] for t in candidates):
+        i = bisect_right(candidates, row["from_s"])
+        if row["kind"] and (i == len(candidates) or candidates[i] > row["time_s"]):
             rows.append(dict(row, scale="coarse"))
     rows.sort(key=lambda r: r["time_s"])
-    # Reserve the first image for context, then show the most distinct changes.
+    # A stronger exit cut would otherwise hide the brief frame itself.
     chosen = [initial[0]]
+    if brief and args.max_frames > 1:
+        chosen.append(brief[0][0])
+    if len(chosen) < args.max_frames and last_t not in chosen and any(r["kind"] for r in rows):
+        chosen.append(last_t)
     spacing = max(0.08, (end - args.start) / (2 * args.max_frames))
-    for t in strongest(rows, spacing, args.max_frames):
-        if len(chosen) < args.max_frames and t not in chosen:
-            chosen.append(t)
-    if len(chosen) < args.max_frames and max(frames) not in chosen:
-        if any(r["kind"] for r in rows):
-            chosen.append(max(frames))
+    chosen = strongest(rows, spacing, args.max_frames, chosen)
     return dict(
         coarse_pts_s=initial,
         detail_windows_s=regions,
         motion=rows,
-        sampled_count=len(frames),
+        scan="sparse" if args.sparse else "every_frame",
+        sampled_count=count,
+        last_pts_s=last_t,
+        max_interval_s=max_gap,
+        brief_changes_s=brief,
         representative_pts_s=sorted(chosen),
     )
 
@@ -247,6 +267,27 @@ def plot(path, video, data, samples):
     plt.close(fig)
 
 
+def checks(data, audio, end):
+    """Surface follow-up evidence without inferring the user's question or event count."""
+    flags = []
+    if data["scan"] == "sparse":
+        flags.append("sparse_sampling")
+    if data["sampled_count"] < 2:
+        flags.append("insufficient_frames_for_motion")
+    if data["brief_changes_s"]:
+        flags.append("inspect_brief_changes")
+    if data["max_interval_s"] and data["max_interval_s"] > .25 and data["scan"] == "every_frame":
+        flags.append("large_pts_intervals")
+    if audio:
+        if audio["gaps_s"]:
+            flags.append("audio_gaps")
+        if audio["activity"]["active_at_start"] or audio["activity"]["active_at_end"]:
+            flags.append("audio_active_at_boundary")
+        if audio["end_s"] < end - .01:
+            flags.append("partial_audio")
+    return flags
+
+
 def review(args):
     window(args.start, args.end)
     if not (
@@ -270,7 +311,7 @@ def review(args):
     dest, png = Path(args.out + ".json"), Path(args.out + ".png")
     protect([src.path, *args.annotations], [dest, png])
     opts = {k: v for k, v in vars(args).items() if k not in ("input", "annotations", "out", "reuse")}
-    key = fingerprint([3, src.id, opts, [(p.suffix, file_sha256(p)) for p in args.annotations]])
+    key = fingerprint([6, src.id, opts, [(p.suffix, file_sha256(p)) for p in args.annotations]])
     if args.reuse and dest.is_file() and png.is_file():
         try:
             cache = json.loads(dest.read_text(encoding="utf-8"))
@@ -297,13 +338,14 @@ def review(args):
         audio=audio,
         cues=cues,
         fps=args.fps,
-        detail_fps=args.detail_fps,
+        detail_fps=args.detail_fps if args.sparse else None,
+        checks=checks(data, audio, end),
     )
     dest.parent.mkdir(parents=True, exist_ok=True)
     plot(png, video, data, samples)
     data["png_sha256"] = file_sha256(png)
     save_json(dest, data)
-    print(f"sampled={data['sampled_count']} report={dest} next_s={data['next_s']}")
+    print(f"sampled={data['sampled_count']} report={dest} next_s={data['next_s']} checks={data['checks']}")
 
 
 def main():
@@ -312,8 +354,9 @@ def main():
     ap.add_argument("--start", type=float, default=0)
     ap.add_argument("--end", type=float)
     ap.add_argument("--page-seconds", type=float, default=60)
-    ap.add_argument("--fps", type=float, default=2)
-    ap.add_argument("--detail-fps", type=float, default=12)
+    ap.add_argument("--sparse", action="store_true", help="skip between overview samples, can miss short events")
+    ap.add_argument("--fps", type=float, default=2, help="overview grid rate")
+    ap.add_argument("--detail-fps", type=float, default=12, help="resampling rate with --sparse")
     ap.add_argument("--max-frames", type=int, default=6)
     ap.add_argument("--crop", type=parse_crop)
     ap.add_argument("--video-stream", type=int)

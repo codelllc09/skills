@@ -213,13 +213,14 @@ class Video:
         self.width, self.height = s["width"], s["height"]
         if self.turns % 2:
             self.width, self.height = self.height, self.width
+        self.display_size = (self.width, self.height)
         self.crop = crop or (0, 0, self.width, self.height)
         x, y, w, h = self.crop
         if min(x, y) < 0 or min(w, h) <= 0 or x + w > self.width or y + h > self.height:
             raise ValueError(f"crop exceeds displayed frame {self.width}x{self.height}")
         self.width, self.height = w, h
 
-    def frames(self, start=0, end=None, limit=None, seek=True, step=0, targets=None):
+    def frames(self, start=0, end=None, limit=None, seek=True, step=0, targets=None, preview=None):
         import av
         import numpy as np
 
@@ -227,17 +228,23 @@ class Video:
         end = None if end is None else round(end, 9)
         window(start, end)
         x, y, w, h = self.crop
+        full = self.crop == (0, 0, *self.display_size)
+        if preview and full:
+            from av.video.reformatter import Interpolation, VideoReformatter
+            converter = VideoReformatter()
+            raw_size = preview[::-1] if self.turns % 2 else preview
         with av.open(str(self.source.path), options={"protocol_whitelist": "file"}) as container:
             stream = container.streams[self.stream["index"]]
             stream.codec_context.thread_count = 1
-            if seek and start > 2:
+            jumped = seek and start > 2
+            if jumped:
                 try:
                     container.seek(
                         math.floor((self.source.origin + start - 1) / stream.time_base), stream=stream
                     )
                 except av.error.FFmpegError:
                     # Reopen instead of trying to seek again on a non-seekable format.
-                    yield from self.frames(start, end, limit, False, step, targets)
+                    yield from self.frames(start, end, limit, False, step, targets, preview)
                     return
             prev = -math.inf
             due = start
@@ -248,6 +255,14 @@ class Video:
                 t = round(float(frame.pts * frame.time_base) - self.source.origin, 9)
                 if end is not None and t >= end:
                     break
+                # Some H.264 streams need parameters from the opening packets even
+                # at a later keyframe. Retry before emitting any suspect evidence.
+                if frame.is_corrupt:
+                    if jumped and count == 0:
+                        yield from self.frames(start, end, limit, False, step, targets, preview)
+                        return
+                    if t >= start:
+                        raise ValueError(f"corrupt video frame at {t}s")
                 if t < prev:
                     raise ValueError("non-monotone presentation times")
                 repeated = t == prev
@@ -256,14 +271,23 @@ class Video:
                     continue
                 if targets is not None and (not targets or t < targets[0]):
                     continue
+                if (frame.width, frame.height) != (self.stream["width"], self.stream["height"]):
+                    raise ValueError("display dimensions changed during decoding")
+                if preview and full:
+                    frame = converter.reformat(frame, width=raw_size[0], height=raw_size[1],
+                                               format="bgr24", interpolation=Interpolation.AREA, threads=1)
                 image = frame.to_ndarray(format="bgr24")
                 if self.stream["mirror_y_before_rotation"]:
                     image = np.flipud(image)
                 if self.turns:
                     image = np.rot90(image, self.turns)
-                roi = image[y : y + h, x : x + w]
-                if roi.shape[:2] != (h, w):
-                    raise ValueError("display dimensions changed during decoding")
+                roi = image
+                if not full:
+                    # Scaling the whole image before cropping would mix in excluded pixels.
+                    roi = image[y : y + h, x : x + w]
+                    if preview:
+                        import cv2 as cv
+                        roi = cv.resize(roi, preview, interpolation=cv.INTER_AREA)
                 yield i, t, np.ascontiguousarray(roi)
                 count += 1
                 if (limit and count >= limit) or (targets is not None and not targets):

@@ -129,6 +129,23 @@ def pyplot():
     return require(["matplotlib.pyplot"])["matplotlib.pyplot"]
 
 
+def activity(samples, rate, audio, threshold=-50):
+    """Separate window-level activity from onsets, including audio already active at t=0."""
+    import numpy as np
+
+    hop = max(1, round(rate * .01))
+    starts = np.arange(0, len(samples), hop)
+    lengths = np.minimum(hop, len(samples) - starts)
+    power = np.add.reduceat(np.square(samples, dtype=np.float64), starts) / lengths
+    centers = audio.start + (starts + lengths / 2) / rate
+    active = (power >= 10 ** (threshold / 10)) & audio.valid_centers(centers, hop / (2 * rate))
+    edges = np.flatnonzero(np.diff(active.astype(np.int8), prepend=0, append=0))
+    bounds = np.minimum(edges * hop, len(samples))
+    spans = np.round(audio.start + bounds.reshape(-1, 2) / rate, 9)
+    return dict(threshold_dbfs=threshold, window_s=hop/rate, intervals_s=spans.tolist(),
+                active_at_start=bool(active[0]), active_at_end=bool(active[-1]))
+
+
 def probe(args):
     np = require(["numpy"])["numpy"]
     bands = parse_bands(args.bands) if args.bands else []
@@ -158,6 +175,7 @@ def probe(args):
     result = {"start": audio.start, "gaps_s": audio.gaps, "audio_stream": audio.stream["index"], "duration": dur, "rate": sr, "channel": args.channel, "rms_dbfs": round(dbfs(rms), 2),
               "peak_dbfs": round(dbfs(peak), 2), "window": win, "windows": windows, "bands": {}}
 
+    result["activity"] = activity(x, sr, audio)
     nperseg = args.nperseg
     band_envs = []
     if args.bands or args.spectrogram or args.band_plot:

@@ -3,8 +3,8 @@
 输入图片或视频。`--time` 取不早于指定秒数的首帧。坐标均为显示帧的原始像素，`--roi` 限定可用区域。先在帧页上估计端点。
 
 ```bash
-python <skill>/scripts/geometry.py in.mp4 --time 1 --line "110,75;420,90" --edge-radius 5 --out work/edge
-python <skill>/scripts/geometry.py in.mp4 --time 1 --quad "110,75;420,90;450,320;90,310" --edge-radius 5 --size 640,480 --track work/observed.csv --out work/plane
+python3 "<skill>/scripts/run.py" geometry in.mp4 --time 1 --line "110,75;420,90" --edge-radius 5 --out work/edge
+python3 "<skill>/scripts/run.py" geometry in.mp4 --time 1 --quad "110,75;420,90;450,320;90,310" --edge-radius 5 --size 640,480 --track work/observed.csv --out work/plane
 ```
 
 - 直线模式沿法向找梯度峰，稳健拟合后输出 JSON 端点、样本数、内点数和残差。搜索半径单位为像素，`--contrast` 是相隔两像素的最小灰度差。弱边或多个平行边可能误配，检查端点位置和支持范围。

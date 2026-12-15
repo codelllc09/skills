@@ -9,6 +9,8 @@ npx skills@latest add codelllc09/skills -a pi                               # �
 
 `install.sh` 按 `skills.yaml` 装到用户级 `~/.agents/skills/`（pi、Codex 共读）：清单在 yaml，注释掉或删掉条目即不装；末行打印各源锚点。标 † 的对 Codex 隐藏（Codex 自带同类能力），仅显式点名可用。
 
+`media-analysis` 首次运行 `scripts/run.py` 时用 uv 和本机 Python 3.11–3.14 创建独立的 `.venv`。`install.sh` 只同步文件，保留已有环境和模型。单独更新用 `python3 scripts/install-uv-skill.py skills/media-analysis "$HOME/.agents/skills/media-analysis"`。用 npx 重装可能清空本地模型。
+
 Windows：先装 Git for Windows（pi 原生 Windows 的 bash 工具默认用 Git Bash）；用 `bash skills/install.sh`，或 `powershell -ExecutionPolicy Bypass -File skills/install.ps1`（薄包装，只转调 `install.sh`）。Python 脚本自动探测 `python3`/`python`/`py`。
 
 ## 本仓库包含以下 skill
@@ -19,7 +21,7 @@ Windows：先装 Git for Windows（pi 原生 Windows 的 bash 工具默认用 Gi
 - git-guard：仓库守护——push 隐私门禁 hook、历史清洗、防灾加固、npm 发版
 - isolated-test †：隔离验证四档（L1 临时 HOME / L2 bwrap / L3 容器 / L4 VM）——选档、断言、报告
 - visualize †：可视化总入口——结构图（Mermaid / 手绘 SVG）、数据图（matplotlib）、交互 HTML（ECharts）
-- media-analysis †：本地音视频分析，分段浏览、稳像与跟踪、离线识别、音画对齐。使用 [skill 自有的 uv 环境](skills/media-analysis/SKILL.md)
+- media-analysis †：分析本地文件或网络链接中的音视频，支持分段浏览、稳像与跟踪、离线识别、音画对齐。[使用说明](skills/media-analysis/SKILL.md)
 
 ## 推荐的第三方 skill
 

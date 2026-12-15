@@ -50,6 +50,12 @@ class MediaCase(unittest.TestCase):
                               cwd=self.root, input=np.stack(images).tobytes(), capture_output=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def stereo(self, a, b, rate=16000):
+        with wave.open(str(self.root / "a.wav"), "wb") as f:
+            f.setnchannels(2)
+            f.setsampwidth(2)
+            f.setframerate(rate)
+            f.writeframes((np.column_stack([a,b])*20000).astype("<i2").tobytes())
 
 
 class Media(MediaCase):
@@ -177,13 +183,6 @@ class Media(MediaCase):
         m = np.array(self.data("project.json")["source_to_plane"])
         q = m @ [40,20,1]
         np.testing.assert_allclose(q[:2]/q[2], [100,50], atol=1e-7)
-
-    def stereo(self, a, b, rate=16000):
-        with wave.open(str(self.root / "a.wav"), "wb") as f:
-            f.setnchannels(2)
-            f.setsampwidth(2)
-            f.setframerate(rate)
-            f.writeframes((np.column_stack([a,b])*20000).astype("<i2").tobytes())
 
     def test_independent_channels_events_and_streaming_boundary(self):
         t = np.arange(32768) / 16000

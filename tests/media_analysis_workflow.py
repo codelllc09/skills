@@ -202,6 +202,62 @@ class Workflow(MediaCase):
         peaks = transients(values, .008, 512, 16000, .05, -65, flux_validity(valid))
         self.assertEqual(np.flatnonzero(peaks).tolist(), [23])
 
+    def test_one_frame_flash_and_crop(self):
+        frame = np.zeros((120, 192), np.uint8)
+        images = [frame.copy() for _ in range(20)]
+        images[4][:, :144] = 255
+        self.movie(images)
+        args = ["target.mkv", "--out", "r", "--no-audio", "--reuse"]
+        self.cli("review", *args, "--sparse")
+        self.assertIn("sparse_sampling", self.data("r.json")["checks"])
+        self.assertNotIn("reused", self.cli("review", *args))
+        report = self.data("r.json")
+        self.assertEqual(report["sampled_count"], 20)
+        self.assertEqual(report["brief_changes_s"], [[.2, .25]])
+        self.assertIn(.2, report["representative_pts_s"])
+        self.assertIn("inspect_brief_changes", report["checks"])
+        self.cli("review", *args, "--crop", "144,0,48,120")
+        self.assertEqual(self.data("r.json")["brief_changes_s"], [])
+        self.assertFalse(any(r["kind"] for r in self.data("r.json")["motion"]))
+
+    def test_representatives_keep_short_event_and_tail(self):
+        # The exit is stronger than the entry, followed by multiple large changes.
+        levels = [0]*4 + [90] + [255]*5 + [0]*5 + [255]*5
+        self.movie([np.full((40, 60), v, np.uint8) for v in levels])
+        self.cli("review", "target.mkv", "--max-frames", "3", "--out", "r", "--no-audio")
+        self.assertEqual(self.data("r.json")["representative_pts_s"], [0, .2, .95])
+
+    def test_corrupt_seek_retries_without_returning_bad_pixels(self):
+        import av
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        self.movie([np.full((40, 60), i, np.uint8) for i in range(60)])
+        video = Video(self.root / "target.mkv")
+        expected = next(video.frames(2.5, 3, seek=False))[2]
+        broken = MagicMock()
+        broken.__enter__.return_value = broken
+        broken.streams = [SimpleNamespace(codec_context=SimpleNamespace(), time_base=.05)]
+        broken.decode.return_value = [SimpleNamespace(pts=50, time_base=.05, is_corrupt=True)]
+        with patch("av.open", side_effect=[broken, av.open(str(video.source.path))]):
+            result = list(video.frames(2.5, 3, limit=1))
+        self.assertEqual(len(result), 1)
+        np.testing.assert_array_equal(result[0][2], expected)
+        with patch("av.open", return_value=broken):
+            with self.assertRaisesRegex(ValueError, "corrupt video frame"):
+                list(video.frames(2.5, 3))
+
+    def test_audio_activity_at_both_boundaries(self):
+        t = np.arange(14400) / 16000
+        x = .4 * np.sin(2*np.pi*440*t) * ((t < .2) | ((t >= .35) & (t < .55)) | (t >= .7))
+        self.stereo(x, x)
+        self.cli("audio_signal", "probe", "a.wav", "--json", "probe.json")
+        activity = self.data("probe.json")["activity"]
+        self.assertEqual(activity["intervals_s"], [[0, .2], [.35, .55], [.7, .9]])
+        self.assertTrue(activity["active_at_start"] and activity["active_at_end"])
+        self.cli("audio_signal", "probe", "a.wav", "--start", ".3", "--end", ".6", "--json", "mid.json")
+        self.assertEqual(self.data("mid.json")["activity"]["intervals_s"], [[.35, .55]])
+
     def test_slow_changes_survive_detail_scan(self):
         self.movie([np.full((40, 60), 3*i, dtype=np.uint8) for i in range(35)])
         self.cli("review", "target.mkv", "--detail-fps", "20", "--out", "r", "--no-audio")

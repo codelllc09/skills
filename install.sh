@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 按 skills.yaml 装齐 skill：清单在 yaml，注释掉或删掉条目即不装；重跑即更新。用法: bash install.sh
-# 依赖：node/npm（npx skills CLI）、git、python3 + PyYAML。唯一不在此处的：无（visualize 等自建件在本仓库）。
+# 依赖：node/npm（npx skills CLI）、git、Python + PyYAML。安装时不运行 uv。
 set -euo pipefail
 case "${OSTYPE:-}" in msys*|cygwin*) export PYTHONUTF8="${PYTHONUTF8:-1}" ;; esac
 
@@ -30,7 +30,22 @@ US = "\x1f"
 print(US.join(["meta", cfg.get("agent", "pi"), os.path.expanduser(cfg.get("target", "~/.agents/skills"))]))
 for e in cfg.get("npx") or []:
     src = e["source"]; src = os.path.join(here, src) if src.startswith(".") else src
-    print(US.join(["npx", src, " ".join(e.get("skills") or []), e.get("expect_license") or ""]))
+    names = e.get("skills") or []
+    private = e.get("uv_skills") or []
+    if private:
+        if e["source"] != ".":
+            sys.exit("uv_skills 只支持本仓库")
+        base = os.path.join(here, "skills")
+        local = sorted(n for n in os.listdir(base) if os.path.isfile(os.path.join(base, n, "SKILL.md")))
+        for name in private:
+            if name not in local:
+                sys.exit(f"找不到本地 skill {name}")
+            if not names or name in names:
+                print(US.join(["uv-skill", name]))
+        names = [n for n in (names or local) if n not in private]
+        if not names:
+            continue
+    print(US.join(["npx", src, " ".join(names), e.get("expect_license") or ""]))
 for e in cfg.get("sparse") or []:
     print(US.join(["sparse", e["source"], e["path"], e["name"]]))
     for p in e.get("patches") or []:
@@ -60,6 +75,7 @@ while IFS=$'\x1f' read -r -a f <&3; do   # 计划走 FD 3：子进程（npx/git�
     [ "${#f[@]}" -gt 0 ] && f[$(( ${#f[@]} - 1 ))]="${f[$(( ${#f[@]} - 1 ))]%$'\r'}"
     case "${f[0]}" in
     meta)   AGENT="${f[1]}"; TARGET="${f[2]}" ;;
+    uv-skill) "$PY" "$HERE/scripts/install-uv-skill.py" "$HERE/skills/${f[1]}" "$TARGET/${f[1]}" </dev/null ;;
     npx)    src="${f[1]}"; skills="${f[2]:-}"; lic="${f[3]:-}"
             args=(); for s in $skills; do args+=(-s "$s"); done
             npx -y skills add "$src" -g -y -a "$AGENT" "${args[@]}" </dev/null

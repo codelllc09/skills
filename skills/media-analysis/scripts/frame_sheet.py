@@ -20,7 +20,7 @@ if sys.platform == "win32":
                 pass
 
 
-def run(cmd):
+def run(cmd, *, check=True):
     try:
         r = subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -29,7 +29,7 @@ def run(cmd):
     except OSError as exc:
         sys.stderr.write(f"error: cannot run {cmd[0]}: {exc}\n")
         raise SystemExit(1)
-    if r.returncode != 0:
+    if check and r.returncode != 0:
         sys.stderr.write("command failed: " + " ".join(cmd) + "\n")
         sys.stderr.write((r.stderr or "")[-800:] + "\n")
         raise SystemExit(1)
@@ -117,12 +117,19 @@ def main():
         seen = set()
         for t in times:
             frame = os.path.join(tmp, f"frame_{len(seen)+1:03d}.png")
-            result = run([
-                "ffmpeg", "-hide_banner", "-loglevel", "info", "-y", "-threads", "1",
-                "-filter_threads", "1", "-ss", f"{t:.9f}", "-copyts", "-start_at_zero",
+            head = ["ffmpeg", "-hide_banner", "-loglevel", "info", "-y", "-xerror",
+                    "-threads", "1", "-filter_threads", "1", "-copyts", "-start_at_zero"]
+            source = [
                 "-protocol_whitelist", "file", "-i", str(src.path), "-map", f"0:{video.stream['index']}",
-                "-frames:v", "1", "-vf", vf, "-threads:v", "1", "-update", "1", frame,
-            ])
+                "-frames:v", "1", "-vf",
+            ]
+            output = ["-threads:v", "1", "-update", "1", frame]
+            result = run(head + ["-ss", f"{t:.9f}"] + source + [vf] + output, check=False)
+            if result.returncode:
+                # A direct seek can miss codec initialization data. Decode from the start.
+                if os.path.exists(frame):
+                    os.unlink(frame)
+                result = run(head + source + [f"trim=start={t:.9f}," + vf] + output)
             match = re.search(r"showinfo.*?\bpts:\s*(-?\d+)", result.stderr)
             if args.fps and seen and not os.path.exists(frame):
                 # A final grid point may follow the last frame's PTS.
