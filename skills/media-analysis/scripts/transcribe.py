@@ -125,7 +125,7 @@ def render(data, fmt):
     rows = data["cues"]
     if "diarization" in data:
         from speaker_turns import readable_cues
-        rows = readable_cues(rows)
+        rows = readable_cues(rows, data.get("gaps_s", []))
     for index, row in enumerate(rows, 1):
         start = round(row["start_s"] * 1000)
         end = max(start + 1, round(row["end_s"] * 1000))

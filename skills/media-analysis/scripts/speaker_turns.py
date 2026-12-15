@@ -2,6 +2,8 @@
 from bisect import bisect_right
 from collections import defaultdict
 
+from listen import observed_cues
+
 
 def during(turns, a, b):
     index = bisect_right(turns, a, key=lambda t: t["end_s"])
@@ -15,11 +17,11 @@ def split_phrases(parts, start, turns):
     for a, b in parts:
         prior = None
         for turn in during(turns, start + a, start + b):
-            if not turn["speaker"] or turn["end_s"] - turn["start_s"] < .2:
+            if turn["end_s"] - turn["start_s"] < .2 - 1e-9:
                 continue
             if prior and prior["speaker"] != turn["speaker"]:
                 cut = (turn["start_s"] + prior["end_s"]) / 2 - start
-                if a + .2 <= cut <= b - .2:
+                if a + .2 - 1e-9 <= cut <= b - .2 + 1e-9:
                     yield a, cut
                     a = cut
             prior = turn
@@ -43,8 +45,9 @@ def owner(turns, a, b):
     return best, overlap > .01
 
 
-def label_cue(cue, turns):
+def label_cue(cue, turns, gaps=()):
     row = dict(cue)
+    row.pop("overlap_gap", None)  # Recompute for each child cue after splitting.
     words = row.pop("words", [])
     a, b = row["start_s"], row["end_s"]
     if not words or "".join(w["text"] for w in words).strip() != row["text"].strip():
@@ -54,25 +57,50 @@ def label_cue(cue, turns):
     # at a word boundary, retaining the outer span on the original clock.
     groups = []
     prefix = ""
+    pending = None
+    dropped = False
     for word in words:
         left, right = max(a, word["start_s"]), min(b, word["end_s"])
+        lexical = any(ch.isalnum() for ch in word["text"])
+        if (not lexical and groups and not prefix and left == right
+                and abs(left - groups[-1]["end_s"]) < 1e-9):
+            groups[-1]["text"] += word["text"]
+            continue
+        if any(x <= left + 1e-9 and right <= y + 1e-9 and left < y for x, y in gaps):
+            dropped = True
+            continue
         if right <= left or not word["text"].strip():
-            if groups:
+            # Zero-duration words can be the first token after a VAD jump.
+            # Punctuation alone normally belongs to the preceding word.
+            if lexical:
+                pending = left if pending is None else pending
+                prefix += word["text"]
+            elif groups and not prefix:
                 groups[-1]["text"] += word["text"]
             else:
                 prefix += word["text"]
             continue
         speaker, overlap = owner(turns, left, right)
-        if groups and groups[-1]["speaker"] == speaker and groups[-1]["overlap"] == overlap:
-            groups[-1]["text"] += word["text"]
+        if pending is not None:
+            if abs(left - pending) > .1:
+                speaker = None
+            pending = None
+        if (groups and groups[-1]["speaker"] == speaker and groups[-1]["overlap"] == overlap
+                and not any(x < left and groups[-1]["end_s"] < y for x, y in gaps)):
+            groups[-1]["text"] += prefix + word["text"]
             groups[-1]["end_s"] = max(groups[-1]["end_s"], right)
         else:
             groups.append(dict(row, start_s=left, end_s=right, speaker=speaker,
                                overlap=overlap, text=prefix + word["text"]))
-            prefix = ""
+        prefix = ""
     if not groups:
-        return [dict(row, speaker=None, overlap=False)]
-    groups[0]["start_s"], groups[-1]["end_s"] = a, b
+        return [] if dropped and not prefix.strip() else [dict(row, text=prefix, speaker=None, overlap=False)]
+    if prefix:
+        groups[-1]["text"] += prefix
+        if pending is not None and abs(groups[-1]["end_s"] - pending) > .1:
+            groups[-1]["speaker"] = None
+    if not dropped:
+        groups[0]["start_s"], groups[-1]["end_s"] = a, b
     return groups
 
 
@@ -80,8 +108,10 @@ def assign(data, analysis):
     if analysis["source_id"] != data["source_id"]:
         raise ValueError("speaker analysis source mismatch")
     turns = analysis["turns"]
-    rows = [r for cue in data["cues"] for r in label_cue(cue, turns)]
-    data.update(cues=rows, diarization=analysis)
+    gaps = data.get("gaps_s", [])
+    split = (r for cue in data["cues"] for r in label_cue(cue, turns, gaps))
+    rows = list(observed_cues(split, gaps))
+    data.update(cues=rows, diarization=analysis, no_speech=not rows)
     if any(not r["speaker"] for r in rows):
         data["checks"].append("uncertain_speaker")
     if any(t["overlap"] for t in turns):
@@ -91,7 +121,7 @@ def assign(data, analysis):
     return data
 
 
-def readable_cues(rows):
+def readable_cues(rows, gaps=()):
     """Join flashes for display only. Preserve raw JSON, turns and uncertain labels."""
     pending = None
     for row in rows:
@@ -101,6 +131,7 @@ def readable_cues(rows):
             if (brief and row.get("speaker") and row["speaker"] == pending.get("speaker")
                     and not (pending.get("overlap") or row.get("overlap"))
                     and pending.get("language") == row.get("language") and 0 <= gap <= .35
+                    and not any(x < row["start_s"] and pending["end_s"] < y for x, y in gaps)
                     and row["end_s"] - pending["start_s"] <= 7
                     and len(pending["text"]) + len(row["text"]) <= 90):
                 left, right = pending["text"].rstrip(), row["text"].lstrip()

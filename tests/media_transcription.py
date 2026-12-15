@@ -211,6 +211,69 @@ class Transcript(MediaCase):
         self.assertEqual(diarize.timeline([], 500, None, 1, 11), [])
         self.assertEqual(len(diarize.centroids(windows[:1], 3, 3)), 1)
 
+    def test_short_second_speaker_and_periodic_long_recordings(self):
+        a, b, c = np.eye(3)
+        a2 = np.cos(.05)*a + np.sin(.05)*c
+        first = np.zeros((500, 3), dtype=bool)
+        first[:, 0] = True
+        last = first.copy()
+        last[450:, :2] = [False, True]
+        windows = [(0, first, [(10, a), None, None]), (200, last, [(9, a2), (1, b), None])]
+        for high in (2, 26):
+            centers = diarize.centroids(windows, 2, high)
+            turns = diarize.timeline(windows, 700, centers, 0, 14)
+            self.assertEqual([(t["speaker"], t["end_s"]) for t in turns], [("A", 13), ("B", 14)])
+        similar = [(0, first, [(10, a), None, None]), (200, first, [(10, a2), None, None])]
+        self.assertEqual(len(diarize.centroids(similar, 2, 2)), 1)
+        # Separable by average linkage, yet all votes tie within the score margin.
+        x, y, z, w = np.eye(4)
+        u, v = np.cos(.12), np.sin(.12)
+        close = [u*(u*x + v*y) + v*z, u*(u*x + v*y) - v*z,
+                 u*(u*x - v*y) + v*w, u*(u*x - v*y) - v*w]
+        uncertain = [(i*200, first, [(10, vec), None, None]) for i, vec in enumerate(close)]
+        centers = diarize.centroids(uncertain, 2, 2)
+        self.assertEqual([r["speaker"] for r in diarize.timeline(uncertain, 1100, centers, 0, 22)], ["A"])
+        periodic = [(i*200, first, [(6, a), (4, b), None]) for i in range(1601)]
+        for count in (1599, 1600, 1601):
+            self.assertEqual(len(diarize.centroids(periodic[:count], 1, 26)), 2)
+
+    def test_gaps_are_not_speaker_evidence(self):
+        active = np.zeros((100, 3), dtype=bool)
+        active[:, 0] = True
+        center = np.eye(3)[:1]
+        windows = [(0, active, [(2, center[0]), None, None])]
+        gaps = [[.9, 1]]
+        turns = diarize.timeline(windows, 100, center, 0, 2, gaps)
+        self.assertEqual([(r["start_s"], r["end_s"]) for r in turns], [(0, .9), (1, 2)])
+        self.assertEqual(speaker_turns.owner(turns, .9, 1), (None, False))
+        words = [dict(start_s=a, end_s=b, text=t) for a, b, t in
+                 [(0, .9, "One"), (.9, .9, "!"), (.9, 1, " fake"), (1, 2, " two")]]
+        cue = dict(start_s=0, end_s=2, words=words, text="One! fake two", overlap_gap=True)
+        data = dict(source_id="x", cues=[cue], checks=[], gaps_s=gaps)
+        analysis = dict(source_id="x", turns=turns, speaker_count=1, requested_speakers=None, min_speakers=None)
+        rows = speaker_turns.assign(data, analysis)["cues"]
+        self.assertEqual([r["text"] for r in rows], ["One!", " two"])
+        self.assertTrue(all("overlap_gap" not in r for r in rows))
+        self.assertNotIn("fake", "".join(transcribe.render(data, "srt")))
+
+    def test_sensevoice_respects_unknown_regions_and_offset(self):
+        def turn(a, b, name):
+            return dict(start_s=a, end_s=b, speaker=name, overlap=False)
+        for name in ("A", "B"):
+            turns = [turn(100,104,"A"), turn(104,106,None), turn(106,110,name)]
+            self.assertEqual(list(speaker_turns.split_phrases([[0,10]], 100, turns)), [(0,4),(4,6),(6,10)])
+        turns = [turn(12,12.2,"A"),turn(12.2,13,"B")]
+        self.assertEqual(len(list(speaker_turns.split_phrases([[0,1]], 12, turns))), 2)
+
+    def test_word_at_vad_jump_does_not_move_to_previous_speaker(self):
+        turns = [dict(start_s=0, end_s=1, speaker="A", overlap=False),
+                 dict(start_s=3.95, end_s=5, speaker="B", overlap=False)]
+        words = [dict(start_s=a, end_s=b, text=t) for a, b, t in
+                 [(0, 1, "Yes"), (4, 4, " No"), (4, 5, " thanks")]]
+        rows = speaker_turns.label_cue(dict(start_s=0, end_s=5, words=words, text="Yes No thanks"), turns)
+        self.assertEqual([(r["speaker"],r["start_s"],r["text"]) for r in rows],
+                         [("A", 0, "Yes"), ("B", 4, " No thanks")])
+
     def test_word_boundaries_unknown_and_all_exports(self):
         from types import SimpleNamespace as Obj
         segment = Obj(start=0, end=2, text=" Hello! Yes. Uh", no_speech_prob=0,
@@ -238,7 +301,8 @@ class Transcript(MediaCase):
             hello = r"A：Hello\!" if fmt == "md" else "A：Hello!"
             for s in (hello, "B：Yes.", "?（重叠）：Uh"):
                 self.assertIn(s, text)
-        self.assertEqual(list(speaker_turns.split_phrases([[0, 2]], 12, turns)), [(0, 12.8-12), (12.8-12, 2)])
+        np.testing.assert_allclose(list(speaker_turns.split_phrases([[0, 2]], 12, turns)),
+                                   [(0, .8), (.8, 1.6), (1.6, 2)])
         self.assertEqual(speaker_turns.owner(turns, 16, 17), (None, False))
 
     @patch("speech_engine.version", return_value="fixture")
