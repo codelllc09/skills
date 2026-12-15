@@ -13,6 +13,7 @@ const sheet = path.join(scripts, "frame_sheet.py");
 const clipView = path.join(scripts, "clip_view.py");
 const audioSignal = path.join(scripts, "audio_signal.py");
 const track = path.join(scripts, "track.py");
+const motionTrace = path.join(scripts, "motion_trace.py");
 const trajRender = path.join(scripts, "traj_render.py");
 const ablate = path.join(scripts, "ablate.py");
 const cotracker = path.join(scripts, "cotracker_track.py");
@@ -95,7 +96,7 @@ test("media_probe.py --help", { skip: py ? false : "python not found" }, () => {
 });
 
 test("new media-analysis scripts answer --help", { skip: py ? false : "python not found" }, () => {
-	for (const s of [clipView, audioSignal, track, trajRender, ablate, cotracker]) {
+	for (const s of [clipView, audioSignal, track, motionTrace, trajRender, ablate, cotracker]) {
 		assert.equal(run(py, [s, "--help"]).status, 0, s);
 	}
 });
@@ -217,6 +218,12 @@ test("clip_view.py builds a timestamped sheet and clipped WAV", { skip: needCv }
 		const r3 = run(cvPy, [clipView, mp4, "--start", "0", "--end", "0.5", "--frames", "2", "--out", out3, "--audio-out", wav3]);
 		assert.equal(r3.status, 0, r3.stderr);
 		assert.ok(existsSync(wav3));
+		const atEnd = run(cvPy, [clipView, mp4, "--start", "0", "--end", "1", "--frames", "3", "--out", out2, "--no-audio"]);
+		assert.equal(atEnd.status, 0, atEnd.stderr);
+		assert.match(atEnd.stdout, /pts_s=0\.000000,0\.500000,0\.900000/);
+		const unsafe = run(cvPy, [clipView, mp4, "--crop", "58,0,10,10", "--start", "0", "--end", "1", "--out", out2]);
+		assert.notEqual(unsafe.status, 0);
+		assert.match(unsafe.stderr, /crop exceeds/);
 		for (const bad of [
 			["--start", "0.5", "--end", "0.2"],
 			["--start", "0", "--end", "0.5", "--frames", "0"],
@@ -257,7 +264,7 @@ test("track.py template/phase/lk recover a known moving patch", { skip: needCv }
 		const lk = path.join(dir, "lk");
 		const rl = run(cvPy, [track, "lk", mp4, "--grid", "22,24,34,24,6", "--roi", "0,0,64,48", "--max-frames", "4", "--out", lk]);
 		assert.equal(rl.status, 0, rl.stderr);
-		assert.match(rl.stdout, /points=3 /);
+		assert.match(rl.stdout, /frames=4 points=3 valid_frames=4 /);
 		const lkCells = readFileSync(lk + ".csv", "utf8").trim().split(/\r?\n/).slice(1).map((r) => r.split(","));
 		const f3 = lkCells.filter((c) => Number(c[0]) === 3 && Number(c[5]) === 1).map((c) => Number(c[3])).sort((a, b) => a - b);
 		assert.equal(f3.length, 3);
@@ -265,7 +272,7 @@ test("track.py template/phase/lk recover a known moving patch", { skip: needCv }
 		const fl = path.join(dir, "flow");
 		const rf = run(cvPy, [track, "flow", mp4, "--points", "18,24", "--roi", "0,0,64,48", "--out", fl]);
 		assert.equal(rf.status, 0, rf.stderr);
-		assert.match(rf.stdout, /points=1 /);
+		assert.match(rf.stdout, /frames=10 points=1 valid_frames=10 /);
 		const flRows = readFileSync(fl + ".csv", "utf8").trim().split(/\r?\n/).slice(1).map((r) => r.split(","));
 		const flLast = flRows[flRows.length - 1];
 		assert.ok(Math.abs(Number(flLast[3]) - 45) < 0.8, `flow x=${flLast[3]}`);
@@ -437,6 +444,120 @@ test("ablate.py zeroes columns and compares hashes", { skip: needNp }, () => {
 		assert.ok(existsSync(plain));
 		const diffp = run(npPy, [ablate, "compare", path.join(dir, "mat.npy"), plain]);
 		assert.match(diffp.stdout, /identical False/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("tracking uses presentation times and cannot sample templates outside the allowed crop", { skip: needCv }, () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "media-vfr-"));
+	try {
+		const video = path.join(dir, "vfr.mp4");
+		const gen = run("ffmpeg", ["-loglevel", "error", "-threads", "1", "-filter_threads", "1",
+			"-i", makeMovingSample(dir), "-vf", "select='not(eq(n,2)+eq(n,3)+eq(n,7))'",
+			"-fps_mode", "vfr", "-threads:v", "1", "-c:v", "mpeg4", video]);
+		assert.equal(gen.status, 0, gen.stderr);
+		const out = path.join(dir, "t");
+		const r = run(cvPy, [track, "template", video, "--template", "0.19,22,16,16,16", "--start", "0.1", "--out", out]);
+		assert.equal(r.status, 0, r.stderr);
+		assert.match(r.stdout, /template_frame=2 /);
+		const rows = readFileSync(out + ".csv", "utf8").trim().split(/\r?\n/).slice(1).map(row => row.split(",").map(Number));
+		assert.deepEqual(rows.map(row => row[1]), [0.1, 0.4, 0.5, 0.6, 0.8, 0.9]);
+		assert.equal(rows[0][0], 1);
+		assert.ok(rows[1][4] > 0.99);
+		const outside = run(cvPy, [track, "template", video, "--template", "0,10,16,16,16", "--roi", "20,0,44,48", "--out", out]);
+		assert.notEqual(outside.status, 0);
+		assert.match(outside.stderr, /inside --roi/);
+		const blank = run(cvPy, [track, "template", video, "--template", "0,0,0,1,1", "--out", out]);
+		assert.notEqual(blank.status, 0);
+		assert.match(blank.stderr, /no texture/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("motion_trace.py fits an axis, measures held-out error and preserves visibility gaps", { skip: !py }, () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "motion-fit-"));
+	try {
+		const csv = path.join(dir, "points.csv");
+		const fit = path.join(dir, "fit.csv");
+		const check = path.join(dir, "check.csv");
+		const out = path.join(dir, "target");
+		writeFileSync(csv, "frame,time,point,x,y,vis\n" +
+			"0,0,0,10,10,1\n0,0,1,15,10,1\n1,0.1,0,11,10,1\n1,0.1,1,11,15,1\n" +
+			"2,0.2,0,12,10,1\n2,0.2,1,90,99,0\n3,0.3,0,13,10,1\n3,0.3,1,16,14,1\n");
+		writeFileSync(fit, "frame,x,y\n0,20,10\n1,11,20\n");
+		writeFileSync(check, "frame,x,y\n2,0,0\n3,22,22\n");
+		const args = [motionTrace, csv, "--axis", "0,1", "--fit", fit, "--out", out];
+		const r = run(py, [...args, "--check", check]);
+		assert.equal(r.status, 0, r.stderr);
+		const report = JSON.parse(readFileSync(out + ".json", "utf8"));
+		assert.equal(report.ratio, 2);
+		assert.equal(report.fit.rmse_px, 0);
+		assert.deepEqual(report.check, { labels: 2, matched: 1, rmse_px: 5, max_px: 5 });
+		assert.equal(report.invalid, 1);
+		const rows = readFileSync(out + ".csv", "utf8").trim().split(/\r?\n/).slice(1).map(row => row.split(",").map(Number));
+		assert.equal(rows[2][4], 0);
+		assert.ok(Number.isNaN(rows[2][2]) && Number.isNaN(rows[3][6]));
+		assert.deepEqual(rows[3].slice(2, 4), [19, 18]);
+		const reuse = run(py, [...args, "--check", fit]);
+		assert.notEqual(reuse.status, 0);
+		assert.match(reuse.stderr, /must not share frames/);
+		const single = run(py, [motionTrace, csv, "--point", "1", "--out", out]);
+		assert.equal(single.status, 0, single.stderr);
+		assert.equal(JSON.parse(single.stdout).valid, 3);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("low scores and lost observations do not create paths, even in a manual segment", { skip: needPlot }, () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "motion-gap-"));
+	try {
+		const csv = path.join(dir, "raw.csv");
+		const out = path.join(dir, "trace");
+		const stats = path.join(dir, "stats.json");
+		writeFileSync(csv, "frame,time,x,y,score\n0,0,0,0,1\n1,0.05,1,0,1\n2,0.10,40,0,0.2\n3,0.15,51,0,1\n4,0.2,52,0,1\n");
+		const prep = run(plotPy, [motionTrace, csv, "--min-score", "0.8", "--out", out]);
+		assert.equal(prep.status, 0, prep.stderr);
+		const r = run(plotPy, [trajRender, out + ".csv", "--out", out + ".png", "--segments", "0-0.2", "--json", stats]);
+		assert.equal(r.status, 0, r.stderr);
+		const [seg] = JSON.parse(readFileSync(stats, "utf8"));
+		assert.equal(seg.breaks, 1);
+		assert.equal(seg.edges, 2);
+		assert.equal(seg.path_len, 2);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a delayed tone changes only the supported edges, silence changes none of the geometry", { skip: needSci }, () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "motion-audio-"));
+	try {
+		const csv = path.join(dir, "trace.csv");
+		writeFileSync(csv, "frame,time,x,y\n0,0,0,0\n1,0.1,5,0\n2,0.2,7,0\n3,0.3,10,0\n4,0.4,11,0\n");
+		const render = (name, filter, lag) => {
+			const prefix = path.join(dir, name);
+			const wav = prefix + ".wav";
+			const gen = run("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.6:sample_rate=16000",
+				"-filter_threads", "1", "-af", filter, wav]);
+			assert.equal(gen.status, 0, gen.stderr);
+			const r = run(sciPy, [trajRender, csv, "--audio", wav, "--band", "300-600", "--lag", lag, "--min-db", "-50",
+				"--out", prefix + ".png", "--json", prefix + ".json"]);
+			assert.equal(r.status, 0, r.stderr);
+			return JSON.parse(readFileSync(prefix + ".json", "utf8"))[0];
+		};
+		const tone = "atrim=end=0.1,adelay=200:all=1,apad=whole_dur=0.6";
+		const delayed = render("delayed", tone, "0.2");
+		const original = render("original", tone, "0");
+		const silent = render("silent", "volume=0", "0.2");
+		assert.equal(delayed.audio.supported_edges, 1);
+		assert.equal(delayed.audio.supported_path_len, 5);
+		assert.equal(original.audio.supported_path_len, 3);
+		assert.equal(silent.audio.supported_edges, 0);
+		assert.equal(silent.audio.unknown_edges, 0);
+		assert.equal(silent.path_len, delayed.path_len);
+		assert.equal(delayed.path_len, 11);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

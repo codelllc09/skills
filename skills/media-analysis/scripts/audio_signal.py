@@ -40,7 +40,7 @@ def require(mods):
 def load_audio(path, rate):
     cmd = [
         "ffmpeg", "-loglevel", "error", "-threads", "1", "-i", path, "-vn",
-        "-ac", "1", "-ar", str(rate), "-c:a", "pcm_f32le", "-f", "f32le", "-",
+        "-map", "0:a:0", "-ac", "1", "-ar", str(rate), "-c:a", "pcm_f32le", "-f", "f32le", "-",
     ]
     try:
         r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL)
@@ -93,6 +93,15 @@ def parse_bands(text):
     if not bands:
         raise SystemExit("error: --bands is empty")
     return bands
+
+
+def band_envelope(path, rate, nperseg, band):
+    if rate <= 0 or band[1] > rate / 2 or nperseg < 64:
+        fail("error: require --rate >= twice the upper band frequency and --nperseg >= 64")
+    x = load_audio(path, rate)
+    _, t, _, db = stft_env(x, rate, nperseg, band)
+    valid = t < len(x) / rate
+    return t[valid], db[valid]
 
 
 def dbfs(v):
@@ -152,6 +161,8 @@ def probe(args):
             plt.close(fig)
             print(f"spectrogram={os.path.abspath(args.spectrogram)}")
         for lo, hi in (parse_bands(args.bands) if args.bands else []):
+            if hi > sr / 2:
+                fail("error: require --rate >= twice the upper band frequency")
             sel = (f >= lo) & (f < hi)
             if not sel.any():
                 fail(f"error: band {lo:g}-{hi:g} Hz has no bins")
@@ -242,20 +253,24 @@ def read_signal(path, cols_spec):
                 if name in cand:
                     vi = cand[name]
                     break
+        flags = [header.index(k) for k in ("ok", "vis") if header and k in header]
         t, v = [], []
         for r in body:
-            if len(r) <= max(ti, vi):
+            if len(r) <= max(ti, vi, *flags):
                 continue
             try:
-                t.append(float(r[ti]))
-                v.append(float(r[vi]))
+                if not all(float(r[i]) > 0.5 for i in flags):
+                    continue
+                time, value = float(r[ti]), float(r[vi])
             except ValueError:
                 continue
+            t.append(time)
+            v.append(value)
         t, v = np.array(t), np.array(v)
     ok = np.isfinite(t) & np.isfinite(v)
     t, v = t[ok], v[ok]
-    if len(t) < 4:
-        fail("error: --signal needs at least 4 finite (t, value) rows")
+    if len(t) < 8:
+        fail("error: --signal needs at least 8 finite (t, value) rows")
     order = np.argsort(t)
     return t[order], v[order]
 
@@ -263,8 +278,7 @@ def read_signal(path, cols_spec):
 def align(args):
     np = require(["numpy"])["numpy"]
     band = args.band
-    x = load_audio(args.input, args.rate)
-    _, ta, _, env = stft_env(x, args.rate, args.nperseg, band)
+    ta, env = band_envelope(args.input, args.rate, args.nperseg, band)
     ts, vs = read_signal(args.signal, args.signal_cols)
 
     lo = max(ts[0], ta[0])
@@ -279,7 +293,8 @@ def align(args):
     if hi - lo <= args.step * 2:
         fail("error: signal and audio do not overlap long enough")
 
-    lags = np.arange(-args.max_lag, args.max_lag + args.step / 2, args.step)
+    radius = int(math.floor(args.max_lag / args.step + 1e-9))
+    lags = np.arange(-radius, radius + 1) * args.step
     rs = []
     ns = []
     for lag in lags:
@@ -310,8 +325,8 @@ def align(args):
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump({"band": list(band), "best_lag_s": best_lag, "r": best_r, "n": ns[best],
                        "max_lag_s": args.max_lag, "step_s": args.step,
-                       "lags": lags.round(4).tolist(), "r_curve": np.round(rs, 4).tolist()},
-                      fh, ensure_ascii=False)
+                       "lags": lags.tolist(), "r_curve": [round(float(v), 4) if np.isfinite(v) else None for v in rs]},
+                      fh, ensure_ascii=False, allow_nan=False)
     if args.out:
         ensure_parent(args.out)
         plt = pyplot()
@@ -369,6 +384,8 @@ def main():
     a.set_defaults(func=align)
 
     args = ap.parse_args()
+    if args.rate <= 0:
+        ap.error("--rate must be positive")
     if args.cmd == "probe":
         if args.win <= 0 or not math.isfinite(args.win):
             ap.error("--win must be positive")

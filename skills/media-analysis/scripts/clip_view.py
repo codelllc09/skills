@@ -3,10 +3,12 @@
 import argparse
 import math
 import os
+import re
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from frame_sheet import duration_of, parse_crop, run, video_info
 
 if sys.platform == "win32":
     for _stream in (sys.stdout, sys.stderr):
@@ -15,22 +17,6 @@ if sys.platform == "win32":
                 _stream.reconfigure(encoding="utf-8")
             except Exception:
                 pass
-
-
-def run(cmd):
-    try:
-        r = subprocess.run(
-            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            stdin=subprocess.DEVNULL,
-        )
-    except OSError as exc:
-        sys.stderr.write(f"error: cannot run {cmd[0]}: {exc}\n")
-        raise SystemExit(1)
-    if r.returncode != 0:
-        sys.stderr.write("command failed: " + " ".join(cmd) + "\n")
-        sys.stderr.write((r.stderr or "")[-800:] + "\n")
-        raise SystemExit(1)
-    return r
 
 
 def probe_value(args):
@@ -51,19 +37,6 @@ def parse_fps(text):
         return float(text) or None
     except ValueError:
         return None
-
-
-def parse_crop(value):
-    parts = value.split(",")
-    if len(parts) != 4:
-        raise argparse.ArgumentTypeError("crop must be x,y,w,h")
-    try:
-        x, y, w, h = (int(p) for p in parts)
-    except ValueError:
-        raise argparse.ArgumentTypeError("crop must be four integers x,y,w,h")
-    if x < 0 or y < 0 or w <= 0 or h <= 0:
-        raise argparse.ArgumentTypeError("crop needs x,y >= 0 and w,h > 0")
-    return x, y, w, h
 
 
 def main():
@@ -101,17 +74,13 @@ def main():
     if args.frames is not None and args.frames < 1:
         ap.error("--frames must be >= 1")
 
-    try:
-        dur = float(probe_value(["-show_entries", "format=duration", args.input]))
-    except ValueError:
-        raise SystemExit("error: cannot read duration with ffprobe")
-    if not math.isfinite(dur) or dur <= 0:
-        raise SystemExit("error: cannot read duration with ffprobe")
-    fps = parse_fps(probe_value(["-select_streams", "v:0", "-show_entries", "stream=r_frame_rate", args.input]))
+    video, fmt = video_info(args.input, args.crop)
+    dur = duration_of(video, fmt)
+    fps = parse_fps(video.get("avg_frame_rate"))
     end = min(args.end, dur)
     if end <= args.start:
         raise SystemExit(f"error: window starts at/after end of media ({dur:.3f}s)")
-    half = 0.5 / fps if fps else 0.001
+    period = 1 / fps if fps and fps > 0 else 0.04
 
     if args.fps is not None:
         if not math.isfinite(args.fps) or args.fps <= 0:
@@ -119,7 +88,7 @@ def main():
         count = max(1, int(round((end - args.start) * args.fps)))
         if count > args.max_frames:
             ap.error(f"--fps yields {count} frames (> --max-frames {args.max_frames}); lower --fps or use --frames")
-        times = [args.start + (i + 0.5) / args.fps for i in range(count)]
+        times = [args.start + (i + 0.5) * (end - args.start) / count for i in range(count)]
     else:
         count = args.frames if args.frames is not None else 9
         if count > args.max_frames:
@@ -128,7 +97,7 @@ def main():
             times = [(args.start + end) / 2]
         else:
             times = [args.start + (end - args.start) * i / (count - 1) for i in range(count)]
-    times = [min(max(t, 0.0), dur - half) for t in times]
+    times = [min(t, max(args.start, dur - period)) for t in times]
 
     try:
         import cv2
@@ -139,11 +108,12 @@ def main():
         )
         raise SystemExit(1)
 
+    cv2.setNumThreads(1)
     vf = []
     if args.crop:
         x, y, w, h = args.crop
-        vf.append(f"crop={w}:{h}:{x}:{y}")
-    vf.append(f"scale={args.width}:-2")
+        vf.append(f"crop={w}:{h}:{x}:{y}:exact=1")
+    vf.append(f"scale={args.width}:-2,showinfo")
     vf = ",".join(vf)
 
     out = os.path.abspath(args.out)
@@ -156,19 +126,34 @@ def main():
         raise SystemExit(1)
     try:
         frames = []
+        timestamps = []
         for i, t in enumerate(times, 1):
             frame_path = os.path.join(tmp, f"frame_{i:03d}.png")
-            run([
-                "ffmpeg", "-loglevel", "error", "-y", "-threads", "1",
-                "-filter_threads", "1", "-ss", f"{t:.4f}", "-i", args.input,
-                "-frames:v", "1", "-vf", vf, frame_path,
-            ])
-            if not os.path.exists(frame_path):
-                raise SystemExit(f"error: no frame at {t:g}s (past end of media?)")
+            # Seek to the first frame at/after the request. Near EOF it may not exist.
+            # Retain the actual PTS (relative to file start) instead of labelling a guess.
+            for back in (0, 1, 2, 4):
+                seek = max(args.start, t - back * period)
+                result = run([
+                    "ffmpeg", "-hide_banner", "-loglevel", "info", "-y", "-threads", "1",
+                    "-filter_threads", "1", "-ss", f"{seek:.6f}", "-copyts", "-start_at_zero",
+                    "-i", args.input, "-map", "0:v:0", "-frames:v", "1", "-vf", vf,
+                    "-threads:v", "1", "-update", "1", frame_path,
+                ])
+                match = re.search(r"showinfo.*?\bpts_time:\s*([0-9.eE+-]+)", result.stderr)
+                if match and os.path.isfile(frame_path):
+                    actual = float(match.group(1))
+                    if args.start - 1e-5 <= actual <= end + 1e-5:
+                        timestamps.append(actual)
+                        break
+                if seek == args.start:
+                    break
+            if len(timestamps) != i:
+                raise SystemExit(f"error: no frame near {t:g}s inside requested window")
             im = cv2.imread(frame_path)
             if im is None:
                 raise SystemExit(f"error: cannot read extracted frame at {t:g}s")
-            label = f"t={t:.2f}s"
+            label = f"t={actual:.3f}s"
+            im = cv2.copyMakeBorder(im, 34, 0, 0, 0, cv2.BORDER_CONSTANT, value=(28, 28, 28))
             scale = max(0.45, min(1.0, im.shape[1] / 900.0))
             cv2.putText(im, label, (8, 26), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 3, cv2.LINE_AA)
             cv2.putText(im, label, (8, 26), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 1, cv2.LINE_AA)
@@ -199,10 +184,11 @@ def main():
             run([
                 "ffmpeg", "-loglevel", "error", "-y", "-threads", "1",
                 "-ss", f"{args.start:.4f}", "-t", f"{end - args.start:.4f}",
-                "-i", args.input, "-vn", "-ac", "1", "-ar", str(args.audio_rate),
+                "-i", args.input, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(args.audio_rate),
                 "-c:a", "pcm_s16le", audio_out,
             ])
 
+    print("pts_s=" + ",".join(f"{t:.6f}" for t in timestamps))
     print(
         f"frames={len(times)} cols={args.cols} rows={rows} range={args.start:.2f}-{end:.2f}s "
         f"out={out} audio={audio_out}"

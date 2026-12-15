@@ -11,6 +11,8 @@ import math
 import os
 import sys
 
+from track import video_frames
+
 if sys.platform == "win32":
     for _stream in (sys.stdout, sys.stderr):
         if hasattr(_stream, "reconfigure"):
@@ -97,7 +99,6 @@ def cmd(args):
     cap = cv2.VideoCapture(args.input)
     if not cap.isOpened():
         fail(f"error: cannot open video {args.input}")
-    fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
     W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     if args.roi is None:
@@ -114,21 +115,13 @@ def cmd(args):
     if args.frames < 1:
         fail("error: --frames must be >= 1")
 
-    f0 = int(round(args.start * fps)) if fps > 0 else 0
-    if fps > 0:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, f0)
-    elif args.start > 0:
-        fail("error: --start needs a known frame rate")
     frames = []
     times = []
-    idx = 0
-    while len(frames) < args.frames:
-        ok, fr = cap.read()
-        if not ok:
-            break
+    for idx, t, fr in video_frames(cap, args.start, args.frames):
+        if not frames:
+            f0 = idx
         frames.append(cv2.cvtColor(fr[ry:ry + rh, rx:rx + rw], cv2.COLOR_BGR2RGB))
-        times.append((f0 + idx) / fps if fps > 0 else float(idx))
-        idx += 1
+        times.append(t)
     cap.release()
     if not frames:
         fail("error: no frames read")
@@ -169,7 +162,7 @@ def cmd(args):
         w.writerow(["frame", "time", "point", "x", "y", "vis"])
         for t in range(N):
             for k in range(K):
-                w.writerow([f0 + t, f"{times[t]:.6g}", k, f"{tr[t, k, 0]:.6g}", f"{tr[t, k, 1]:.6g}", f"{vv[t, k]:.3g}"])
+                w.writerow([f0 + t, f"{times[t]:.12g}", k, f"{tr[t, k, 0]:.6g}", f"{tr[t, k, 1]:.6g}", f"{vv[t, k]:.3g}"])
 
     try:
         import matplotlib

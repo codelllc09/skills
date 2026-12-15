@@ -59,7 +59,7 @@ def parse_template(value):
         x, y, w, h = (int(p) for p in parts[1:])
     except ValueError:
         raise argparse.ArgumentTypeError("template must be t,x,y,w,h with numeric values")
-    if x < 0 or y < 0 or w <= 0 or h <= 0 or t < 0:
+    if x < 0 or y < 0 or w <= 0 or h <= 0 or t < 0 or not math.isfinite(t):
         raise argparse.ArgumentTypeError("template needs t>=0, x,y>=0, w,h>0")
     return t, x, y, w, h
 
@@ -139,16 +139,29 @@ def open_cap(path):
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
         fail(f"error: cannot open video {path}")
-    fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    return cap, float(fps), w, h
+    return cap, w, h
 
 
-def frame_time(cap, fps, idx):
-    if fps and fps > 0:
-        return idx / fps
-    return cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+def video_frames(cap, start, limit):
+    """Use decoder presentation times, including on variable-rate material."""
+    cv2, _ = _cv()
+    previous = -math.inf
+    index = 0
+    count = 0
+    while (limit is None or count < limit) and cap.grab():
+        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+        if not math.isfinite(t) or t <= previous:
+            fail(f"error: missing or non-increasing video timestamp at frame {index}; check PTS with ffprobe")
+        previous = t
+        if t >= start - 1e-6:
+            ok, frame = cap.retrieve()
+            if not ok:
+                fail(f"error: cannot decode frame {index}")
+            yield index, t, frame
+            count += 1
+        index += 1
 
 
 def check_rect(rect, W, H, allow_default=True):
@@ -222,23 +235,29 @@ def write_outputs(prefix, header, rows, t, series, ylabels, invert_y=(), title=N
         w = csv.writer(fh)
         w.writerow(header)
         for r in rows:
-            w.writerow([f"{v:.6g}" if not isinstance(v, (int, np.integer)) else int(v) for v in r])
+            w.writerow([f"{v:.12g}" if not isinstance(v, (int, np.integer)) else int(v) for v in r])
     save_plot(png_path, t, series, ylabels, invert_y=invert_y, title=title)
     return npy_path, csv_path, png_path
 
 
 def cmd_template(args):
     cv2, np = _cv()
-    cap, fps, W, H = open_cap(args.input)
+    cap, W, H = open_cap(args.input)
     t_ref, tx, ty, tw, th = args.template
     if tx + tw > W or ty + th > H:
         fail(f"error: template rect {tx},{ty},{tw},{th} exceeds frame {W}x{H}")
-    idx_ref = int(round(t_ref * fps)) if fps > 0 else int(t_ref)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, idx_ref)
-    ok, ref = cap.read()
-    if not ok:
+    rx, ry, rw, rh = check_rect(args.roi, W, H)
+    if tx < rx or ty < ry or tx + tw > rx + rw or ty + th > ry + rh:
+        fail("error: template must be inside --roi")
+    reference = next(video_frames(cap, t_ref, 1), None)
+    cap.release()
+    if reference is None:
         fail(f"error: no frame at template time {t_ref:g}s")
-    tmpl = gray_of(cv2, ref)[ty:ty + th, tx:tx + tw]
+    ref_index, ref_time, ref = reference
+    tmpl = gray_of(cv2, ref[ty:ty + th, tx:tx + tw])
+    if np.ptp(tmpl) == 0:
+        fail("error: constant template has no texture; choose a distinctive patch")
+    print(f"template_frame={ref_index} template_time={ref_time:.9f}")
     angles = args.rotate if args.rotate else [None]
     variants = []
     for ang in angles:
@@ -248,25 +267,11 @@ def cmd_template(args):
             M = cv2.getRotationMatrix2D((tw / 2.0, th / 2.0), ang, 1.0)
             rt = cv2.warpAffine(tmpl, M, (tw, th), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             variants.append((ang, rt))
-    if fps > 0:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-    else:
-        cap.release()
-        cap, fps, W, H = open_cap(args.input)
-    rx, ry, rw, rh = check_rect(args.roi, W, H)
-    if rw < tw or rh < th:
-        fail("error: --roi is smaller than the template")
+    cap, _, _ = open_cap(args.input)
     rows = []
     times = []
-    i = 0
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        if args.max_frames and i >= args.max_frames:
-            break
-        gray = gray_of(cv2, frame)
-        roi = gray[ry:ry + rh, rx:rx + rw]
+    for i, tt, frame in video_frames(cap, args.start, args.max_frames):
+        roi = gray_of(cv2, frame[ry:ry + rh, rx:rx + rw])
         best = None
         for ang, rt in variants:
             res = cv2.matchTemplate(roi, rt, cv2.TM_CCOEFF_NORMED)
@@ -277,10 +282,8 @@ def cmd_template(args):
         dx, dy = subpix(res, lx, ly)
         cx = rx + lx + tw / 2.0 + dx
         cy = ry + ly + th / 2.0 + dy
-        tt = frame_time(cap, fps, i)
         rows.append((i, tt, cx, cy, mx, ang))
         times.append(tt)
-        i += 1
     cap.release()
     if not rows:
         fail("error: no frames read")
@@ -302,7 +305,7 @@ def cmd_template(args):
 
 def cmd_phase(args):
     cv2, np = _cv()
-    cap, fps, W, H = open_cap(args.input)
+    cap, W, H = open_cap(args.input)
     rx, ry, rw, rh = check_rect(args.roi, W, H)
     method = args.method
     if method == "auto":
@@ -316,7 +319,7 @@ def cmd_phase(args):
         try:
             from skimage.registration import phase_cross_correlation
         except Exception as exc:
-            fail(f"error: --method skimage needs scikit-image ({exc}); install with: uv pip install scikit-image")
+            fail(f"error: --method skimage needs scikit-image ({exc}); use a venv with scikit-image or --method cv2")
         pcc = phase_cross_correlation
         win = np.outer(np.hanning(rh), np.hanning(rw)).astype(np.float32)
     else:
@@ -324,14 +327,8 @@ def cmd_phase(args):
     ref = None
     rows = []
     times = []
-    i = 0
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        if args.max_frames and i >= args.max_frames:
-            break
-        roi = gray_of(cv2, frame)[ry:ry + rh, rx:rx + rw].astype(np.float32)
+    for i, tt, frame in video_frames(cap, args.start, args.max_frames):
+        roi = gray_of(cv2, frame[ry:ry + rh, rx:rx + rw]).astype(np.float32)
         if ref is None:
             ref = roi.copy()
             dx = dy = 0.0
@@ -342,11 +339,10 @@ def cmd_phase(args):
             dy = -float(shift[0])
             response = float("nan")
         else:
-            (dx, dy), response = cv2.phaseCorrelate(ref, roi, win)
-        tt = frame_time(cap, fps, i)
+            # OpenCV can multiply inputs by the window in place.
+            (dx, dy), response = cv2.phaseCorrelate(ref.copy(), roi, win)
         rows.append((i, tt, rx + rw / 2.0 + dx, ry + rh / 2.0 + dy, float(response)))
         times.append(tt)
-        i += 1
     cap.release()
     if not rows:
         fail("error: no frames read")
@@ -363,7 +359,7 @@ def cmd_phase(args):
 def cmd_lk(args):
     cv2, np = _cv()
     pts0 = args.points if args.points else args.grid
-    cap, fps, W, H = open_cap(args.input)
+    cap, W, H = open_cap(args.input)
     rx, ry, rw, rh = check_rect(args.roi, W, H)
     pts = []
     for x, y in pts0:
@@ -372,38 +368,31 @@ def cmd_lk(args):
         pts.append((x, y))
     K = len(pts)
     pts_cur = np.array([[x - rx, y - ry] for x, y in pts], dtype=np.float32).reshape(-1, 1, 2)
-    base_pts = pts_cur.copy()
+    alive = np.ones(K, dtype=bool)
     prev = None
-    rows = []
-    times = []
     frames = []
     ok_frames = 0
-    i = 0
     lk = dict(winSize=(21, 21), maxLevel=3,
               criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01))
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        if args.max_frames and i >= args.max_frames:
-            break
-        gray = gray_of(cv2, frame)[ry:ry + rh, rx:rx + rw]
-        tt = frame_time(cap, fps, i)
+    for i, tt, frame in video_frames(cap, args.start, args.max_frames):
+        gray = gray_of(cv2, frame[ry:ry + rh, rx:rx + rw])
         cur = pts_cur.reshape(-1, 2)
         if prev is not None:
             nxt, st, _ = cv2.calcOpticalFlowPyrLK(prev, gray, pts_cur, None, **lk)
             back, st2, _ = cv2.calcOpticalFlowPyrLK(gray, prev, nxt, None, **lk)
             fb = np.linalg.norm(back.reshape(-1, 2) - cur, axis=1)
             good = (st.reshape(-1) > 0) & (st2.reshape(-1) > 0) & (fb < args.fb_max) & np.isfinite(fb)
+            x1, y1 = nxt.reshape(-1, 2).T
+            # A stale location cannot serve as a new observation of the same point.
+            alive &= good & (x1 >= 0) & (x1 < rw) & (y1 >= 0) & (y1 < rh)
+            good = alive
             new = np.where(good[:, None], nxt.reshape(-1, 2), cur)
             pts_cur = new.reshape(-1, 1, 2).astype(np.float32)
-            if good.sum() > 0:
-                ok_frames += 1
         else:
             new = cur
             good = np.ones(K, dtype=bool)
+        ok_frames += int(good.any())
         frames.append((i, tt, new + np.array([rx, ry], dtype=np.float32), good.astype(float)))
-        i += 1
         prev = gray
     cap.release()
     if not frames:
@@ -424,7 +413,7 @@ def cmd_lk(args):
         w.writerow(["frame", "time", "point", "x", "y", "ok"])
         for fi, (idx, tt, xy, gd) in enumerate(frames):
             for k in range(K):
-                w.writerow([idx, f"{tt:.6g}", k, f"{xy[k, 0]:.6g}", f"{xy[k, 1]:.6g}", int(gd[k])])
+                w.writerow([idx, f"{tt:.12g}", k, f"{xy[k, 0]:.6g}", f"{xy[k, 1]:.6g}", int(gd[k])])
     # median displacement of valid points only, relative to frame 0 (full-frame coords)
     p0 = frames[0][2].astype(float)
     dxs, dys = [], []
@@ -450,7 +439,7 @@ def cmd_flow(args):
     """Advect points through dense DIS optical flow (no template needed; good for textured motion)."""
     cv2, np = _cv()
     pts0 = args.points if args.points else args.grid
-    cap, fps, W, H = open_cap(args.input)
+    cap, W, H = open_cap(args.input)
     rx, ry, rw, rh = check_rect(args.roi, W, H)
     pts = []
     for x, y in pts0:
@@ -468,24 +457,18 @@ def cmd_flow(args):
     prev = None
     frames = []
     ok_frames = 0
-    i = 0
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        if args.max_frames and i >= args.max_frames:
-            break
-        gray = gray_of(cv2, frame)[ry:ry + rh, rx:rx + rw]
-        tt = frame_time(cap, fps, i)
+    for i, tt, frame in video_frames(cap, args.start, args.max_frames):
+        gray = gray_of(cv2, frame[ry:ry + rh, rx:rx + rw])
         if prev is None:
             good = np.ones(K, dtype=bool)
             cur = np.array([[x - rx, y - ry] for x, y in pts], dtype=np.float32)
         else:
             flow = dis.calc(prev, gray, None)
             cur = np.array(cur, dtype=np.float32)
+            previous_good = good
             good = np.zeros(K, dtype=bool)
             nxt = cur.copy()
-            for k in range(K):
+            for k in np.flatnonzero(previous_good):
                 x, y = float(cur[k, 0]), float(cur[k, 1])
                 ix, iy = int(round(x)), int(round(y))
                 if ix < 0 or iy < 0 or ix >= rw or iy >= rh:
@@ -496,11 +479,9 @@ def cmd_flow(args):
                     nxt[k] = (nx, ny)
                     good[k] = True
             cur = nxt
-            if good.any():
-                ok_frames += 1
+        ok_frames += int(good.any())
         frames.append((i, tt, cur + np.array([rx, ry], dtype=np.float32), good.astype(float)))
         prev = gray
-        i += 1
     cap.release()
     if not frames:
         fail("error: no frames read")
@@ -519,7 +500,7 @@ def cmd_flow(args):
         w.writerow(["frame", "time", "point", "x", "y", "ok"])
         for fi, (idx, tt, xy, gd) in enumerate(frames):
             for k in range(K):
-                w.writerow([idx, f"{tt:.6g}", k, f"{xy[k, 0]:.6g}", f"{xy[k, 1]:.6g}", int(gd[k])])
+                w.writerow([idx, f"{tt:.12g}", k, f"{xy[k, 0]:.6g}", f"{xy[k, 1]:.6g}", int(gd[k])])
     p0 = frames[0][2].astype(float)
     dxs, dys = [], []
     for fi, (idx, tt, xy, gd) in enumerate(frames):
@@ -583,7 +564,11 @@ def main():
     fl.add_argument("--max-frames", type=int, help="stop after N frames")
     fl.set_defaults(func=cmd_flow)
 
+    for parser in (t, p, l, fl):
+        parser.add_argument("--start", type=float, default=0, help="first time in seconds, keep original frame numbers and times")
     args = ap.parse_args()
+    if not math.isfinite(args.start) or args.start < 0:
+        ap.error("--start must be finite and non-negative")
     if args.cmd in ("lk", "flow") and (args.points is None) == (args.grid is None):
         ap.error("give exactly one of --points or --grid")
     if args.max_frames is not None and args.max_frames < 1:

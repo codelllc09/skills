@@ -6,7 +6,7 @@
 
 | 算法 / 库 | 来源与许可 | 本机实测 | 接入 |
 |---|---|---|---|
-| `skimage.registration.phase_cross_correlation(upsample_factor=20)` | scikit-image 0.26.0（BSD-3） | 6 帧 3 px/帧平移靶：最大误差 0.10 px（`cv2.phaseCorrelate` 0.65 px）；500×500 约 30 ms/帧 | `track.py phase --method skimage\|auto`；属可选依赖 `uv pip install scikit-image` |
+| `skimage.registration.phase_cross_correlation(upsample_factor=20)` | scikit-image 0.26.0（BSD-3） | 6 帧 3 px/帧平移靶，最大误差 0.10 px，500×500 约 30 ms/帧 | `track.py phase --method skimage\|auto`，可选依赖 scikit-image |
 | OpenCV DIS 稠密光流 | OpenCV 5.0.0（Apache-2.0 内置 `cv2.DISOpticalFlow`） | 平移靶（64×48 / 320×240）点推进误差 ≤ 0.02 px；单线程 500×500 约 28 ms/帧 | `track.py flow`（新子命令，零新依赖） |
 | CoTracker3（offline） | arXiv:2410.11831；`facebookresearch/co-tracker` 5.2k★；权重 **CC BY-NC 4.0**（非商用）、~102 MB | CPU 4 线程：480×480×40 帧 13.1 s；合成平移靶 10 帧误差 ≤ 0.2 px；`torch.hub` 首次加载 25 s | 可选脚本 `cotracker_track.py`（不打包权重；需 torch） |
 
@@ -23,11 +23,10 @@
 | SEA-RAFT | 2024，ECCV 2024 Oral，arXiv:2405.14793 | `princeton-vl/SEA-RAFT` 729★，BSD-3 | torch + torchvision + HF 权重；比 DIS 更准的大位移光流，需另装 torchvision |
 | ruptures | 1.1.10，`deepcharles/ruptures` 2.1k★，BSD-2 | PELT 对速度序列试过：`l2` 能出停顿边界，但罚项需人工调，未明显优于现有阈值分段 | 未接入；需 changepoint 时再装 |
 
-## 音频 / 手写相关
+## 音频与音画同步
 
 - 音画同步学习：StreamSync（WACV 2025，`jvoas655/StreamSync`，MIT，仓库未放 checkpoint）；AS-Synchformer（BMVC 2025）。工程上更直接的是 GCC-PHAT/互相关（`audio_signal.py align` 已覆盖频带包络互相关，偏重 `band` 与确定性）。
 - 音频特征：`librosa` 1.0.0 与 `soundfile` 在本机已装；`--spectrogram`/`--bands` 可用 onset/spectral flux 扩展（未接入）。
-- 手写视频方向：HW-Spy（CCS 2025，追踪笔尾坐标反推书写）；Detecting Pen-In-Air States from Video（arXiv:2606.02342，YOLO 笔尖检测+运动学，F2 0.805）。两者都面向“笔尖可见”的正面/俯拍视频，对遮挡+侧拍场景帮助有限。
 
 ## 使用注意
 

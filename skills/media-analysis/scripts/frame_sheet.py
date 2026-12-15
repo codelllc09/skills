@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Extract frames at given times (or a uniform fps) and tile them into one PNG."""
 import argparse
+import json
 import math
 import os
 import shutil
@@ -33,15 +34,40 @@ def run(cmd):
     return r
 
 
-def duration_of(path):
+def video_info(path, crop):
     r = run([
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=nw=1:nk=1", path,
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+        "stream=width,height,duration,avg_frame_rate:stream_tags=rotate:"
+        "stream_side_data=rotation:format=duration", "-of", "json", path,
     ])
-    try:
-        return float(r.stdout.strip())
-    except ValueError:
-        raise SystemExit("cannot read duration with ffprobe")
+    info = json.loads(r.stdout)
+    if not info.get("streams"):
+        raise SystemExit("error: no video stream")
+    video = info["streams"][0]
+    if crop:
+        rotation = float(video.get("tags", {}).get("rotate", 0))
+        for sd in video.get("side_data_list", []):
+            rotation = float(sd.get("rotation", rotation))
+        w, h = video["width"], video["height"]
+        if rotation % 90:
+            raise SystemExit("error: cannot verify crop for non-right-angle rotation")
+        if rotation % 180:
+            w, h = h, w
+        x, y, cw, ch = crop
+        if x + cw > w or y + ch > h:
+            raise SystemExit(f"error: crop exceeds displayed frame {w}x{h}")
+    return video, info.get("format", {})
+
+
+def duration_of(video, fmt):
+    for stream in (video, fmt):
+        try:
+            duration = float(stream["duration"])
+            if math.isfinite(duration) and duration > 0:
+                return duration
+        except (KeyError, ValueError):
+            pass
+    raise SystemExit("error: cannot read duration with ffprobe")
 
 
 def parse_crop(value):
@@ -90,7 +116,7 @@ def main():
     else:
         if not math.isfinite(args.fps) or args.fps <= 0:
             ap.error("--fps must be a positive finite number")
-        duration = duration_of(args.input)
+        duration = duration_of(*video_info(args.input, args.crop))
         count = max(1, int(duration * args.fps))
         if count > args.max_frames:
             ap.error(
@@ -106,8 +132,10 @@ def main():
 
     vf = []
     if args.crop:
+        if args.times is not None:
+            video_info(args.input, args.crop)
         x, y, w, h = args.crop
-        vf.append(f"crop={w}:{h}:{x}:{y}")
+        vf.append(f"crop={w}:{h}:{x}:{y}:exact=1")
     vf.append(f"scale={args.width}:-2")
     vf = ",".join(vf)
 
@@ -125,7 +153,7 @@ def main():
             run([
                 "ffmpeg", "-loglevel", "error", "-y", "-threads", "1",
                 "-filter_threads", "1", "-ss", f"{t:.3f}", "-i", args.input,
-                "-frames:v", "1", "-vf", vf, frame,
+                "-map", "0:v:0", "-frames:v", "1", "-vf", vf, "-threads:v", "1", frame,
             ])
             if not os.path.exists(frame):
                 raise SystemExit(f"error: no frame at {t:g}s (past end of media?)")

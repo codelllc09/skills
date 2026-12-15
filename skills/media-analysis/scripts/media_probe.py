@@ -125,6 +125,7 @@ def probe_media(path, want_sha):
     )
     for st in info.get("streams") or []:
         ctype = st.get("codec_type")
+        timing = f"stream {st.get('index', '?')} start {st.get('start_time', '?')}s"
         if ctype == "video":
             fps = ratio(st.get("avg_frame_rate")) or ratio(st.get("r_frame_rate"))
             rotation = ""
@@ -135,12 +136,12 @@ def probe_media(path, want_sha):
                 rotation = f" rotation {st['tags']['rotate']}"
             print(
                 f"video {st.get('codec_name')} {st.get('width')}x{st.get('height')} "
-                f"fps {fps} frames {st.get('nb_frames')} pix_fmt {st.get('pix_fmt')}{rotation}"
+                f"fps {fps} frames {st.get('nb_frames')} pix_fmt {st.get('pix_fmt')}{rotation} {timing}"
             )
         elif ctype == "audio":
             print(
                 f"audio {st.get('codec_name')} {st.get('sample_rate')} Hz "
-                f"{st.get('channels')} ch"
+                f"{st.get('channels')} ch {timing}"
             )
         else:
             print(f"{ctype} {st.get('codec_name')}")

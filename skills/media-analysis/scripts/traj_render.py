@@ -8,6 +8,8 @@ import math
 import os
 import sys
 
+from audio_signal import band_envelope, parse_band
+
 if sys.platform == "win32":
     for _stream in (sys.stdout, sys.stderr):
         if hasattr(_stream, "reconfigure"):
@@ -38,11 +40,13 @@ def require():
 
 def read_track(path):
     np, _ = require()
+    frames = None
     if path.lower().endswith(".npy"):
         arr = np.load(path, allow_pickle=False)
         if arr.ndim != 2 or arr.shape[1] < 3:
             fail("error: .npy track must be Nx3 (t,x,y) or NxK with frame,time,x,y,...")
         if arr.shape[1] >= 4:
+            frames = arr[:, 0]
             t, x, y = arr[:, 1], arr[:, 2], arr[:, 3]
         else:
             t, x, y = arr[:, 0], arr[:, 1], arr[:, 2]
@@ -58,31 +62,33 @@ def read_track(path):
             header = [c.strip().lower() for c in rows[0]]
             rows = rows[1:]
         if header and "point" in header:
-            fail("error: track CSV is a multi-point LK table (has a 'point' column); filter one point first")
+            fail("error: track CSV is a multi-point LK table (has a 'point' column); use motion_trace.py --point or --axis first")
         if header and all(k in header for k in ("time", "x", "y")):
             ti, xi, yi = header.index("time"), header.index("x"), header.index("y")
         elif len(rows[0]) >= 4:
             ti, xi, yi = 1, 2, 3
         else:
             ti, xi, yi = 0, 1, 2
-        t, x, y = [], [], []
-        for r in rows:
-            if len(r) <= max(ti, xi, yi):
-                continue
+        flags = [header.index(k) for k in ("ok", "vis") if header and k in header]
+        fi = header.index("frame") if header and "frame" in header else None
+        data = []
+        for i, r in enumerate(rows):
             try:
-                tt, xx, yy = float(r[ti]), float(r[xi]), float(r[yi])
-            except ValueError:
-                continue
-            t.append(tt)
-            x.append(xx)
-            y.append(yy)
-        t, x, y = np.array(t), np.array(x), np.array(y)
-    ok = np.isfinite(t) & np.isfinite(x) & np.isfinite(y)
-    t, x, y = t[ok], x[ok], y[ok]
-    if len(t) < 2:
+                valid = all(float(r[j]) > 0.5 for j in flags)
+                data.append((float(r[ti]), float(r[xi]) if valid else np.nan,
+                             float(r[yi]) if valid else np.nan, float(r[fi]) if fi is not None else i))
+            except (ValueError, IndexError):
+                fail(f"error: invalid track row {i+1}")
+        t, x, y, frames = np.array(data).T
+    if frames is None:
+        frames = np.arange(len(t))
+    if not np.all(np.isfinite(t)) or np.any(np.diff(t) <= 0):
+        fail("error: timestamps must be finite and strictly increasing")
+    ok = np.isfinite(x) & np.isfinite(y)
+    if ok.sum() < 2:
         fail("error: need at least 2 finite (t,x,y) points")
-    order = np.argsort(t, kind="stable")
-    return t[order], x[order], y[order]
+    adjacent = (np.diff(np.flatnonzero(ok)) == 1) & (np.diff(frames[ok]) == 1)
+    return t[ok], x[ok], y[ok], adjacent
 
 
 def parse_segments(spec):
@@ -95,7 +101,7 @@ def parse_segments(spec):
             a, b = float(a), float(b)
         except ValueError:
             raise SystemExit("error: --segments must be comma-separated a-b ranges in seconds")
-        if not sep or b <= a:
+        if not sep or not math.isfinite(a) or not math.isfinite(b) or b <= a:
             raise SystemExit("error: --segments ranges need a<b")
         out.append((a, b))
     if not out:
@@ -103,7 +109,7 @@ def parse_segments(spec):
     return out
 
 
-def auto_segments(t, x, y, max_gap, min_speed, pause_min, min_seg):
+def auto_segments(t, x, y, linked, max_gap, min_speed, pause_min, min_seg):
     np, _ = require()
     n = len(t)
     dt = np.diff(t)
@@ -112,14 +118,14 @@ def auto_segments(t, x, y, max_gap, min_speed, pause_min, min_seg):
     if len(dt) and float(np.median(dt)) > max_gap:
         sys.stderr.write(
             f"warning: median sample interval {float(np.median(dt)):.3f}s exceeds --max-gap {max_gap:.3f}s; "
-            "auto segmentation will collapse to one segment (raise --max-gap or use --segments)\n"
+            "check the sampling interval before raising --max-gap\n"
         )
     bounds = {0, n}
     # 1) time gaps -> clean break
     for i in np.where(dt > max_gap)[0]:
         bounds.add(int(i) + 1)
     # 2) low-speed runs longer than pause_min -> break at the run center
-    low = speed < min_speed
+    low = linked & (speed < min_speed)
     i = 0
     while i < len(low):
         if not low[i]:
@@ -146,7 +152,7 @@ def auto_segments(t, x, y, max_gap, min_speed, pause_min, min_seg):
     if dropped:
         sys.stderr.write(f"warning: dropped {dropped} short segment(s) (< --min-seg or <2 points)\n")
     if not segs:
-        segs = [(0, n)]
+        fail("error: no continuous segment remains; check --max-gap or lower --min-seg")
     return segs
 
 
@@ -181,7 +187,20 @@ def main():
     ap.add_argument("--json", help="write per-segment stats JSON here")
     ap.add_argument("--no-invert-y", action="store_true", help="keep image y downward (default: invert so up=-y)")
     ap.add_argument("--font", help="font file for non-ASCII title text")
+    ap.add_argument("--audio", help="optional media for highlighting edges with band power above a threshold")
+    ap.add_argument("--band", type=parse_band, help="LO-HI Hz, as in audio_signal.py")
+    ap.add_argument("--min-db", type=float, help="band power threshold in dB, calibrated on labelled audio")
+    ap.add_argument("--lag", type=float, help="sample audio at each edge midpoint + lag (seconds)")
+    ap.add_argument("--rate", type=int, default=16000, help="audio decode rate (default 16000)")
+    ap.add_argument("--nperseg", type=int, default=512, help="STFT samples per window (default 512)")
     args = ap.parse_args()
+    if args.audio:
+        if args.band is None or args.min_db is None or args.lag is None:
+            ap.error("--audio requires --band, --min-db and --lag (use 0 for synchronous)")
+        if not math.isfinite(args.min_db) or not math.isfinite(args.lag):
+            ap.error("--min-db and --lag must be finite")
+    elif any(v is not None for v in (args.band, args.min_db, args.lag)):
+        ap.error("audio parameters require --audio")
 
     for name in ("max_gap", "min_speed", "pause_min", "min_seg"):
         v = getattr(args, name)
@@ -195,8 +214,14 @@ def main():
         fail(f"error: --font file not found: {args.font}")
 
     np, plt = require()
-    t, x, y = read_track(args.track)
-    n = len(t)
+    t, x, y, adjacent = read_track(args.track)
+    linked = adjacent & (np.diff(t) <= args.max_gap)
+    selected = linked.copy()
+    if args.audio:
+        ta, db = band_envelope(args.audio, args.rate, args.nperseg, args.band)
+        mid = (t[1:] + t[:-1]) / 2 + args.lag
+        power = np.interp(mid, ta, db, left=np.nan, right=np.nan)
+        selected &= power >= args.min_db
 
     if args.segments:
         segs = []
@@ -206,7 +231,7 @@ def main():
                 fail(f"error: segment {a:g}-{b:g}s has fewer than 2 points")
             segs.append((int(m[0]), int(m[-1]) + 1))
     else:
-        segs = auto_segments(t, x, y, args.max_gap, args.min_speed, args.pause_min, args.min_seg)
+        segs = auto_segments(t, x, y, linked, args.max_gap, args.min_speed, args.pause_min, args.min_seg)
     if len(segs) > args.max_cards:
         fail(f"error: {len(segs)} segments exceed --max-cards {args.max_cards}")
     if not segs:
@@ -215,19 +240,36 @@ def main():
     stats = []
     for i, (a, b) in enumerate(segs, 1):
         xs, ys, ts = x[a:b], y[a:b], t[a:b]
-        dist = float(np.hypot(np.diff(xs), np.diff(ys)).sum())
+        lengths = np.hypot(np.diff(xs), np.diff(ys))
+        valid = linked[a:b-1]
+        keep = selected[a:b-1]
+        dist = float(lengths[valid].sum())
         stats.append({
             "index": i, "start": round(float(ts[0]), 3), "end": round(float(ts[-1]), 3),
             "duration": round(float(ts[-1] - ts[0]), 3), "points": int(b - a),
-            "path_len": round(dist, 2),
+            "path_len": round(dist, 2), "edges": int(valid.sum()),
+            "breaks": int((~valid).sum()),
             "net_disp": round(float(np.hypot(xs[-1] - xs[0], ys[-1] - ys[0])), 2),
             "bbox": [round(float(xs.min()), 1), round(float(ys.min()), 1),
                      round(float(xs.max()), 1), round(float(ys.max()), 1)],
         })
 
+        if args.audio:
+            stats[-1]["audio"] = {
+                "band_hz": list(args.band), "lag_s": args.lag, "min_db": args.min_db,
+                "rate": args.rate, "nperseg": args.nperseg,
+                "supported_edges": int(keep.sum()),
+                "unknown_edges": int((valid & ~np.isfinite(power[a:b-1])).sum()),
+                "supported_path_len": round(float(lengths[keep].sum()), 2),
+                "edge_db": [round(float(p), 4) if ok and np.isfinite(p) else None
+                            for ok, p in zip(valid, power[a:b-1])],
+            }
+    if args.audio and not any(st["edges"] > st["audio"]["unknown_edges"] for st in stats):
+        fail("error: audio does not overlap any valid motion intervals; check --lag and time origins")
+    from matplotlib.collections import LineCollection
     cols = min(args.cols, len(segs))
     rows = math.ceil(len(segs) / cols)
-    fig, axs = plt.subplots(rows, cols, figsize=(cols * 2.9, rows * 2.9 + 0.8),
+    fig, axs = plt.subplots(rows, cols, figsize=(max(cols * 2.9, 4.5), rows * 2.9 + 0.8),
                             layout="constrained", squeeze=False)
     for k in range(rows * cols):
         ax = axs[k // cols][k % cols]
@@ -237,7 +279,14 @@ def main():
         a, b = segs[k]
         xs, ys = x[a:b], y[a:b]
         ax.set_facecolor("#f6f7fb")
-        ax.plot(xs, ys, color="#1f3c88", linewidth=1.1, solid_capstyle="round")
+        xy = np.column_stack((xs, ys))
+        lines = np.stack((xy[:-1], xy[1:]), axis=1)
+        valid = linked[a:b-1]
+        keep = selected[a:b-1]
+        if args.audio:
+            ax.add_collection(LineCollection(lines[valid & ~keep], colors="#afb7c6", linewidths=0.9))
+        ax.add_collection(LineCollection(lines[keep], colors="#1f3c88", linewidths=1.3))
+        ax.scatter(xs, ys, color="#9299a9", s=1, zorder=1)
         ax.plot(xs[0], ys[0], "o", color="#2b7fff", markersize=4)
         ax.plot(xs[-1], ys[-1], "o", color="#ff8a1f", markersize=4)
         st = stats[k]
@@ -251,7 +300,9 @@ def main():
         if not args.no_invert_y:
             ax.invert_yaxis()
 
-    title = args.title or f"{os.path.basename(args.track)} - {len(segs)} segments (start=blue, end=orange)"
+    title = args.title or f"{os.path.basename(args.track)}  |  start: blue, end: orange"
+    if args.audio:
+        title += "\nDark line: at or above audio threshold"
     title_kw = {}
     if any(ord(c) > 0x2E7F for c in title):
         font = args.font or find_cjk_font()
@@ -260,10 +311,10 @@ def main():
             title_kw["fontproperties"] = FontProperties(fname=font, size=15)
         else:
             sys.stderr.write("warning: no CJK font found; title glyphs may be missing (pass --font)\n")
-    fig.suptitle(title, **title_kw)
+    fig.suptitle(title, fontsize=9 if cols <= 2 else 13, **title_kw)
     out = os.path.abspath(args.out)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-    fig.savefig(out, dpi=130)
+    fig.savefig(out, dpi=130, bbox_inches="tight")
     plt.close(fig)
 
     if args.json:
@@ -274,6 +325,11 @@ def main():
     for st in stats:
         print(f"{st['index']:02d} {st['start']:.2f}-{st['end']:.2f}s pts={st['points']} "
               f"path={st['path_len']:.1f} net={st['net_disp']:.1f}")
+    if args.audio:
+        total = sum(st["edges"] for st in stats)
+        supported = sum(st["audio"]["supported_edges"] for st in stats)
+        unknown = sum(st["audio"]["unknown_edges"] for st in stats)
+        print(f"visual_edges={total} audio_supported={supported} below={total-supported-unknown} unknown={unknown}")
     print(f"segments={len(segs)} out={out}" + (f" json={os.path.abspath(args.json)}" if args.json else ""))
     return 0
 

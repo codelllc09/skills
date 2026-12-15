@@ -1,50 +1,29 @@
-# 音频信号与音画对齐
+# 音频证据
 
-## 抽取与特征
-
-```bash
-ffmpeg -loglevel error -threads 1 -i in.mp4 -vn -ac 1 -ar 22050 -f s16le -y work/audio.raw
-```
-
-```python
-z = np.fromfile('work/audio.raw', '<i2').astype('f')
-from scipy.signal import stft
-freq, tau, spec = stft(z, fs, nperseg=..., noverlap=...)
-sp = 20 * np.log10(abs(spec) + 1e-4)
-band = sp[(freq > lo) & (freq < hi)].mean(0)   # 例：1.3–4.2 kHz、5.2–9.7 kHz
-# 平滑用 scipy.ndimage.gaussian_filter1d，再做包络/差分
-```
-
-互相关（找音频特征与运动特征的时延）：
-
-```python
-for lag in np.arange(-0.5, 0.51, 0.01):
-    shifted = np.interp(t + lag, tau, band)
-    r = np.corrcoef(motion_sel, shifted[sel])[0, 1]
-```
-
-报最大相关与其 lag；这只是“对齐/同步”的证据，不是因果证明。
-
-## 适用边界
-
-- 语音转文字用宿主 `transcribe`（SenseVoice/Whisper，本地 CPU）；不要用 STFT 猜语音内容。
-- `transcribe` 不覆盖非语音声（摩擦、敲击、环境声）；这些只能做频谱/能量/时间对齐分析。
-- 强音 ≠ 关键动作。先核对峰值时段对应的画面动作（接触/离开/移动），再做时延比较。
-
-## audio_signal.py
+## 能量与频带
 
 ```bash
-python <skill>/scripts/audio_signal.py probe in.mp4 --spectrogram spec.png --bands "500-2000,2000-4000,4000-8000" --band-plot bp.png --json probe.json
-python <skill>/scripts/audio_signal.py align in.mp4 --signal track.csv --signal-cols time,x --band 4000-8000 --max-lag 0.5 --step 0.01 --out align.png --json align.json
+python <skill>/scripts/audio_signal.py probe in.mp4 --bands "500-2000,2000-4000,4000-7500" --spectrogram work/spec.png --band-plot work/bands.png --json work/probe.json
 ```
 
-- `probe` 输出 `duration/rate/rms_dbfs/peak_dbfs`、窗口 RMS 表（默认 0.5s）、频带 mean/max dB。`--spectrogram` 看非语音声（摩擦/敲击）在何频段；语音内容仍用 `transcribe`。
-- `align` 定义：`r(τ) = corr(signal(t), audio_env(t+τ))`。`best_lag>0` 表示音频滞后信号，`<0` 表示音频超前信号；`n` 是参与相关的时间点数。
-- `--signal` 支持 CSV（表头含 time+x，或 `--signal-cols`）与 `.npy`（2 列 = t,v；`--signal-cols` 用整数下标）；`.npy` 或无表头 CSV ≥4 列时默认按 track 布局取 (1,2)，普通 `t,v` 多列表请显式 `--signal-cols 0,1`；`lk`/`flow`/`cotracker` 的多点长表（含 point 列）会被拒绝。
-- 相关 ≠ 因果；周期信号会隔一个周期出多峰，校准用非周期素材（如单脉冲）。
+默认取首条音轨，转单声道、16 kHz。RMS/峰值用 dBFS，频带用 STFT 功率 dB。选频带时比较已知接触、移动和环境声区间。频带上限不超过采样率一半。使用同一 `--rate` 和 `--nperseg` 做探测、对齐和渲染。脚本整段加载音频，长录音先截取短片，记下时间原点。
 
-## 对齐检查
+## 时延
 
-- 音画独立采样：先求 lag（采样点 → 秒），确认小于一帧或可解释。
-- 用已知区间的素材验证：同一动作在音频与视觉信号的时间差是否稳定。
-- 做消融：把音频特征置零重跑主流程并比对输出文件 SHA-256；一致 = 音频没有进入最终结果，如实写。`ablate.py zero` 可把 `track.csv` 对应 `.npy` 的特征列置零（`--cols 2` 等），`ablate.py compare` 比较两份输出。
+```bash
+python <skill>/scripts/audio_signal.py align in.mp4 --signal work/observed.csv --signal-cols speed_time,speed --band 4000-7500 --max-lag 0.5 --step 0.01 --out work/align.png --json work/align.json
+```
+
+- 先用 [motion_trace.py](motion.md) 生成速度表。普通 CSV 可指定 `--signal-cols time,x`，NPY 用列号。多点长表先选点。
+- 对齐定义为 `corr(signal(t), audio_dB(t + lag))`。正值表示声音较晚。报告峰值 r、lag、样本数 n，检查曲线是否多峰、顶在边界或只覆盖很短的重叠区。用另一区间复验。相关不足以证明接触。
+- 轨迹用视频原帧时间，音频从解码起点计时。核对两流起点和截取区间。若原片轨迹配起于 3 秒的 WAV，同步事件在 WAV 中需减 3 秒。已从这两份数据直接估出的 lag 已包含原点差，别重复补偿。
+
+## 录音是否改变了轨迹标记
+
+```bash
+python <skill>/scripts/traj_render.py work/observed.csv --audio in.mp4 --band 4000-7500 --lag 0 --min-db -65 --out work/sound.png --json work/sound.json
+ffmpeg -v error -threads 1 -filter_threads 1 -i in.mp4 -map 0:a:0 -vn -af volume=0 -ac 1 -ar 16000 -n work/silent.wav
+python <skill>/scripts/traj_render.py work/observed.csv --audio work/silent.wav --band 4000-7500 --lag 0 --min-db -65 --out work/control.png --json work/control.json
+```
+
+示例参数须换成实测值。每条有效边取中点加 lag，频带功率达到阈值时画深色。对比两次 JSON 的 `edges`、`path_len`（视觉基线应相同）和 `audio.supported_edges`、`supported_path_len`（声音筛选结果）。超出音频范围计入 `unknown_edges`。音频只改变标记，轨迹坐标保持不变。判断事件识别是否更准仍需独立标注。
