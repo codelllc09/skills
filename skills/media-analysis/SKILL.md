@@ -1,6 +1,6 @@
 ---
 name: media-analysis
-description: "分析音频和视频，支持本地文件、媒体直链和视频平台链接。可提取字幕、读取 B 站视频评论与楼中楼、转写语音、区分说话人、生成带时间戳的逐字稿，也可分段浏览、跟踪运动、识别声音、核对音画同步并导出证据。"
+description: "分析、总结音频和视频，支持本地文件、媒体直链和视频平台链接。可提取字幕、读取 B 站视频评论与楼中楼、转写语音、区分说话人、生成带时间戳的逐字稿，也可分段浏览、跟踪运动、识别声音、核对音画同步并导出证据。"
 license: MIT
 metadata:
   short-description: 音视频分析与证据复核
@@ -44,16 +44,20 @@ metadata:
 | 转写 | Whisper 用 `speech`，SenseVoice 用 `sensevoice`，分人加 `diarization` |
 | 声音事件 | `events` |
 
-## 从概览到复核
+## 总结视频
+
+- 优先用缩略图定位重点，必要时查看高清原帧。
+- 定稿前复核关键数字、单位和对应对象，区分视频展示的结论与独立验证结果。
+
+## 分段复查
 
 ```bash
 python3 "<skill>/scripts/run.py" media_probe in.mp4 --json work/info.json
-python3 "<skill>/scripts/run.py" review in.mp4 --start 0 --end 30 --out work/overview --reuse --no-audio
-python3 "<skill>/scripts/run.py" clip_view in.mp4 --start 1 --end 3 --frames 6 --crop 0,0,640,240 --save-frames --out work/detail.png --no-audio
+python3 "<skill>/scripts/run.py" review in.mp4 --start 0 --end 30 --out work/events --reuse --no-audio
 ```
 
 1. 从探测结果选流。时间为相对容器起点的播放秒，区间左闭右开。默认优先标记为 default 的流，排除封面。`--video-stream`、`--audio-stream` 使用全局流编号，`--channel` 为音轨内从 0 起的声道编号。矩形用显示方向下的像素 `x,y,w,h`。
-2. 问题已给出短时段可直接抽帧。否则先看概览 PNG 和 JSON 的时间、覆盖及候选事件，按 `next_s` 继续。允许声音时去掉 `--no-audio`，可同步浏览波形、频谱并提取 WAV。纯音频直接用音频工具。
+2. 快速变化或音画对齐用 `review`，每页最多 60 秒。看同前缀 PNG 和 JSON，按 `next_s` 续查。允许声音时去掉 `--no-audio`，可同步浏览波形、频谱。纯音频直接用音频工具。
 3. 用宿主读图或试听原始证据。宿主只接收文字与图片时，用频谱、波形和本地标注，不把 WAV 当文本读取，不声称听过原声。结论区分直接观测、算法估计和推测，附时间、证据路径与局限。稀疏采样不能排除短暂事件。
 
 ## 何时复核

@@ -41,11 +41,11 @@ class MediaCase(unittest.TestCase):
     def data(self, path):
         return json.loads((self.root / path).read_text(encoding="utf-8"))
 
-    def movie(self, images):
+    def movie(self, images, *, fps=20):
         # Lossless frames avoid platform-specific codec heuristics in the assertions.
         h, w = images[0].shape
         proc = subprocess.run(["ffmpeg", "-v", "error", "-threads", "1", "-filter_threads", "1",
-                               "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}", "-framerate", "20",
+                               "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}", "-framerate", str(fps),
                                "-i", "-", "-c:v", "ffv1", "-threads", "1", "target.mkv"],
                               cwd=self.root, input=np.stack(images).tobytes(), capture_output=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)

@@ -114,6 +114,13 @@ test("playback clock, review, annotations and registration", {
 	assert.equal(r.status, 0, r.stderr);
 });
 
+test("video summary evidence across cuts, chapters, slides, animation and captions", {
+	skip: advancedPy ? needFfmpeg : "skill environment missing",
+}, () => {
+	const r = run(advancedPy, [path.join(root, "tests", "media_summary.py")]);
+	assert.equal(r.status, 0, r.stderr);
+});
+
 test("subtitle acquisition, exports, VAD and resumable transcription", {
 	skip: advancedPy ? needFfmpeg : "skill environment missing",
 }, () => {
