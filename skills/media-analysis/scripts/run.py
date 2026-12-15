@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = {
-    "media_probe": (), "frame_sheet": (), "motion_trace": (),
+    "media_probe": (), "frame_sheet": (), "motion_trace": (), "comments": (),
     "clip_view": ("video",), "geometry": ("video",),
     "cotracker_track": ("video", "plot", "cotracker"),
     # The remaining tools select dependencies from their arguments.
@@ -114,6 +114,9 @@ def main():
     if args.tool == "transcribe":
         import transcribe
         return transcribe.main(args.args, offline=args.offline, prepare=partial(prepare, all_extras=args.all_extras))
+    if args.tool == "comments":
+        import comments
+        return comments.main(args.args, offline=args.offline)
     extras = needed_extras(args.tool, args.args)
     script = ROOT / "scripts" / (args.tool + ".py")
     if not extras and not args.all_extras:

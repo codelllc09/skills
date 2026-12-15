@@ -95,6 +95,11 @@ test("media_probe.py --help", { skip: py ? false : "python not found" }, () => {
 	assert.equal(run(py, [probe, "--help"]).status, 0);
 });
 
+test("Bilibili comment pages, visibility and credentials", { skip: py ? false : "python not found" }, () => {
+	const r = run(py, ["-BS", path.join(root, "tests", "media_comments.py")]);
+	assert.equal(r.status, 0, r.stderr);
+});
+
 test("adaptive tracking, image geometry and multichannel audio", {
 	skip: advancedPy ? needFfmpeg : "numpy/scipy/matplotlib/cv2 python not found",
 }, () => {

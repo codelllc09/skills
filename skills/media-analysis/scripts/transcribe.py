@@ -12,7 +12,8 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
-from acquire import Unavailable, audio_download, embedded, platform, run_child, timed_text
+from acquire import (SubtitleLoginRequired, Unavailable, audio_download, embedded, load_network_config,
+                     network_options, platform, run_child, timed_text)
 from listen import subtitles
 from media_io import Source, channel_arg, fingerprint, protect, publish_new, save_json, window
 from speech_engine import report
@@ -24,14 +25,13 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", help="local media, SRT, VTT, or HTTP(S) URL")
     parser.add_argument("--out", required=True, help="output prefix in a new working directory")
-    parser.add_argument("--mode", choices=("auto", "subtitle", "asr"), default="auto")
+    parser.add_argument("--mode", choices=("auto", "subtitle", "asr"), default="auto",
+                        help="auto tries subtitles then ASR, stopping if Bilibili requires subtitle login")
     parser.add_argument("--start", type=float, default=0)
     parser.add_argument("--end", type=float)
     parser.add_argument("--subtitle-stream", type=int, help="global text stream index, implies subtitle")
     parser.add_argument("--sub-langs", help="preferred language tags in order, e.g. zh,en")
-    parser.add_argument("--cookies", type=Path, help="explicit cookie file for yt-dlp")
-    parser.add_argument("--proxy", help="proxy URL for yt-dlp")
-    parser.add_argument("--network-config", type=Path, help="only read cookiesFile and proxy from this JSON file")
+    network_options(parser)
     parser.add_argument("--engine", choices=("whisper", "sensevoice"), default="whisper")
     parser.add_argument("--model", type=Path, help="trusted local model directory")
     parser.add_argument("--vad-model", type=Path, help="local FSMN-VAD directory for SenseVoice")
@@ -56,13 +56,8 @@ def parse_args(argv):
     args.remote = urlsplit(args.source).scheme.lower() in ("https", "http")
     if args.remote and not urlsplit(args.source).hostname:
         parser.error("invalid media URL")
-    if args.network_config and args.remote:
-        cfg = json.loads(args.network_config.read_text(encoding="utf-8"))
-        if not isinstance(cfg, dict) or not all(isinstance(cfg.get(k) or "", str) for k in ("cookiesFile", "proxy")):
-            parser.error("invalid network configuration")
-        if not args.cookies and cfg.get("cookiesFile"):
-            args.cookies = Path(cfg["cookiesFile"]).expanduser()
-        args.proxy = args.proxy or cfg.get("proxy")
+    if args.remote:
+        load_network_config(args)
     if not 1 <= args.threads <= 32 or not 5 <= args.chunk_seconds <= 120:
         parser.error("use 1..32 threads and 5..120 seconds per window")
     if not 0 <= args.gap_ms <= 60000 or not 1 <= args.max_seg_s <= 60:
@@ -188,7 +183,8 @@ def speech(args, tmp, checkpoint, prepare):
                OPENBLAS_NUM_THREADS="1", NUMBA_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1",
                MPLCONFIGDIR=str(tmp / "mpl"), NUMBA_CACHE_DIR=str(tmp / "numba"))
     # Use a private job description. URLs and downloader secrets never enter the ASR worker.
-    job = {k: v for k, v in vars(args).items() if k not in ("source", "cookies", "proxy", "network_config")}
+    job = {k: v for k, v in vars(args).items()
+           if k not in ("source", "cookies", "allow_cookies", "proxy", "network_config")}
     result = tmp / "result.json"
     job.update(path=str(media), model=model, vad_model=vad, result=str(result), checkpoint=str(checkpoint))
     if args.diarize:
@@ -263,7 +259,8 @@ def execute(args, prepare):
     except BaseException as exc:
         if args.progress_file:
             stage = "cancelled" if isinstance(exc, KeyboardInterrupt) else "failed"
-            report(args.progress_file, stage, 1, 1, job=args.progress_key, note=stage)
+            note = "subtitle_login_required" if isinstance(exc, SubtitleLoginRequired) else stage
+            report(args.progress_file, stage, 1, 1, job=args.progress_key, note=note)
         raise
     if args.progress_file:
         report(args.progress_file, "done", 1, 1, job=args.progress_key, cues=len(data["cues"]))

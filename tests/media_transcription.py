@@ -1,4 +1,5 @@
 """Offline transcription contracts. Model-dependent checks use the same public CLI separately."""
+import io
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,8 @@ test
 00:00:01.100 --> 00:00:01.300
 test
 """
+
+LOGIN_WARNING = b"WARNING: [BiliBili] Subtitles are only available when logged in. Use --cookies\n"
 
 
 class Transcript(MediaCase):
@@ -72,13 +75,33 @@ class Transcript(MediaCase):
         (self.root / "copy.mkv").write_bytes((self.root / "demo.mkv").read_bytes())
         self.cli("review", "copy.mkv", "--annotations", "sub.json", "--out", "bad", error="source mismatch")
 
+    def test_remote_cookie_opt_in(self):
+        cfg = self.root / "net.json"
+        cfg.write_text(json.dumps(dict(cookiesFile="unused", allowCookies=True, proxy="proxy-value")))
+        argv = ["https://example.invalid/v", "--out", str(self.root / "out"), "--network-config", str(cfg)]
+        args = transcribe.parse_args(argv)
+        self.assertIsNone(args.cookies)
+        with patch("acquire.shutil.which", return_value="yt-dlp"), patch("acquire.run_child", return_value=0) as child:
+            for options in (["--write-subs"], ["-f", "bestaudio/best"]):
+                acquire.download(args, self.root, options)
+                cmd = child.call_args.args[0]
+                self.assertIn("--ignore-config", cmd)
+                self.assertNotIn("--cookies", cmd)
+                self.assertNotIn("--cookies-from-browser", cmd)
+                self.assertEqual(cmd[cmd.index("--proxy") + 1], "proxy-value")
+        with self.assertRaisesRegex(ValueError, "--allow-cookies"):
+            transcribe.parse_args([*argv, "--cookies", "direct"])
+        granted = transcribe.parse_args([*argv, "--allow-cookies", "--cookies", "direct"])
+        self.assertEqual(granted.cookies, Path("direct"))
+        self.assertIsNone(transcribe.parse_args(argv).cookies)
+
     def test_platform_priority_and_private_network_config(self):
         jar = self.root / "jar"
         jar.write_text("cookie")
         cfg = self.root / "net.json"
         cfg.write_text(json.dumps(dict(cookiesFile=str(jar), proxy="proxy-value", engine="ignored")))
         args = transcribe.parse_args(["https://example.invalid/a?token=private", "--out", str(self.root / "url"),
-                                      "--network-config", str(cfg)])
+                                      "--allow-cookies", "--network-config", str(cfg)])
         def fake(cmd, **kwargs):
             self.assertTrue({"--skip-download", "--write-subs", "--write-auto-subs"}.issubset(cmd))
             self.assertEqual(cmd[cmd.index("--proxy")+1], "proxy-value")
@@ -106,6 +129,41 @@ class Transcript(MediaCase):
             with self.assertRaises(acquire.Unavailable):
                 transcribe.execute(args, None)
             asr.assert_called_once()
+
+    def test_subtitle_login_stops_before_asr_and_keeps_logs_private(self):
+        for mode, code in (("auto", 0), ("subtitle", 1)):
+            status = self.root / f"{mode}-status.json"
+            argv = ["https://example.invalid/v?token=private", "--mode", mode, "--out", str(self.root / mode),
+                    "--progress-file", str(status)]
+            with self.subTest(mode=mode), patch("acquire.shutil.which", return_value="yt-dlp"), \
+                    patch("acquire.subprocess.Popen") as launch, \
+                    patch("transcribe.speech", side_effect=AssertionError("unexpected ASR")), \
+                    patch("sys.stderr", new_callable=io.StringIO) as errors:
+                proc = launch.return_value.__enter__.return_value
+                proc.communicate.return_value = (None, b"private downloader log\n" + LOGIN_WARNING)
+                proc.returncode = code
+                self.assertEqual(transcribe.main(argv), 1)
+                self.assertNotIn("--no-warnings", launch.call_args.args[0])
+                self.assertEqual(launch.call_args.kwargs["stderr"], subprocess.PIPE)
+                for hint in ("login", "--allow-cookies", "--cookies", "--network-config", "--mode asr"):
+                    self.assertIn(hint, errors.getvalue())
+                self.assertNotIn("private", errors.getvalue() + status.read_text())
+                progress = self.data(status)
+                self.assertEqual((progress["stage"], progress["note"]), ("failed", "subtitle_login_required"))
+                self.assertFalse((self.root / f"{mode}.json").exists())
+
+    def test_other_warnings_and_usable_tracks(self):
+        args = transcribe.parse_args(["https://example.invalid/v", "--out", str(self.root / "out")])
+        with patch("acquire.shutil.which", return_value="yt-dlp"), patch("acquire.subprocess.Popen") as launch:
+            proc = launch.return_value.__enter__.return_value
+            proc.returncode = 0
+            proc.communicate.return_value = (None, b"WARNING: [BiliBili] Missing premium formats. Use --cookies\n")
+            with patch("transcribe.speech", return_value={"origin": "asr"}) as speech:
+                self.assertEqual(transcribe.collect(args, None, None, None)["origin"], "asr")
+                speech.assert_called_once()
+            proc.communicate.return_value = (None, LOGIN_WARNING)
+            (self.root / "sub.zh.vtt").write_text(VTT, encoding="utf-8")
+            self.assertEqual(acquire.platform(args, self.root)["origin"], "platform")
 
     def test_unusable_captions_and_partial_download(self):
         args = transcribe.parse_args(["https://example.invalid/video", "--out", str(self.root / "captions-out")])
