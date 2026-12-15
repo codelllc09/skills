@@ -1,5 +1,6 @@
 node_modules/
 __pycache__/
 *.pyc
+.ci-venv/
 hosts.json
 .privacy-scan.json

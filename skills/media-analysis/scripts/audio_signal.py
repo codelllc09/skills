@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Audio signal analysis: level/band/spectrogram probe and audio-vs-motion alignment."""
+import argparse
+import csv
+import json
+import math
+import os
+import subprocess
+import sys
+
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
+
+
+def fail(msg, code=1):
+    sys.stderr.write(msg.rstrip() + "\n")
+    raise SystemExit(code)
+
+
+def ensure_parent(path):
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+
+
+def require(mods):
+    import importlib
+    out = {}
+    for name in mods:
+        try:
+            out[name] = importlib.import_module(name)
+        except Exception as exc:
+            fail(f"error: missing {name} ({exc}); run with the venv python that has numpy/scipy/matplotlib")
+    return out
+
+
+def load_audio(path, rate):
+    cmd = [
+        "ffmpeg", "-loglevel", "error", "-threads", "1", "-i", path, "-vn",
+        "-ac", "1", "-ar", str(rate), "-c:a", "pcm_f32le", "-f", "f32le", "-",
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        fail(f"error: cannot run ffmpeg: {exc}")
+    if r.returncode != 0:
+        detail = (r.stderr or b"").decode("utf-8", "replace")[-500:]
+        fail("error: ffmpeg failed to extract audio:\n" + detail)
+    if not r.stdout:
+        fail("error: no audio samples (no audio stream?)")
+    np = require(["numpy"])["numpy"]
+    return np.frombuffer(r.stdout, dtype="<f4").astype("f8")
+
+
+def stft_env(x, rate, nperseg, band):
+    mods = require(["numpy", "scipy.signal"])
+    np = mods["numpy"]
+    stft = mods["scipy.signal"].stft
+    nperseg = int(min(max(64, nperseg), max(64, len(x))))
+    noverlap = nperseg - max(1, nperseg // 4)
+    try:
+        f, t, Z = stft(x, fs=rate, nperseg=nperseg, noverlap=noverlap)
+    except Exception as exc:
+        fail(f"error: STFT failed ({exc}); audio too short ({len(x)} samples at {rate} Hz?)")
+    P = np.abs(Z) ** 2
+    lo, hi = band
+    sel = (f >= lo) & (f < hi)
+    if not sel.any():
+        fail(f"error: band {lo:g}-{hi:g} Hz has no bins (nperseg={nperseg}, nyquist={rate / 2:g})")
+    env_db = 10 * np.log10(P[sel].sum(axis=0) + 1e-12)
+    return f, t, P, env_db
+
+
+def parse_band(text):
+    lo, _, hi = text.partition("-")
+    try:
+        lo, hi = float(lo), float(hi)
+    except ValueError:
+        raise argparse.ArgumentTypeError("band must be LO-HI in Hz, e.g. 4000-8000")
+    if not (math.isfinite(lo) and math.isfinite(hi)) or lo < 0 or hi <= lo:
+        raise argparse.ArgumentTypeError("band must satisfy 0 <= LO < HI")
+    return lo, hi
+
+
+def parse_bands(text):
+    try:
+        bands = [parse_band(p.strip()) for p in text.split(",") if p.strip()]
+    except argparse.ArgumentTypeError as exc:
+        raise SystemExit(f"error: {exc}")
+    if not bands:
+        raise SystemExit("error: --bands is empty")
+    return bands
+
+
+def dbfs(v):
+    return 20 * math.log10(max(float(v), 1e-12))
+
+
+def pyplot():
+    mpl = require(["matplotlib"])["matplotlib"]
+    mpl.use("Agg")
+    return require(["matplotlib.pyplot"])["matplotlib.pyplot"]
+
+
+def probe(args):
+    np = require(["numpy"])["numpy"]
+    x = load_audio(args.input, args.rate)
+    sr = args.rate
+    dur = len(x) / sr
+    rms = float(np.sqrt(np.mean(x ** 2))) if len(x) else 0.0
+    peak = float(np.max(np.abs(x))) if len(x) else 0.0
+    print(f"duration={dur:.3f}s rate={sr} rms_dbfs={dbfs(rms):.1f} peak_dbfs={dbfs(peak):.1f}")
+
+    win = max(0.02, args.win)
+    w = max(1, int(round(win * sr)))
+    windows = []
+    for i in range(0, len(x), w):
+        seg = x[i:i + w]
+        if len(seg) < w // 2:
+            break
+        windows.append({"start": round(i / sr, 3), "end": round((i + len(seg)) / sr, 3),
+                        "rms_dbfs": round(dbfs(float(np.sqrt(np.mean(seg ** 2)))), 1)})
+    for row in windows[:args.table_limit]:
+        print(f"win {row['start']:6.2f}-{row['end']:6.2f}s  rms {row['rms_dbfs']:6.1f} dBFS")
+    if len(windows) > args.table_limit:
+        print(f"... ({len(windows) - args.table_limit} more windows)")
+
+    result = {"duration": dur, "rate": sr, "rms_dbfs": round(dbfs(rms), 2),
+              "peak_dbfs": round(dbfs(peak), 2), "window": win, "windows": windows, "bands": {}}
+
+    nperseg = args.nperseg
+    band_envs = []
+    if args.bands or args.spectrogram or args.band_plot:
+        f, t, P, _ = stft_env(x, sr, nperseg, (0.0, sr / 2 + 1))
+        if args.spectrogram:
+            ensure_parent(args.spectrogram)
+            plt = pyplot()
+            fig, ax = plt.subplots(figsize=(14, 4.5), layout="constrained")
+            db = 10 * np.log10(P + 1e-12)
+            im = ax.imshow(db, aspect="auto", origin="lower", extent=[t[0], t[-1], f[0], f[-1]],
+                           vmin=-110, vmax=-30, cmap="magma")
+            ax.set_xlabel("time (s)")
+            ax.set_ylabel("frequency (Hz)")
+            if args.fmax:
+                ax.set_ylim(0, min(args.fmax, sr / 2))
+            ax.set_title(f"STFT magnitude (nperseg={int(min(max(64, nperseg), max(64, len(x))))})")
+            fig.colorbar(im, ax=ax, label="dB")
+            fig.savefig(os.path.abspath(args.spectrogram), dpi=110)
+            plt.close(fig)
+            print(f"spectrogram={os.path.abspath(args.spectrogram)}")
+        for lo, hi in (parse_bands(args.bands) if args.bands else []):
+            sel = (f >= lo) & (f < hi)
+            if not sel.any():
+                fail(f"error: band {lo:g}-{hi:g} Hz has no bins")
+            env = 10 * np.log10(P[sel].sum(axis=0) + 1e-12)
+            band_envs.append((lo, hi, env))
+            result["bands"][f"{lo:g}-{hi:g}"] = {
+                "mean_db": round(float(env.mean()), 2), "max_db": round(float(env.max()), 2),
+            }
+            print(f"band {lo:g}-{hi:g}Hz mean_db={env.mean():.1f} max_db={env.max():.1f}")
+        if args.band_plot and band_envs:
+            ensure_parent(args.band_plot)
+            plt = pyplot()
+            fig, ax = plt.subplots(figsize=(14, 4), layout="constrained")
+            for lo, hi, env in band_envs:
+                ax.plot(t, env, label=f"{lo:g}-{hi:g} Hz", linewidth=0.8)
+            ax.set_xlabel("time (s)")
+            ax.set_ylabel("band power (dB)")
+            ax.legend()
+            ax.grid(alpha=0.3)
+            fig.savefig(os.path.abspath(args.band_plot), dpi=110)
+            plt.close(fig)
+            print(f"band_plot={os.path.abspath(args.band_plot)}")
+
+    if args.json:
+        ensure_parent(args.json)
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(result, fh, ensure_ascii=False, indent=1)
+    return 0
+
+
+def read_signal(path, cols_spec):
+    np = require(["numpy"])["numpy"]
+    if path.lower().endswith(".npy"):
+        arr = np.load(path, allow_pickle=False)
+        if arr.ndim != 2 or arr.shape[1] < 2:
+            fail("error: --signal .npy must be an NxK array (K>=2)")
+        ti, vi = (0, 1)
+        if arr.shape[1] >= 4:
+            ti, vi = (1, 2)  # track.py layout: frame,time,x,...
+        if cols_spec:
+            names = [c.strip() for c in cols_spec.split(",")]
+            if len(names) != 2:
+                fail("error: --signal-cols needs two comma-separated columns")
+            try:
+                ti, vi = int(names[0]), int(names[1])
+            except ValueError:
+                fail("error: --signal-cols for .npy must be two integer column indices")
+        if ti < 0 or vi < 0 or ti >= arr.shape[1] or vi >= arr.shape[1]:
+            fail(f"error: --signal-cols {ti},{vi} out of range for .npy with {arr.shape[1]} columns")
+        t, v = arr[:, ti].astype(float), arr[:, vi].astype(float)
+    else:
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            rows = [r for r in csv.reader(fh) if r and any(c.strip() for c in r)]
+        if not rows:
+            fail("error: --signal file is empty")
+        def is_num(s):
+            try:
+                float(s)
+                return True
+            except ValueError:
+                return False
+        header = None if all(is_num(c) for c in rows[0]) else rows[0]
+        if header and "point" in [h.strip().lower() for h in header]:
+            fail("error: --signal CSV is a multi-point LK table (has a 'point' column); filter one point first")
+        body = rows[1:] if header else rows
+        ti, vi = (1, 2) if (header is None and len(rows[0]) >= 4) else (0, 1)
+        if cols_spec:
+            names = [c.strip() for c in cols_spec.split(",")]
+            if len(names) != 2:
+                fail("error: --signal-cols needs two comma-separated columns")
+            if header:
+                for nm in names:
+                    if nm not in header:
+                        fail(f"error: column {nm!r} not in {header}")
+                ti, vi = header.index(names[0]), header.index(names[1])
+            else:
+                try:
+                    ti, vi = int(names[0]), int(names[1])
+                except ValueError:
+                    fail("error: --signal-cols must be names (csv with header) or integer indices")
+        elif header:
+            cand = {h.strip().lower(): i for i, h in enumerate(header)}
+            for name in ("time", "t"):
+                if name in cand:
+                    ti = cand[name]
+                    break
+            for name in ("x", "value", "v"):
+                if name in cand:
+                    vi = cand[name]
+                    break
+        t, v = [], []
+        for r in body:
+            if len(r) <= max(ti, vi):
+                continue
+            try:
+                t.append(float(r[ti]))
+                v.append(float(r[vi]))
+            except ValueError:
+                continue
+        t, v = np.array(t), np.array(v)
+    ok = np.isfinite(t) & np.isfinite(v)
+    t, v = t[ok], v[ok]
+    if len(t) < 4:
+        fail("error: --signal needs at least 4 finite (t, value) rows")
+    order = np.argsort(t)
+    return t[order], v[order]
+
+
+def align(args):
+    np = require(["numpy"])["numpy"]
+    band = args.band
+    x = load_audio(args.input, args.rate)
+    _, ta, _, env = stft_env(x, args.rate, args.nperseg, band)
+    ts, vs = read_signal(args.signal, args.signal_cols)
+
+    lo = max(ts[0], ta[0])
+    hi = min(ts[-1], ta[-1])
+    if args.time_range:
+        a, _, b = args.time_range.partition(",")
+        try:
+            lo = max(lo, float(a))
+            hi = min(hi, float(b))
+        except ValueError:
+            raise SystemExit("error: --time-range must be A,B in seconds")
+    if hi - lo <= args.step * 2:
+        fail("error: signal and audio do not overlap long enough")
+
+    lags = np.arange(-args.max_lag, args.max_lag + args.step / 2, args.step)
+    rs = []
+    ns = []
+    for lag in lags:
+        m = (ts >= lo) & (ts <= hi) & (ts + lag >= ta[0]) & (ts + lag <= ta[-1])
+        n = int(m.sum())
+        if n < 8:
+            rs.append(float("nan"))
+            ns.append(n)
+            continue
+        av = np.interp(ts[m] + lag, ta, env)
+        sv = vs[m]
+        if np.std(sv) == 0 or np.std(av) == 0:
+            rs.append(float("nan"))
+            ns.append(n)
+            continue
+        rs.append(float(np.corrcoef(sv, av)[0, 1]))
+        ns.append(n)
+    rs = np.array(rs)
+    if np.all(~np.isfinite(rs)):
+        fail("error: correlation is undefined (constant signal or audio envelope)")
+    best = int(np.nanargmax(rs))
+    best_lag = float(lags[best])
+    best_r = float(rs[best])
+    print(f"band={band[0]:g}-{band[1]:g}Hz max_lag={args.max_lag:g}s step={args.step:g}s "
+          f"best_lag={best_lag:+.3f}s r={best_r:.3f} n={ns[best]}")
+    if args.json:
+        ensure_parent(args.json)
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump({"band": list(band), "best_lag_s": best_lag, "r": best_r, "n": ns[best],
+                       "max_lag_s": args.max_lag, "step_s": args.step,
+                       "lags": lags.round(4).tolist(), "r_curve": np.round(rs, 4).tolist()},
+                      fh, ensure_ascii=False)
+    if args.out:
+        ensure_parent(args.out)
+        plt = pyplot()
+        fig, axs = plt.subplots(3, 1, figsize=(14, 8), layout="constrained")
+        axs[0].plot(ts, vs, linewidth=0.8)
+        axs[0].set_ylabel("signal")
+        axs[0].set_xlim(lo, hi)
+        axs[0].grid(alpha=0.3)
+        axs[0].set_title(f"audio band {band[0]:g}-{band[1]:g} Hz vs {os.path.basename(args.signal)}")
+        axs[1].plot(ta - best_lag, env, linewidth=0.8, color="tab:orange")
+        axs[1].set_xlim(lo, hi)
+        axs[1].set_ylabel("band dB")
+        axs[1].grid(alpha=0.3)
+        axs[2].plot(lags, rs, linewidth=0.9)
+        axs[2].axvline(best_lag, color="red", linewidth=0.8)
+        axs[2].set_xlabel("lag applied to audio (s)")
+        axs[2].set_ylabel("Pearson r")
+        axs[2].grid(alpha=0.3)
+        axs[2].set_title(f"best lag {best_lag:+.3f}s  r={best_r:.3f}")
+        fig.savefig(os.path.abspath(args.out), dpi=110)
+        plt.close(fig)
+        print(f"out={os.path.abspath(args.out)}")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Audio level/band/spectrogram probe and audio-vs-motion alignment.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("probe", help="RMS/peak, window table, spectrogram, band energies")
+    p.add_argument("input", help="audio/video file")
+    p.add_argument("--rate", type=int, default=16000, help="decode sample rate (default 16000)")
+    p.add_argument("--win", type=float, default=0.5, help="RMS window seconds (default 0.5)")
+    p.add_argument("--table-limit", type=int, default=60, help="max window rows printed (default 60)")
+    p.add_argument("--nperseg", type=int, default=512, help="STFT segment length (default 512)")
+    p.add_argument("--spectrogram", help="write STFT spectrogram PNG here")
+    p.add_argument("--fmax", type=float, help="upper frequency limit for spectrogram plot (Hz)")
+    p.add_argument("--bands", help='comma-separated band list, e.g. "500-2000,2000-4000,4000-8000"')
+    p.add_argument("--band-plot", help="write band envelope plot PNG here")
+    p.add_argument("--json", help="write probe summary JSON here")
+    p.set_defaults(func=probe)
+
+    a = sub.add_parser("align", help="cross-correlate an audio band envelope with a motion/feature series")
+    a.add_argument("input", help="audio/video file")
+    a.add_argument("--signal", required=True, help="CSV/NPY series (t, value), e.g. track.py CSV with --signal-cols time,x")
+    a.add_argument("--signal-cols", help="columns for t,value: CSV names or integer indices (default time,x; .npy or no-header CSV >=4 cols: 1,2)")
+    a.add_argument("--band", required=True, type=parse_band, help="band LO-HI in Hz, e.g. 4000-8000")
+    a.add_argument("--rate", type=int, default=16000, help="decode sample rate (default 16000)")
+    a.add_argument("--nperseg", type=int, default=512, help="STFT segment length (default 512)")
+    a.add_argument("--max-lag", type=float, default=0.5, help="search +/- lag seconds (default 0.5)")
+    a.add_argument("--step", type=float, default=0.01, help="lag step seconds (default 0.01)")
+    a.add_argument("--time-range", help="restrict overlap to A,B seconds")
+    a.add_argument("--out", help="write alignment plot PNG here")
+    a.add_argument("--json", help="write alignment result JSON here")
+    a.set_defaults(func=align)
+
+    args = ap.parse_args()
+    if args.cmd == "probe":
+        if args.win <= 0 or not math.isfinite(args.win):
+            ap.error("--win must be positive")
+        if args.nperseg < 64:
+            ap.error("--nperseg must be >= 64")
+        if args.table_limit < 1:
+            ap.error("--table-limit must be >= 1")
+        if args.band_plot and not args.bands:
+            ap.error("--band-plot requires --bands")
+    else:
+        if not (math.isfinite(args.max_lag) and math.isfinite(args.step)) or args.max_lag < 0 or args.step <= 0:
+            ap.error("--max-lag must be a finite number >= 0 and --step a finite number > 0")
+        if int(round(2 * args.max_lag / args.step)) + 1 > 5000:
+            ap.error("lag grid too large (>5000 lags): lower --max-lag or raise --step")
+        if args.nperseg < 64:
+            ap.error("--nperseg must be >= 64")
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        sys.exit(1)
