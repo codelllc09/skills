@@ -1,5 +1,17 @@
 # 音频证据
 
+## 多声道、频带和瞬态
+
+```bash
+python <skill>/scripts/audio_signal.py features in.mp4 --bands 100-500,500-2000,2000-7500 --out work/features
+```
+
+首条音轨默认逐声道处理，编号从 0 开始。用 `--channel 1` 只取第二声道，`--channel mix` 对照混音。先检查各声道再决定是否合并，反相信号会相消。上限取源采样率和解码采样率较小者的一半。
+
+- CSV 每声道、每窗一行，含中心时间、正向频谱通量 `flux`、各频带功率 `db_低频_高频` 和 `transient`。JSON 给出各声道峰值和候选起音。将特征表用作 `align --signal` 时，先导出单声道，指定 `--signal-cols time,flux` 或 `--signal-cols time,db_100_500`。
+- 默认 16 kHz、512 点 Hann 窗、步长 128 点（8 ms）。检测依据所选频带并集的频谱上升量、局部中位数和绝对中位差，排除总能量下降的窗。最低频带功率 `--min-db -65`，最小峰间距 `--min-interval 0.05` 秒。首尾半窗、缓慢起音和相邻事件可能漏检。抽查原波形和画面。
+- `probe`、`align` 和 `traj_render.py --audio` 默认混音。复核单声道时三处都传相同的 `--channel`、`--rate` 和 `--nperseg`。静音对照若仅保留一个声道，用 `--channel 0`。
+
 ## 能量与频带
 
 ```bash

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Track motion in a video: subpixel template matching (optionally rotation search),
-phase correlation, or Lucas-Kanade feature points. Writes PREFIX.npy/.csv/.png."""
+"""Track motion using adaptive tracking, template matching, phase, LK or DIS."""
 import argparse
 import csv
 import math
@@ -522,8 +521,18 @@ def cmd_flow(args):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Track motion: template / phase / lk / flow.")
+    ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    auto = sub.add_parser("auto", help="adaptive LK/template tracking with reacquisition and joint refinement")
+    auto.add_argument("input")
+    auto.add_argument("--target", required=True, type=parse_rect, help="target x,y,w,h in first processed frame")
+    auto.add_argument("--roi", type=parse_rect, help="allowed region x,y,w,h (default whole frame)")
+    auto.add_argument("--min-score", type=float, default=0.7, help="minimum template correlation (default 0.7)")
+    auto.add_argument("--margin", type=float, default=0.06, help="minimum lead over a competing peak (default 0.06)")
+    auto.add_argument("--max-gap", type=float, default=0.35, help="reset tracking across larger time gaps (seconds)")
+    auto.add_argument("--max-frames", type=int)
+    auto.add_argument("--out", required=True, help="prefix for .csv and .json")
 
     t = sub.add_parser("template", help="subpixel template matching (optional rotation search)")
     t.add_argument("input")
@@ -564,7 +573,7 @@ def main():
     fl.add_argument("--max-frames", type=int, help="stop after N frames")
     fl.set_defaults(func=cmd_flow)
 
-    for parser in (t, p, l, fl):
+    for parser in (auto, t, p, l, fl):
         parser.add_argument("--start", type=float, default=0, help="first time in seconds, keep original frame numbers and times")
     args = ap.parse_args()
     if not math.isfinite(args.start) or args.start < 0:
@@ -573,6 +582,13 @@ def main():
         ap.error("give exactly one of --points or --grid")
     if args.max_frames is not None and args.max_frames < 1:
         ap.error("--max-frames must be >= 1")
+    if args.cmd == "auto":
+        if not (0 < args.min_score <= 1 and 0 <= args.margin <= 1):
+            ap.error("--min-score must be in (0,1] and --margin in [0,1]")
+        if not math.isfinite(args.max_gap) or args.max_gap <= 0:
+            ap.error("--max-gap must be positive and finite")
+        from adaptive import run
+        return run(args)
     if args.cmd == "lk" and (not math.isfinite(args.fb_max) or args.fb_max <= 0):
         ap.error("--fb-max must be a positive finite number")
     if args.cmd == "phase" and not (1 <= args.upsample <= 100):

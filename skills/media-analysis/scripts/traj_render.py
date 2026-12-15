@@ -8,7 +8,8 @@ import math
 import os
 import sys
 
-from audio_signal import band_envelope, parse_band
+from audio_signal import audio_coverage, band_envelope, parse_band, parse_channel
+from motion_trace import within_gap
 
 if sys.platform == "win32":
     for _stream in (sys.stdout, sys.stderr):
@@ -115,14 +116,14 @@ def auto_segments(t, x, y, linked, max_gap, min_speed, pause_min, min_seg):
     dt = np.diff(t)
     dist = np.hypot(np.diff(x), np.diff(y))
     speed = np.where(dt > 0, dist / np.maximum(dt, 1e-9), 0.0)
-    if len(dt) and float(np.median(dt)) > max_gap:
+    if len(dt) and not within_gap(float(np.median(dt)), max_gap):
         sys.stderr.write(
             f"warning: median sample interval {float(np.median(dt)):.3f}s exceeds --max-gap {max_gap:.3f}s; "
             "check the sampling interval before raising --max-gap\n"
         )
     bounds = {0, n}
     # 1) time gaps -> clean break
-    for i in np.where(dt > max_gap)[0]:
+    for i in np.where(~within_gap(dt, max_gap))[0]:
         bounds.add(int(i) + 1)
     # 2) low-speed runs longer than pause_min -> break at the run center
     low = linked & (speed < min_speed)
@@ -135,7 +136,7 @@ def auto_segments(t, x, y, linked, max_gap, min_speed, pause_min, min_seg):
         while j + 1 < len(low) and low[j + 1]:
             j += 1
         dur = float(t[j + 1] - t[i])
-        if dur >= pause_min:
+        if dur + 1e-9 >= pause_min:
             bounds.add(int((i + j + 1) // 2) + 1)
         i = j + 1
     idx = sorted(bounds)
@@ -145,7 +146,7 @@ def auto_segments(t, x, y, linked, max_gap, min_speed, pause_min, min_seg):
         if b - a < 2:
             continue
         dur = float(t[b - 1] - t[a])
-        if dur < min_seg and len(idx) > 2:
+        if dur + 1e-9 < min_seg and len(idx) > 2:
             dropped += 1
             continue
         segs.append((a, b))
@@ -188,6 +189,7 @@ def main():
     ap.add_argument("--no-invert-y", action="store_true", help="keep image y downward (default: invert so up=-y)")
     ap.add_argument("--font", help="font file for non-ASCII title text")
     ap.add_argument("--audio", help="optional media for highlighting edges with band power above a threshold")
+    ap.add_argument("--channel", type=parse_channel, help="mix (default) or zero-based audio channel")
     ap.add_argument("--band", type=parse_band, help="LO-HI Hz, as in audio_signal.py")
     ap.add_argument("--min-db", type=float, help="band power threshold in dB, calibrated on labelled audio")
     ap.add_argument("--lag", type=float, help="sample audio at each edge midpoint + lag (seconds)")
@@ -199,7 +201,9 @@ def main():
             ap.error("--audio requires --band, --min-db and --lag (use 0 for synchronous)")
         if not math.isfinite(args.min_db) or not math.isfinite(args.lag):
             ap.error("--min-db and --lag must be finite")
-    elif any(v is not None for v in (args.band, args.min_db, args.lag)):
+        if args.channel is None:
+            args.channel = "mix"
+    elif any(v is not None for v in (args.band, args.min_db, args.lag, args.channel)):
         ap.error("audio parameters require --audio")
 
     for name in ("max_gap", "min_speed", "pause_min", "min_seg"):
@@ -215,12 +219,13 @@ def main():
 
     np, plt = require()
     t, x, y, adjacent = read_track(args.track)
-    linked = adjacent & (np.diff(t) <= args.max_gap)
+    linked = adjacent & within_gap(np.diff(t), args.max_gap)
     selected = linked.copy()
     if args.audio:
-        ta, db = band_envelope(args.audio, args.rate, args.nperseg, args.band)
+        ta, db = band_envelope(args.audio, args.rate, args.nperseg, args.band, args.channel)
         mid = (t[1:] + t[:-1]) / 2 + args.lag
-        power = np.interp(mid, ta, db, left=np.nan, right=np.nan)
+        power = np.interp(mid, ta, db)
+        power[~audio_coverage(mid, ta)] = np.nan
         selected &= power >= args.min_db
 
     if args.segments:
@@ -256,7 +261,7 @@ def main():
 
         if args.audio:
             stats[-1]["audio"] = {
-                "band_hz": list(args.band), "lag_s": args.lag, "min_db": args.min_db,
+                "band_hz": list(args.band), "lag_s": args.lag, "min_db": args.min_db, "channel": args.channel,
                 "rate": args.rate, "nperseg": args.nperseg,
                 "supported_edges": int(keep.sum()),
                 "unknown_edges": int((valid & ~np.isfinite(power[a:b-1])).sum()),

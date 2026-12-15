@@ -37,11 +37,41 @@ def require(mods):
     return out
 
 
-def load_audio(path, rate):
-    cmd = [
-        "ffmpeg", "-loglevel", "error", "-threads", "1", "-i", path, "-vn",
-        "-map", "0:a:0", "-ac", "1", "-ar", str(rate), "-c:a", "pcm_f32le", "-f", "f32le", "-",
-    ]
+def parse_channel(value):
+    if value == "mix":
+        return value
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("channel must be mix or a zero-based channel number")
+    return int(value)
+
+
+def audio_info(path):
+    result = subprocess.run([
+        "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+        "stream=channels,sample_rate", "-of", "json", path,
+    ], capture_output=True, stdin=subprocess.DEVNULL)
+    if result.returncode:
+        fail("error: ffprobe: " + result.stderr.decode(errors="replace")[-400:])
+    streams = json.loads(result.stdout).get("streams", [])
+    if not streams:
+        fail("error: no audio stream")
+    return int(streams[0]["channels"]), int(streams[0]["sample_rate"])
+
+
+def decode_command(path, rate, channel, channels=None):
+    cmd = ["ffmpeg", "-loglevel", "error", "-threads", "1", "-filter_threads", "1",
+           "-i", path, "-vn", "-map", "0:a:0"]
+    if channel != "mix":
+        if channels is None:
+            channels, _ = audio_info(path)
+        if not 0 <= channel < channels:
+            fail(f"error: channel {channel} out of range, source has {channels} channels")
+        cmd += ["-af", f"pan=mono|c0=c{channel}"]
+    return cmd + ["-ac", "1", "-ar", str(rate), "-c:a", "pcm_f32le", "-f", "f32le", "-"]
+
+
+def load_audio(path, rate, channel="mix", channels=None):
+    cmd = decode_command(path, rate, channel, channels)
     try:
         r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL)
     except OSError as exc:
@@ -59,19 +89,38 @@ def stft_env(x, rate, nperseg, band):
     mods = require(["numpy", "scipy.signal"])
     np = mods["numpy"]
     stft = mods["scipy.signal"].stft
-    nperseg = int(min(max(64, nperseg), max(64, len(x))))
+    if not 64 <= nperseg <= 65536:
+        fail("error: --nperseg must be in 64..65536")
+    length = len(x)
+    if length < nperseg:
+        x = np.pad(x, (0, nperseg-length))
     noverlap = nperseg - max(1, nperseg // 4)
     try:
         f, t, Z = stft(x, fs=rate, nperseg=nperseg, noverlap=noverlap)
     except Exception as exc:
         fail(f"error: STFT failed ({exc}); audio too short ({len(x)} samples at {rate} Hz?)")
-    P = np.abs(Z) ** 2
+    # Discard window centers outside the source, even when the last hop is partial.
+    count = (length + nperseg - noverlap - 1) // (nperseg - noverlap)
+    t = t[:count]
+    P = np.abs(Z[:, :count]) ** 2
     lo, hi = band
     sel = (f >= lo) & (f < hi)
     if not sel.any():
         fail(f"error: band {lo:g}-{hi:g} Hz has no bins (nperseg={nperseg}, nyquist={rate / 2:g})")
     env_db = 10 * np.log10(P[sel].sum(axis=0) + 1e-12)
     return f, t, P, env_db
+
+
+def spectrogram_extent(t, f, rate, nperseg):
+    # imshow takes outer pixel edges, while STFT returns bin centers.
+    half_hop = (nperseg // 4) / (2 * rate)
+    half_bin = rate / (2 * nperseg)
+    return [t[0] - half_hop, t[-1] + half_hop, f[0] - half_bin, f[-1] + half_bin]
+
+
+def audio_coverage(times, centers):
+    # Midpoint and lag arithmetic can move an endpoint by a few ulps.
+    return (times >= centers[0] - 1e-9) & (times <= centers[-1] + 1e-9)
 
 
 def parse_band(text):
@@ -95,13 +144,18 @@ def parse_bands(text):
     return bands
 
 
-def band_envelope(path, rate, nperseg, band):
-    if rate <= 0 or band[1] > rate / 2 or nperseg < 64:
-        fail("error: require --rate >= twice the upper band frequency and --nperseg >= 64")
-    x = load_audio(path, rate)
+def check_bands(path, rate, bands):
+    channels, original_rate = audio_info(path)
+    if any(hi > min(original_rate, rate) / 2 for _, hi in bands):
+        fail("error: bands exceed source or decoded Nyquist frequency")
+    return channels, original_rate
+
+
+def band_envelope(path, rate, nperseg, band, channel="mix"):
+    channels, _ = check_bands(path, rate, [band])
+    x = load_audio(path, rate, channel, channels)
     _, t, _, db = stft_env(x, rate, nperseg, band)
-    valid = t < len(x) / rate
-    return t[valid], db[valid]
+    return t, db
 
 
 def dbfs(v):
@@ -116,7 +170,9 @@ def pyplot():
 
 def probe(args):
     np = require(["numpy"])["numpy"]
-    x = load_audio(args.input, args.rate)
+    bands = parse_bands(args.bands) if args.bands else []
+    channels = check_bands(args.input, args.rate, bands)[0] if bands else None
+    x = load_audio(args.input, args.rate, args.channel, channels)
     sr = args.rate
     dur = len(x) / sr
     rms = float(np.sqrt(np.mean(x ** 2))) if len(x) else 0.0
@@ -137,7 +193,7 @@ def probe(args):
     if len(windows) > args.table_limit:
         print(f"... ({len(windows) - args.table_limit} more windows)")
 
-    result = {"duration": dur, "rate": sr, "rms_dbfs": round(dbfs(rms), 2),
+    result = {"duration": dur, "rate": sr, "channel": args.channel, "rms_dbfs": round(dbfs(rms), 2),
               "peak_dbfs": round(dbfs(peak), 2), "window": win, "windows": windows, "bands": {}}
 
     nperseg = args.nperseg
@@ -149,20 +205,18 @@ def probe(args):
             plt = pyplot()
             fig, ax = plt.subplots(figsize=(14, 4.5), layout="constrained")
             db = 10 * np.log10(P + 1e-12)
-            im = ax.imshow(db, aspect="auto", origin="lower", extent=[t[0], t[-1], f[0], f[-1]],
+            im = ax.imshow(db, aspect="auto", origin="lower", extent=spectrogram_extent(t, f, sr, nperseg),
                            vmin=-110, vmax=-30, cmap="magma")
             ax.set_xlabel("time (s)")
             ax.set_ylabel("frequency (Hz)")
-            if args.fmax:
-                ax.set_ylim(0, min(args.fmax, sr / 2))
-            ax.set_title(f"STFT magnitude (nperseg={int(min(max(64, nperseg), max(64, len(x))))})")
+            ax.set_xlim(0, dur)
+            ax.set_ylim(0, min(args.fmax or sr / 2, sr / 2))
+            ax.set_title(f"STFT magnitude (nperseg={nperseg})")
             fig.colorbar(im, ax=ax, label="dB")
             fig.savefig(os.path.abspath(args.spectrogram), dpi=110)
             plt.close(fig)
             print(f"spectrogram={os.path.abspath(args.spectrogram)}")
-        for lo, hi in (parse_bands(args.bands) if args.bands else []):
-            if hi > sr / 2:
-                fail("error: require --rate >= twice the upper band frequency")
+        for lo, hi in bands:
             sel = (f >= lo) & (f < hi)
             if not sel.any():
                 fail(f"error: band {lo:g}-{hi:g} Hz has no bins")
@@ -212,6 +266,8 @@ def read_signal(path, cols_spec):
                 fail("error: --signal-cols for .npy must be two integer column indices")
         if ti < 0 or vi < 0 or ti >= arr.shape[1] or vi >= arr.shape[1]:
             fail(f"error: --signal-cols {ti},{vi} out of range for .npy with {arr.shape[1]} columns")
+        if ti == vi:
+            fail("error: use distinct --signal-cols for time and value")
         t, v = arr[:, ti].astype(float), arr[:, vi].astype(float)
     else:
         with open(path, newline="", encoding="utf-8-sig") as fh:
@@ -225,6 +281,12 @@ def read_signal(path, cols_spec):
             except ValueError:
                 return False
         header = None if all(is_num(c) for c in rows[0]) else rows[0]
+        if header and "channel" in header:
+            ci = header.index("channel")
+            if len({r[ci] for r in rows[1:] if len(r) > ci}) > 1:
+                fail("error: multiple channels in --signal CSV; export one channel first")
+            if not cols_spec:
+                fail("error: channel features require --signal-cols time,flux or time,db_LO_HI")
         if header and "point" in [h.strip().lower() for h in header]:
             fail("error: --signal CSV is a multi-point LK table (has a 'point' column); filter one point first")
         body = rows[1:] if header else rows
@@ -253,6 +315,8 @@ def read_signal(path, cols_spec):
                 if name in cand:
                     vi = cand[name]
                     break
+        if ti == vi or min(ti, vi) < 0:
+            fail("error: use distinct nonnegative --signal-cols for time and value")
         flags = [header.index(k) for k in ("ok", "vis") if header and k in header]
         t, v = [], []
         for r in body:
@@ -278,27 +342,29 @@ def read_signal(path, cols_spec):
 def align(args):
     np = require(["numpy"])["numpy"]
     band = args.band
-    ta, env = band_envelope(args.input, args.rate, args.nperseg, band)
+    ta, env = band_envelope(args.input, args.rate, args.nperseg, band, args.channel)
     ts, vs = read_signal(args.signal, args.signal_cols)
 
-    lo = max(ts[0], ta[0])
-    hi = min(ts[-1], ta[-1])
+    # Range is in motion time. Only intersect with the audio after shifting.
+    lo, hi = ts[0], ts[-1]
     if args.time_range:
         a, _, b = args.time_range.partition(",")
         try:
-            lo = max(lo, float(a))
-            hi = min(hi, float(b))
+            a, b = float(a), float(b)
+            if not (math.isfinite(a) and math.isfinite(b) and a < b):
+                raise ValueError
+            lo, hi = max(lo, a), min(hi, b)
         except ValueError:
             raise SystemExit("error: --time-range must be A,B in seconds")
-    if hi - lo <= args.step * 2:
-        fail("error: signal and audio do not overlap long enough")
+    if hi <= lo:
+        fail("error: no signal in requested time range")
 
     radius = int(math.floor(args.max_lag / args.step + 1e-9))
     lags = np.arange(-radius, radius + 1) * args.step
     rs = []
     ns = []
     for lag in lags:
-        m = (ts >= lo) & (ts <= hi) & (ts + lag >= ta[0]) & (ts + lag <= ta[-1])
+        m = (ts >= lo) & (ts <= hi) & audio_coverage(ts + lag, ta)
         n = int(m.sum())
         if n < 8:
             rs.append(float("nan"))
@@ -306,13 +372,15 @@ def align(args):
             continue
         av = np.interp(ts[m] + lag, ta, env)
         sv = vs[m]
-        if np.std(sv) == 0 or np.std(av) == 0:
+        if np.ptp(sv) == 0 or np.ptp(av) == 0:
             rs.append(float("nan"))
             ns.append(n)
             continue
         rs.append(float(np.corrcoef(sv, av)[0, 1]))
         ns.append(n)
     rs = np.array(rs)
+    if max(ns) < 8:
+        fail("error: no lag has 8 overlapping samples; check the time origins and --max-lag")
     if np.all(~np.isfinite(rs)):
         fail("error: correlation is undefined (constant signal or audio envelope)")
     best = int(np.nanargmax(rs))
@@ -323,9 +391,10 @@ def align(args):
     if args.json:
         ensure_parent(args.json)
         with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump({"band": list(band), "best_lag_s": best_lag, "r": best_r, "n": ns[best],
+            json.dump({"channel": args.channel, "band": list(band), "best_lag_s": best_lag, "r": best_r, "n": ns[best],
                        "max_lag_s": args.max_lag, "step_s": args.step,
-                       "lags": lags.tolist(), "r_curve": [round(float(v), 4) if np.isfinite(v) else None for v in rs]},
+                       "lags": lags.tolist(), "n_curve": ns,
+                       "r_curve": [round(float(v), 4) if np.isfinite(v) else None for v in rs]},
                       fh, ensure_ascii=False, allow_nan=False)
     if args.out:
         ensure_parent(args.out)
@@ -353,7 +422,7 @@ def align(args):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Audio level/band/spectrogram probe and audio-vs-motion alignment.")
+    ap = argparse.ArgumentParser(description="Audio level, per-channel features, transient detection and alignment.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("probe", help="RMS/peak, window table, spectrogram, band energies")
@@ -383,10 +452,26 @@ def main():
     a.add_argument("--json", help="write alignment result JSON here")
     a.set_defaults(func=align)
 
+    for parser in (p, a):
+        parser.add_argument("--channel", type=parse_channel, default="mix", help="mix (default) or zero-based channel")
+    f = sub.add_parser("features", help="independent per-channel band power and spectral flux peaks")
+    f.add_argument("input")
+    f.add_argument("--channel", default="all", help="all (default), mix or a zero-based channel")
+    f.add_argument("--rate", type=int, default=16000)
+    f.add_argument("--nperseg", type=int, default=512, help="STFT samples per window, hop is a quarter window")
+    f.add_argument("--bands", required=True, help="comma-separated Hz intervals, e.g. 100-500,500-3500")
+    f.add_argument("--min-interval", type=float, default=0.05, help="minimum spacing between peaks in seconds")
+    f.add_argument("--min-db", type=float, default=-65, help="minimum in-band power for an event")
+    f.add_argument("--out", required=True, help="prefix for CSV features and JSON events")
     args = ap.parse_args()
     if args.rate <= 0:
         ap.error("--rate must be positive")
+    if args.cmd == "features":
+        from audio_features import features
+        return features(args)
     if args.cmd == "probe":
+        if args.fmax is not None and (not math.isfinite(args.fmax) or args.fmax <= 0):
+            ap.error("--fmax must be positive and finite")
         if args.win <= 0 or not math.isfinite(args.win):
             ap.error("--win must be positive")
         if args.nperseg < 64:

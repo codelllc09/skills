@@ -8,6 +8,11 @@ from pathlib import Path
 import sys
 
 
+def within_gap(interval, limit):
+    """Allow sub-nanosecond rounding when subtracting two timestamps (scalar or array)."""
+    return interval <= limit + 1e-9
+
+
 def observations(path, ids, min_score):
     """Preserve missing observations as breaks, never carry coordinates forward."""
     frames = {}
@@ -151,7 +156,7 @@ def main():
         for frame, (t, xy) in trace.items():
             prev_t, prev_xy = trace.get(frame - 1, (None, None))
             mid = speed = math.nan
-            if xy and prev_xy and t - prev_t <= args.max_gap:
+            if xy and prev_xy and within_gap(t - prev_t, args.max_gap):
                 mid = (t + prev_t) / 2
                 speed = math.dist(xy, prev_xy) / (t - prev_t)
             writer.writerow([frame, t, *(xy or (math.nan, math.nan)), int(bool(xy)), mid, speed])

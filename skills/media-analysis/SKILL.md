@@ -1,6 +1,6 @@
 ---
 name: media-analysis
-description: "分析本地视频和音频，支持抽帧、目标跟踪、轨迹重建、频谱分析和音画对齐，提供可复核的时间戳和测量数据。"
+description: "分析本地视频和音频，支持抽帧、自适应目标跟踪、轨迹重建、透视校正、多声道频谱分析、瞬态检测和音画对齐。"
 license: MIT
 metadata:
   short-description: 本地抽帧、运动跟踪、音画对齐与验证
@@ -30,9 +30,10 @@ python <skill>/scripts/clip_view.py in.mp4 --start 0 --end 3 --frames 6 --crop 0
 | 任务 | 路径 |
 |---|---|
 | 定位事件、核对画面细节 | [抽帧与跟踪](references/video-cv.md) · FFmpeg/ffprobe + Python。无 OpenCV 时用 `frame_sheet.py` |
-| 跟踪目标、重建轨迹、评估误差 | [轨迹与校准](references/motion.md) · `track.py → motion_trace.py → traj_render.py`，需要 OpenCV、NumPy、Matplotlib。已有跟踪 CSV 时可直接从第二步开始 |
-| 分析音频特征、测量音画时延 | [音频对齐与对照](references/audio-signal.md) · `audio_signal.py`，频谱另需 SciPy。语音内容用可用的转写工具 |
+| 跟踪、遮挡后重定位、多帧联合优化 | [轨迹与校准](references/motion.md) · 单目标从 `track.py auto` 开始。已有 CSV 可用 `motion_trace.py → traj_render.py` |
+| 拟合直边、校正平面透视 | [图像几何](references/geometry.md) · `geometry.py` 可同步变换轨迹坐标 |
+| 分声道分析频带、定位瞬态、测量音画时延 | [音频对齐与对照](references/audio-signal.md) · `audio_signal.py features` 先检查各声道，`align` 复核时延。语音内容用可用的转写工具 |
 | 判断重建是否可信、某路输入是否有贡献 | [验证与汇报](references/evidence-discipline.md) · 对照同一数值输出，必要时用 `ablate.py` 比哈希 |
 | 常规追踪失败、考虑其他算法 | [选型记录](references/algorithm-notes.md) · 可选模型另有依赖、下载和许可限制 |
 
-只执行与问题有关的步骤。交付时附关键时间点或区间、测量值和证据路径，说明误差、数据缺失和各路信号对结论的实际影响。
+视觉计算用 OpenCV、NumPy，联合优化和频谱分析另需 SciPy，绘图需 Matplotlib。交付时附关键时间点或区间、测量值和证据路径，说明误差、数据缺失和各路信号对结论的实际影响。

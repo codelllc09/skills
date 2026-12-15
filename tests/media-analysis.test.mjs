@@ -48,6 +48,7 @@ const sciPy = pickPythonWith("numpy, scipy, matplotlib");
 const plotPy = pickPythonWith("numpy, matplotlib");
 const npPy = pickPythonWith("numpy");
 const skPy = pickPythonWith("numpy, scipy, skimage, cv2");
+const advancedPy = pickPythonWith("numpy, scipy, matplotlib, cv2");
 const torchPy = process.env.COTRACKER_TEST === "1" ? pickPythonWith("torch, numpy, cv2") : null;
 const needCv = cvPy ? needFfmpeg : "cv2/numpy python not found";
 const needSci = sciPy ? needFfmpeg : "numpy/scipy/matplotlib python not found";
@@ -93,6 +94,13 @@ for i in range(10):
 
 test("media_probe.py --help", { skip: py ? false : "python not found" }, () => {
 	assert.equal(run(py, [probe, "--help"]).status, 0);
+});
+
+test("adaptive tracking, image geometry and multichannel audio", {
+	skip: advancedPy ? needFfmpeg : "numpy/scipy/matplotlib/cv2 python not found",
+}, () => {
+	const r = run(advancedPy, [path.join(root, "tests", "media_analysis_advanced.py")]);
+	assert.equal(r.status, 0, r.stderr);
 });
 
 test("new media-analysis scripts answer --help", { skip: py ? false : "python not found" }, () => {
