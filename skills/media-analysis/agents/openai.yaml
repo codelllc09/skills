@@ -1,0 +1,4 @@
+# 本地媒体取证面向 pi（无宿主视频理解）；Codex 自带视频/媒体理解与宿主工具，暂不需要本 skill。
+# 对 Codex 隐藏，不进提示词的 skill 列表，仅显式点名可用。
+policy:
+  allow_implicit_invocation: false

@@ -19,7 +19,7 @@ Windows：先装 Git for Windows（pi 原生 Windows 的 bash 工具默认用 Gi
 - git-guard：仓库守护——push 隐私门禁 hook、历史清洗、防灾加固、npm 发版
 - isolated-test †：隔离验证四档（L1 临时 HOME / L2 bwrap / L3 容器 / L4 VM）——选档、断言、报告
 - visualize †：可视化总入口——结构图（Mermaid / 手绘 SVG）、数据图（matplotlib）、交互 HTML（ECharts）
-- media-analysis：本地视频/音频取证分析——抽帧裁切、OpenCV 跟踪/轨迹还原、音频 STFT、校准与消融验证
+- media-analysis †：本地视频/音频取证分析——抽帧裁切、OpenCV 跟踪/轨迹还原、音频 STFT、校准与消融验证
 
 ## 推荐的第三方 skill
 
