@@ -15,7 +15,6 @@ Windows：先装 Git for Windows（pi 原生 Windows 的 bash 工具默认用 Gi
 
 - code-review †：对指定改动做只读、缺陷优先的审查，返回全部可执行发现
 - fork-join：大活拆成自包含简报、多会话/子代理并行执行，再逐项回收（手动触发）
-- loupe：单图本地像素统计 + 离线 OCR，给无视觉或看不准的模型用
 - remote-ops：远程设备清单与 ssh/rsync/scp 操作；主机清单在本机，不入库
 - git-guard：仓库守护——push 隐私门禁 hook、历史清洗、防灾加固、npm 发版
 - isolated-test †：隔离验证四档（L1 临时 HOME / L2 bwrap / L3 容器 / L4 VM）——选档、断言、报告
