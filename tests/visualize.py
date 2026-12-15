@@ -14,7 +14,7 @@ class Launcher(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.script = self.root / "test plot.py"
         self.script.write_text("import sys; sys.exit(17)")
         self.venv = self.root / ".venv"

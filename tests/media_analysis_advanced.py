@@ -21,7 +21,7 @@ class MediaCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
 
     def cli(self, script, *args, error=None):
         r = subprocess.run([sys.executable, str(SCRIPTS / (script + ".py")), *args],

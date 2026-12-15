@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { bashOk, root, run } from "./helpers.mjs";
@@ -9,7 +9,8 @@ const py = ["python3", "python"].find(cmd => run(cmd, ["-V"]).status === 0);
 const skip = !bashOk || !py || run("uv", ["--version"]).status !== 0 ? "needs Bash, Python and uv" : false;
 
 test("private uv skill creates its environment only on first use and preserves it on update", { skip }, t => {
-	const cwd = mkdtempSync(path.join(os.tmpdir(), "media env-"));
+	// Match the launcher's resolved root even when Windows TEMP uses an 8.3 alias.
+	const cwd = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "media env-")));
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
 	const src = path.join(cwd, "src");
 	const dest = path.join(cwd, "installed");
