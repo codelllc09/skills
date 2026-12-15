@@ -1,0 +1,9 @@
+NOTICE.md
+CHANGELOG.local.md
+lanes/*.md
+lanes/*.json
+vendor/diagram-design/GUIDE.md
+vendor/diagram-design/LICENSE
+vendor/diagram-design/assets/*.html
+vendor/diagram-design/references/*.md
+vendor/diagram-design/scripts/*.py

@@ -6,19 +6,22 @@
 
 | 用途 | 包 |
 |---|---|
-| 基础绘图、出版级输出 | matplotlib（中央环境已装） |
+| 基础绘图、出版级输出 | matplotlib |
 | 统计图语法 | seaborn |
 | 数据读取、清洗、聚合 | pandas |
-| 拟合、分布、检验 | numpy、scipy（已装）；statsmodels 按需 |
+| 拟合、分布、检验 | numpy、scipy，statsmodels 按需 |
 
 不用 plotly、bokeh、altair：交互归 interactive 车道，避免两套视觉体系。
 
 ## 解释器与依赖
 
-- 解释器按 `$PI_VIS_PY` → `~/.virtualenvs/main/bin/python`（Windows：`Scripts/python.exe`）→ `python3`/`python` 选
-- 依赖清单：`<skill-dir>/lanes/data-figure-requirements.txt`。缺包就装，不用 pip，不绕（Windows 把 `-p` 换成实际解释器）：
-  `uv pip install -p ~/.virtualenvs/main/bin/python -r <skill-dir>/lanes/data-figure-requirements.txt`
-- parquet 需 pyarrow（未装），先转 CSV 或按需装
+```bash
+python3 "<skill-dir>/scripts/run.py" figure plot.py
+python3 "<skill-dir>/scripts/run.py" figure --stats --parquet plot.py input.parquet
+```
+
+- `figure` 按需建环境，保留当前工作目录。脚本名前可加 `--stats`（statsmodels）、`--parquet`（pyarrow），脚本名后的参数原样传给脚本。
+- 显式设置 `PI_VIS_PY` 时，`figure` 直接使用该解释器，依赖由调用者管理。
 
 ## 标准头部
 

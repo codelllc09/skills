@@ -31,16 +31,34 @@ try:
     for rel in ("pyproject.toml", "uv.lock", "scripts/run.py", "SKILL.md"):
         if not (source / rel).is_file():
             sys.exit(f"missing {rel}")
-    patterns = ("pyproject.toml", "uv.lock", ".gitignore", "scripts/*.py",
-                "references/*.md", "agents/*.yaml", "SKILL.md")
-    files = []
+    patterns = ["pyproject.toml", "uv.lock", ".gitignore", "scripts/*.py",
+                "references/*.md", "agents/*.yaml"]
+    # Optional additions are relative file patterns, never recursive directory copies.
+    manifest = source / "install-files.txt"
+    if manifest.is_symlink():
+        sys.exit(f"unexpected link: {manifest.name}")
+    if manifest.is_file():
+        patterns.append(manifest.name)
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            pattern = line.strip()
+            if not pattern or pattern.startswith("#"):
+                continue
+            parts = pattern.split("/")
+            if (any(not p or p.startswith(".") or p == "__pycache__" for p in parts)
+                    or any(c in pattern for c in ("\\", ":", "**"))
+                    or any(c in "/".join(parts[:-1]) for c in "*?[")):
+                sys.exit(f"invalid install pattern: {pattern}")
+            patterns.append(pattern)
+    patterns.append("SKILL.md")
+    files = {}
     for pattern in patterns:
         for src in source.glob(pattern):
             target = dest / src.relative_to(source)
             if src.resolve() != src or target.resolve() != target:
                 sys.exit(f"unexpected link: {src.name}")
-            files.append((src, target))
-    for src, target in files:
+            if src.is_file() and (not src.name.startswith(".") or src.name == ".gitignore"):
+                files[src] = target
+    for src, target in files.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
             name = Path(tmp.name)

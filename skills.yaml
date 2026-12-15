@@ -9,7 +9,7 @@ target: ~/.agents/skills
 
 npx:
   - source: .            # 本仓库全部 skill
-    uv_skills: [media-analysis]  # 单独同步，保留本地环境和模型
+    uv_skills: [media-analysis, visualize]  # 单独同步，保留本地环境和模型
   - source: mattpocock/skills
     skills: [pr]
   - source: leaferjs/leafer-ai   # Canvas 2D 图形应用；11 MB 文档+示例，按需读取

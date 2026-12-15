@@ -30,6 +30,12 @@ license: MIT
 
 一条车道表现力不够、达不到任务要求时，组合多条，以完成任务为先；此时按需读多个 `lanes/` 文件。常见组合：结构图配时序图（两张 Mermaid，或合成一张 static 单页）；数据图配交互（data-figure 出静态图，要 hover 再做 interactive 页）；static 单页内嵌 data-figure 导出的 SVG。
 
+## 运行环境
+
+数据图和结构图 PNG 导出用 `scripts/run.py`，首次使用时由 uv 按 `uv.lock` 同步所需依赖到本目录的 `.venv`。需本机 Python 3.11–3.14，Windows 可用 `py`。离线时在子命令前加 `--offline`，仅使用已装的 Python 依赖。字体和 Chromium 另备。
+
+HTML 包装、SVG 导出、校验和导入脚本直接用 Python 标准库。Mermaid 图片用 `mmdc`。这些操作不建环境。
+
 ## 全局规则
 
 - 落盘：项目内（cwd 在 git 工作树内，或有 `package.json` / `pyproject.toml` / `Cargo.toml` / `go.mod`）→ `<cwd>/visualizations/`；其它位置（含家目录）→ `~/Documents/visualizations/<YYYY-MM-DD>_<主题slug>.<会话id前8位>/`，一场对话一个子目录：首次落盘时用 `date +%F` 和 `${PI_SESSION_ID:0:8}` 拼出，本场后续产物都放进去；压缩后拿不准，按会话 id 后缀找回。slug 用 ASCII 小写连字符，从任务主题取名。不写 `/` 和系统临时目录。Mermaid 代码块不落盘。
@@ -44,4 +50,4 @@ license: MIT
 - `references/interactive.md`：交互页契约、设计系统、组合模式；`references/charts.md`：图表选型与实现；`charts-echarts.md`：ECharts 逐族 option。中文自写，一次读完再动手
 - `scripts/render.py`：fragment 包装成独立页，`--serve` 本地预览
 - `vendor/diagram-design/`：cathrynlavery/diagram-design v2.6.136（MIT，原样）。`references/type-*.md` 是 45 种图的版式，`scripts/` 是校验与导出
-- 来源细节：`NOTICE.md`；改动日志：`CHANGELOG.local.md`。data-figure 车道依赖清单在 `lanes/data-figure-requirements.txt`
+- 依赖分组见 `pyproject.toml`，来源见 `NOTICE.md`，改动见 `CHANGELOG.local.md`
