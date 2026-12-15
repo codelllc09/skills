@@ -99,7 +99,7 @@ def parse_args(argv):
         if args.language not in ("auto", "zh", "en", "ja", "ko", "yue"):
             parser.error("SenseVoice supports auto, zh, en, ja, ko or yue")
         if args.device != "cpu":
-            parser.error("the bundled SenseVoice environment supports CPU only")
+            parser.error("the bundled SenseVoice engine supports CPU only")
     return args
 
 
@@ -177,9 +177,13 @@ def speech(args, tmp, checkpoint, prepare):
     media = audio_download(args, tmp) if args.remote else Path(args.source)
     src = Source(media)
     src.select("audio", args.audio_stream)
-    python, env = sys.executable, os.environ.copy()
     if prepare:
-        python, env = prepare(ROOT / "sensevoice" if sense else ROOT, None if sense else "speech", args.offline)
+        extras = ("sensevoice" if sense else "speech",)
+        if args.diarize:
+            extras += ("diarization",)
+        python, env = prepare(extras, offline=args.offline)
+    else:
+        python, env = sys.executable, os.environ.copy()
     env.update(OMP_NUM_THREADS=str(args.threads), MKL_NUM_THREADS=str(args.threads),
                OPENBLAS_NUM_THREADS="1", NUMBA_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1",
                MPLCONFIGDIR=str(tmp / "mpl"), NUMBA_CACHE_DIR=str(tmp / "numba"))
@@ -188,12 +192,9 @@ def speech(args, tmp, checkpoint, prepare):
     result = tmp / "result.json"
     job.update(path=str(media), model=model, vad_model=vad, result=str(result), checkpoint=str(checkpoint))
     if args.diarize:
-        # Run the two models sequentially, including when SenseVoice uses a separate venv.
-        speaker_python, speaker_env = prepare(ROOT, "diarization", args.offline) if prepare else (python, env)
-        speaker_env.update(OMP_NUM_THREADS=str(args.threads), MKL_NUM_THREADS=str(args.threads),
-                           OPENBLAS_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1")
-        code = run_child([str(speaker_python), str(ROOT / "scripts" / "diarize.py")],
-                         payload=json.dumps(job, default=str).encode(), env=speaker_env)
+        # Release speaker models before loading ASR weights in the same environment.
+        code = run_child([str(python), str(ROOT / "scripts" / "diarize.py")],
+                         payload=json.dumps(job, default=str).encode(), env=env)
         if code:
             raise RuntimeError("speaker analysis failed; see the worker diagnostic above")
         analysis = json.loads(result.read_text(encoding="utf-8"))

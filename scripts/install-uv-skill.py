@@ -17,8 +17,7 @@ def install(source, dest):
         if not (source / rel).is_file():
             raise ValueError(f"missing {rel}")
     files = [f for pattern in ("pyproject.toml", "uv.lock", ".gitignore", "scripts/*.py",
-                               "references/*.md", "agents/*.yaml", "sensevoice/pyproject.toml",
-                               "sensevoice/uv.lock", "SKILL.md") for f in source.glob(pattern)]
+                               "references/*.md", "agents/*.yaml", "SKILL.md") for f in source.glob(pattern)]
     for f in files:
         target = dest / f.relative_to(source)
         if f.is_symlink() or not f.resolve().is_relative_to(source) or not target.resolve().is_relative_to(dest):

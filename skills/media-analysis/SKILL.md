@@ -24,7 +24,7 @@ metadata:
 
 ## 环境
 
-`<skill>` 指本文件所在目录。需要 uv、本机 Python 3.11–3.14、FFmpeg 和 ffprobe。安装时不建环境。首次需要依赖时按 `uv.lock` 创建本目录的 `.venv`，后续复用。仅用 `transcribe` 取字幕不建环境。SenseVoice 按需使用独立的 `sensevoice/.venv`。无需激活，不修改全局 Python。Windows 可用 `py` 代替 `python3`。
+`<skill>` 指本文件所在目录。需要 uv、本机 Python 3.11–3.14、FFmpeg 和 ffprobe。所有工具共用本目录的 `.venv`，首次需要依赖时按 `uv.lock` 创建。安装和仅用 `transcribe` 取字幕时不建环境。无需激活，不修改全局 Python。Windows 可用 `py` 代替 `python3`。
 
 - 依赖按需安装。离线时只用已有文件，在工具名前加 `--offline`，缺依赖直接报错。识别模型需另备本地权重。
 - 仅需元数据、无标签帧页或字幕解析时，可直接用系统 Python 运行 `scripts/media_probe.py`、`scripts/frame_sheet.py` 或 `scripts/listen.py subtitles`，跳过依赖同步。

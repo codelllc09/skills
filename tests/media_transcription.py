@@ -13,6 +13,7 @@ import acquire
 import diarize
 from listen import subtitles, whisper_cues
 import media_io
+import run
 import speaker_models
 import speaker_turns
 import speech_engine
@@ -167,6 +168,41 @@ class Transcript(MediaCase):
     def test_sensevoice_options(self):
         for flag, value in [("--device", "cuda"), ("--language", "fr")]:
             self.cli("transcribe", "a.wav", "--engine", "sensevoice", flag, value, "--out", "bad", error="SenseVoice")
+
+    def test_asr_syncs_selected_extras_once_in_shared_environment(self):
+        python = self.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        python.parent.mkdir(parents=True)
+        python.touch()
+
+        def worker(cmd, payload, env):
+            self.assertEqual(cmd[0], str(python))
+            self.assertEqual(env["UV_PROJECT_ENVIRONMENT"], str(python.parent.parent))
+            result = dict(source_id="sample", turns=[], speaker_count=0, requested_speakers=None,
+                          min_speakers=None, cues=[], checks=[])
+            Path(json.loads(payload)["result"]).write_text(json.dumps(result))
+            return 0
+
+        for engine, extra in (("whisper", "speech"), ("sensevoice", "sensevoice")):
+            for diarize in (False, True):
+                flags = ["--diarize"] if diarize else []
+                args = transcribe.parse_args(["sample.wav", "--out", "out", "--engine", engine, "--offline", *flags])
+                with self.subTest(engine=engine, diarize=diarize), \
+                        patch.object(run, "ROOT", self.root), patch("run.shutil.which", return_value="uv"), \
+                        patch("run.subprocess.run") as sync, patch("transcribe.Source"), \
+                        patch("transcribe.model_path", return_value="model"), \
+                        patch("transcribe.run_child", side_effect=worker) as child:
+                    sync.return_value.returncode = 0
+                    transcribe.speech(args, self.root, self.root / "checkpoint", run.prepare)
+                    sync.assert_called_once()
+                    cmd = sync.call_args.args[0]
+                    self.assertEqual(cmd[cmd.index("--project") + 1], str(self.root))
+                    self.assertIn("--offline", cmd)
+                    self.assertIn("--inexact", cmd)
+                    self.assertNotIn("--all-extras", cmd)
+                    self.assertEqual("--no-build" in cmd, engine == "whisper")
+                    self.assertEqual([cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--extra"],
+                                     [extra, "diarization"] if diarize else [extra])
+                    self.assertEqual(child.call_count, 2 if diarize else 1)
 
     def test_speaker_options_and_explicit_models(self):
         for flags in [("--diarize", "--mode", "subtitle"), ("--speakers", "0"), ("--min-speakers", "27"),

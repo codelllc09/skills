@@ -22,9 +22,9 @@ python3 "<skill>/scripts/run.py" review video.mp4 --start 8 --end 36 --audio-str
 | 默认 `whisper`，适合多语言、技术术语 | `.models/whisper`，含 model.bin、config.json、tokenizer.json | faster-whisper 分段并过滤非语音 |
 | `sensevoice`，适合中文 | `.models/sensevoice` 和 `.models/fsmn-vad`，完整的 SenseVoiceSmall 和 FSMN-VAD 模型目录 | 按语音活动边界估计，非逐字时间戳 |
 
-路径相对 skill。用 `--model` 和 `--vad-model` 指定可信本地目录。转写不会自动下载权重。首次转写才同步依赖。默认 CPU 单线程，`--threads` 调整。
+路径相对 skill。用 `--model` 和 `--vad-model` 指定可信本地目录。转写不会自动下载权重。Whisper、SenseVoice 和说话人区分按需安装到同一 `.venv`，切换引擎保留已装依赖。默认 CPU 单线程，`--threads` 调整。
 
-SenseVoice 使用独立的 CPU 版 PyTorch。`--language` 支持 `auto`（默认）、`zh`、`en`、`ja`、`ko`、`yue`。默认合并间隔小于 800 毫秒的短段，每段最多 30 秒，可调 `--gap-ms`、`--max-seg-s`。多语言结果标为 `mul`，各段语言见 JSON。
+SenseVoice 使用 CPU 版 PyTorch。`--language` 支持 `auto`（默认）、`zh`、`en`、`ja`、`ko`、`yue`。默认合并间隔小于 800 毫秒的短段，每段最多 30 秒，可调 `--gap-ms`、`--max-seg-s`。多语言结果标为 `mul`，各段语言见 JSON。
 
 ## 区分说话人
 

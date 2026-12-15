@@ -35,10 +35,7 @@ test("private uv skill creates its environment only on first use and preserves i
 	check(py, install);
 	assert.equal(existsSync(path.join(dest, ".venv")), false);
 	assert.equal(existsSync(path.join(dest, ".cache")), false);
-	assert.equal(existsSync(path.join(dest, "sensevoice", ".venv")), false);
-	for (const name of ["uv.lock", "pyproject.toml"]) {
-		assert.equal(readFileSync(path.join(dest, "sensevoice", name), "utf8"), "optional project");
-	}
+	assert.equal(existsSync(path.join(dest, "sensevoice")), false);
 	check(py, install);
 	assert.equal(existsSync(path.join(dest, ".venv")), false);
 	const actual = JSON.parse(check(py, [entry, "--offline", "media_probe"]));
@@ -50,7 +47,8 @@ test("private uv skill creates its environment only on first use and preserves i
 		assert.notEqual(bad.status, 0);
 		assert.match(bad.stderr, /external virtual environment/);
 	}
-	for (const dir of [".venv", ".models", ".cache"]) {
+	const preserved = [".venv", ".models", ".cache", "sensevoice/.venv"];
+	for (const dir of preserved) {
 		mkdirSync(path.join(dest, dir), { recursive: true });
 		writeFileSync(path.join(dest, dir, "keep"), "local");
 	}
@@ -59,7 +57,7 @@ test("private uv skill creates its environment only on first use and preserves i
 	writeFileSync(path.join(src, "scripts", "run.py"), "raise SystemExit(1)\n");
 	check(py, install);
 	assert.equal(readFileSync(path.join(dest, "SKILL.md"), "utf8"), "updated");
-	for (const dir of [".venv", ".models", ".cache"]) {
+	for (const dir of preserved) {
 		assert.equal(readFileSync(path.join(dest, dir, "keep"), "utf8"), "local");
 	}
 	assert.equal(existsSync(outside), false);

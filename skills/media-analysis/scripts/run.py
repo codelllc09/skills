@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Set up this skill's private uv project and run an analysis from the caller's directory."""
 import argparse
+from functools import partial
 import os
 from pathlib import Path
 import shutil
@@ -12,43 +13,46 @@ TOOLS = ("media_probe", "frame_sheet", "review", "clip_view", "audio_signal", "l
          "geometry", "track", "motion_trace", "traj_render", "ablate", "cotracker_track")
 
 
-def needed_extra(tool, args):
+def needed_extras(tool, args):
     if tool == "listen" and args and args[0] in ("speech", "events"):
-        return args[0]
+        return (args[0],)
     if tool == "enhance" and "--ocr" in args:
-        return "ocr"
+        return ("ocr",)
     if tool == "track" and args[:1] == ["phase"]:
         method = argparse.ArgumentParser(add_help=False)
         method.add_argument("--method", default="cv2")
         if method.parse_known_args(args)[0].method in ("skimage", "auto"):
-            return "phase"
-    return None
+            return ("phase",)
+    return ()
 
 
-def prepare(project, extra=None, offline=False, all_extras=False):
+def prepare(extras=(), *, offline=False, all_extras=False):
     uv = shutil.which("uv")
     if not uv:
         raise SystemExit("uv is required for setup. See SKILL.md for offline alternatives.")
-    venv = project / ".venv"
-    if venv.is_symlink() or venv.resolve().parent != project:
+    venv = ROOT / ".venv"
+    if venv.is_symlink() or venv.resolve().parent != ROOT:
         raise SystemExit("refusing to sync an external virtual environment")
     env = os.environ.copy()
     for key in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "PYTHONHOME", "UV_PYTHON", "UV_ACTIVE"):
         env.pop(key, None)
     env.update(UV_PROJECT_ENVIRONMENT=str(venv), UV_CONCURRENT_DOWNLOADS="2", UV_CONCURRENT_INSTALLS="1",
-               MPLCONFIGDIR=str(project / ".cache" / "matplotlib"), PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
-    cmd = [uv, "sync", "--project", str(project), "--frozen", "--inexact", "--no-python-downloads",
+               MPLCONFIGDIR=str(ROOT / ".cache" / "matplotlib"), PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    # Keep extras installed by earlier calls when switching tools or engines.
+    cmd = [uv, "sync", "--project", str(ROOT), "--frozen", "--inexact", "--no-python-downloads",
            "--no-cache", "--quiet"]
-    if project == ROOT:
-        cmd.append("--no-build")
-    else:
+    if all_extras or "sensevoice" in extras:
+        # Some FunASR dependencies are only distributed as source archives.
         env.update(UV_CONCURRENT_BUILDS="1", MAX_JOBS="1", CMAKE_BUILD_PARALLEL_LEVEL="1")
+    else:
+        cmd.append("--no-build")
     if offline:
         cmd.append("--offline")
     if all_extras:
         cmd.append("--all-extras")
-    elif extra:
-        cmd += ["--extra", extra]
+    else:
+        for extra in extras:
+            cmd += ["--extra", extra]
     result = subprocess.run(cmd, env=env)
     if result.returncode:
         raise SystemExit(result.returncode)
@@ -69,8 +73,8 @@ def main():
         ap.error("setup options go before the tool name")
     if args.tool == "transcribe":
         import transcribe
-        return transcribe.main(args.args, offline=args.offline, prepare=prepare)
-    python, env = prepare(ROOT, needed_extra(args.tool, args.args), args.offline, args.all_extras)
+        return transcribe.main(args.args, offline=args.offline, prepare=partial(prepare, all_extras=args.all_extras))
+    python, env = prepare(needed_extras(args.tool, args.args), offline=args.offline, all_extras=args.all_extras)
     if args.tool == "setup":
         print(f"ready={python}")
         return 0
