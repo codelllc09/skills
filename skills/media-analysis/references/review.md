@@ -14,6 +14,8 @@ python3 "<skill>/scripts/run.py" review in.mp4 --start 0 --end 180 --page-second
 
 ## 本地标注
 
+完整转写、平台及内封字幕用 [transcribe](transcription.md)。把生成的 JSON 传给 `--annotations`，保留来源校验。下列 `listen` 命令用于单独提取短时标注。
+
 ```bash
 python3 "<skill>/scripts/run.py" listen subtitles in.srt --out work/sub.json
 python3 "<skill>/scripts/run.py" listen speech in.mp4 --start 0 --end 30 --model <本地模型目录> --out work/speech.json

@@ -21,6 +21,10 @@ test("private uv skill creates its environment only on first use and preserves i
 		return r.stdout;
 	}
 	mkdirSync(path.join(src, "scripts"), { recursive: true });
+	mkdirSync(path.join(src, "sensevoice", ".venv"), { recursive: true });
+	for (const name of ["uv.lock", "pyproject.toml"]) {
+		writeFileSync(path.join(src, "sensevoice", name), "optional project");
+	}
 	const entry = path.join(dest, "scripts", "run.py");
 	copyFileSync(path.join(root, "skills", "media-analysis", "scripts", "run.py"), path.join(src, "scripts", "run.py"));
 	writeFileSync(path.join(src, "SKILL.md"), "fixture");
@@ -31,6 +35,10 @@ test("private uv skill creates its environment only on first use and preserves i
 	check(py, install);
 	assert.equal(existsSync(path.join(dest, ".venv")), false);
 	assert.equal(existsSync(path.join(dest, ".cache")), false);
+	assert.equal(existsSync(path.join(dest, "sensevoice", ".venv")), false);
+	for (const name of ["uv.lock", "pyproject.toml"]) {
+		assert.equal(readFileSync(path.join(dest, "sensevoice", name), "utf8"), "optional project");
+	}
 	check(py, install);
 	assert.equal(existsSync(path.join(dest, ".venv")), false);
 	const actual = JSON.parse(check(py, [entry, "--offline", "media_probe"]));

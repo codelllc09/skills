@@ -57,13 +57,19 @@ def audio_track(src, args, end):
 def annotations(args, src, stream, end, audio):
     rows = []
     for path in args.annotations:
+        attributes = {}
         if path.suffix.lower() in (".vtt", ".srt"):
             kind, cues = "subtitles", subtitles(path)
+            attributes["origin"] = "sidecar"
         else:
             doc = json.loads(path.read_text(encoding="utf-8"))
             kind, cues = doc["kind"], doc["cues"]
+            attributes = {k: doc[k] for k in ("origin", "language", "engine", "timestamp_basis", "subtitle_stream")
+                          if k in doc}
             if kind not in ("events", "speech", "subtitles"):
                 raise ValueError("unknown annotation kind")
+            if kind == "subtitles" and doc.get("origin") == "embedded" and doc.get("source_id") != src.id:
+                raise ValueError("embedded subtitle source mismatch")
             if kind != "subtitles":
                 if (
                     not stream
@@ -80,7 +86,7 @@ def annotations(args, src, stream, end, audio):
             if "channel" in row and args.channel != "mix" and row["channel"] != args.channel:
                 continue
             if row["start_s"] < end and row["end_s"] > args.start:
-                rows.append(dict(row, kind=kind))
+                rows.append(dict(row, kind=kind, **attributes))
     return sorted(rows, key=lambda r: r["start_s"])
 
 
@@ -311,7 +317,7 @@ def review(args):
     dest, png = Path(args.out + ".json"), Path(args.out + ".png")
     protect([src.path, *args.annotations], [dest, png])
     opts = {k: v for k, v in vars(args).items() if k not in ("input", "annotations", "out", "reuse")}
-    key = fingerprint([6, src.id, opts, [(p.suffix, file_sha256(p)) for p in args.annotations]])
+    key = fingerprint([7, src.id, opts, [(p.suffix, file_sha256(p)) for p in args.annotations]])
     if args.reuse and dest.is_file() and png.is_file():
         try:
             cache = json.loads(dest.read_text(encoding="utf-8"))

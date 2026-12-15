@@ -1,6 +1,6 @@
 ---
 name: media-analysis
-description: "分析音频和视频，支持本地文件、媒体直链和视频平台链接。可分段浏览、定位事件、复核细节、跟踪运动、分析语音与声音、核对音画同步并导出证据。"
+description: "分析音频和视频，支持本地文件、媒体直链和视频平台链接。可提取字幕、转写语音、生成带时间戳的逐字稿，也可分段浏览、跟踪运动、识别声音、核对音画同步并导出证据。"
 license: MIT
 metadata:
   short-description: 音视频分析与证据复核
@@ -15,16 +15,17 @@ metadata:
 
 ## 获取素材
 
-本地文件直接使用。收到链接时，先将允许访问的素材下载到工作目录，再把实际文件路径传给分析脚本。仅下载目标条目，用 `media_probe` 核对时长和音视频流。下载失败时说明原因，不把网页或字幕当作原片。
+- 只需字幕、转写或演讲内容时先用 [transcribe](references/transcription.md)。默认先取平台字幕或内封文本字幕，无可用字幕才做本地语音识别。只取字幕传 `--mode subtitle`。核对原话或发现字幕与内容不符时，传 `--mode asr` 复核原声。禁止访问声音时不得自动回退转写。
+- 要结合画面时，本地文件直接使用。网络素材下载到工作目录，用 `media_probe` 核对时长和音视频流。用同一份文件做本地转写和画面分析。平台字幕另行核对版本与时间。
 
 - 媒体直链可用 `curl --disable --fail --location --globoff --proto '=http,https' --create-dirs --output work/source -- "$url"`。
 - 平台页面可用 `yt-dlp --ignore-config --no-playlist --print after_move:filepath -o 'work/source.%(ext)s' -- "$url"`，以打印的路径为准。
 
 ## 环境
 
-`<skill>` 指本文件所在目录。需要 uv、本机 Python 3.11–3.14、FFmpeg 和 ffprobe。安装时不建环境。首次运行 `scripts/run.py` 时按 `uv.lock` 创建本目录的 `.venv`，后续复用。无需激活，不修改全局 Python。Windows 可用 `py` 代替 `python3`。
+`<skill>` 指本文件所在目录。需要 uv、本机 Python 3.11–3.14、FFmpeg 和 ffprobe。安装时不建环境。首次需要依赖时按 `uv.lock` 创建本目录的 `.venv`，后续复用。仅用 `transcribe` 取字幕不建环境。SenseVoice 按需使用独立的 `sensevoice/.venv`。无需激活，不修改全局 Python。Windows 可用 `py` 代替 `python3`。
 
-- 依赖按需安装。离线时只用已有文件，在工具名前加 `--offline`，缺依赖直接报错。Whisper 和 YAMNet 需要另备本地模型。
+- 依赖按需安装。离线时只用已有文件，在工具名前加 `--offline`，缺依赖直接报错。识别模型需另备本地权重。
 - 仅需元数据、无标签帧页或字幕解析时，可直接用系统 Python 运行 `scripts/media_probe.py`、`scripts/frame_sheet.py` 或 `scripts/listen.py subtitles`，跳过依赖同步。
 
 ## 从概览到复核
@@ -49,7 +50,8 @@ python3 "<skill>/scripts/run.py" clip_view in.mp4 --start 1 --end 3 --frames 6 -
 
 | 问题 | 参考 |
 |---|---|
-| 长视频、音画事件、字幕、离线转写和声音分类 | [联合浏览](references/review.md) |
+| 平台与内封字幕、长音频转写、逐字稿和字幕导出 | [字幕与转写](references/transcription.md) |
+| 长视频、音画事件、时间轴与声音分类 | [联合浏览](references/review.md) |
 | 精确抽帧、续页、稳像、融合、OCR、基础跟踪 | [画面与跟踪](references/video-cv.md) |
 | 遮挡重定位、多帧优化、轨迹重建 | [轨迹与校准](references/motion.md) |
 | 拟合直边、透视校正、轨迹坐标映射 | [图像几何](references/geometry.md) |

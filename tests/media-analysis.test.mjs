@@ -109,6 +109,13 @@ test("playback clock, review, annotations and registration", {
 	assert.equal(r.status, 0, r.stderr);
 });
 
+test("subtitle acquisition, exports, VAD and resumable transcription", {
+	skip: advancedPy ? needFfmpeg : "skill environment missing",
+}, () => {
+	const r = run(advancedPy, [path.join(root, "tests", "media_transcription.py")]);
+	assert.equal(r.status, 0, r.stderr);
+});
+
 test("new media-analysis scripts answer --help", { skip: py ? false : "python not found" }, () => {
 	for (const s of [clipView, audioSignal, track, motionTrace, trajRender, ablate, cotracker]) {
 		assert.equal(run(py, [s, "--help"]).status, 0, s);

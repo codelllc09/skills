@@ -50,37 +50,45 @@ def observed_cues(cues, gaps):
         yield row
 
 
-def speech(audio, model, channel, language):
-    if channel == "all":
-        raise ValueError("select mix or one channel for speech")
+def whisper_model(model, threads=1, device="cpu"):
     if not all((model / f).is_file() for f in ("model.bin", "tokenizer.json", "config.json")):
         raise ValueError("provide a complete local faster-whisper model directory including tokenizer.json")
     os.environ["HF_HUB_OFFLINE"] = "1"
     from faster_whisper import WhisperModel
 
-    engine = WhisperModel(
+    return WhisperModel(
         str(model.resolve()),
         local_files_only=True,
-        device="cpu",
-        compute_type="int8",
-        cpu_threads=1,
+        device=device,
+        compute_type="float16" if device == "cuda" else "int8",
+        cpu_threads=threads,
         num_workers=1,
     )
-    x = audio.samples(16000, channel)
-    segments, info = engine.transcribe(x, language=language, beam_size=1, condition_on_previous_text=False)
+
+
+def whisper_cues(engine, x, language, start_s, *, vad=False):
+    segments, info = engine.transcribe(x, language=language, beam_size=5 if vad else 1,
+                                       vad_filter=vad, condition_on_previous_text=False)
     rows = []
     for segment in segments:
         start, end = max(segment.start, 0), min(segment.end, len(x) / 16000)
-        if end > start:
+        if end > start and segment.text.strip():
             rows.append(
                 dict(
-                    start_s=audio.start + start,
-                    end_s=audio.start + end,
+                    start_s=start_s + start,
+                    end_s=start_s + end,
                     text=segment.text,
                     no_speech_prob=float(segment.no_speech_prob),
                 )
             )
-    return dict(language=info.language, cues=rows, end_s=audio.start + len(x) / 16000)
+    return dict(language=info.language, cues=rows, end_s=start_s + len(x) / 16000)
+
+
+def speech(audio, model, channel, language):
+    if channel == "all":
+        raise ValueError("select mix or one channel for speech")
+    engine = whisper_model(model)
+    return whisper_cues(engine, audio.samples(16000, channel), language, audio.start)
 
 
 def yamnet_windows(samples, classify, labels, start, channel, top):

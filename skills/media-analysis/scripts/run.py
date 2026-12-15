@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ("media_probe", "frame_sheet", "review", "clip_view", "audio_signal", "listen", "enhance",
+TOOLS = ("media_probe", "frame_sheet", "review", "clip_view", "audio_signal", "listen", "transcribe", "enhance",
          "geometry", "track", "motion_trace", "traj_render", "ablate", "cotracker_track")
 
 
@@ -25,6 +25,39 @@ def needed_extra(tool, args):
     return None
 
 
+def prepare(project, extra=None, offline=False, all_extras=False):
+    uv = shutil.which("uv")
+    if not uv:
+        raise SystemExit("uv is required for setup. See SKILL.md for offline alternatives.")
+    venv = project / ".venv"
+    if venv.is_symlink() or venv.resolve().parent != project:
+        raise SystemExit("refusing to sync an external virtual environment")
+    env = os.environ.copy()
+    for key in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "PYTHONHOME", "UV_PYTHON", "UV_ACTIVE"):
+        env.pop(key, None)
+    env.update(UV_PROJECT_ENVIRONMENT=str(venv), UV_CONCURRENT_DOWNLOADS="2", UV_CONCURRENT_INSTALLS="1",
+               MPLCONFIGDIR=str(project / ".cache" / "matplotlib"), PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    cmd = [uv, "sync", "--project", str(project), "--frozen", "--inexact", "--no-python-downloads",
+           "--no-cache", "--quiet"]
+    if project == ROOT:
+        cmd.append("--no-build")
+    else:
+        env.update(UV_CONCURRENT_BUILDS="1", MAX_JOBS="1", CMAKE_BUILD_PARALLEL_LEVEL="1")
+    if offline:
+        cmd.append("--offline")
+    if all_extras:
+        cmd.append("--all-extras")
+    elif extra:
+        cmd += ["--extra", extra]
+    result = subprocess.run(cmd, env=env)
+    if result.returncode:
+        raise SystemExit(result.returncode)
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not python.is_file():
+        raise SystemExit("uv did not create the skill interpreter")
+    return python, env
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--offline", action="store_true", help="forbid fetching dependencies")
@@ -34,32 +67,10 @@ def main():
     args = ap.parse_args()
     if args.tool == "setup" and args.args:
         ap.error("setup options go before the tool name")
-    uv = shutil.which("uv")
-    if not uv:
-        ap.error("uv is required for setup. See SKILL.md for offline alternatives.")
-    venv = ROOT / ".venv"
-    if venv.is_symlink() or venv.resolve().parent != ROOT:
-        ap.error("refusing to sync an external virtual environment")
-    env = os.environ.copy()
-    for key in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "PYTHONHOME", "UV_PYTHON", "UV_ACTIVE"):
-        env.pop(key, None)
-    env.update(UV_PROJECT_ENVIRONMENT=str(venv), UV_CONCURRENT_DOWNLOADS="2", UV_CONCURRENT_INSTALLS="1",
-               MPLCONFIGDIR=str(ROOT / ".cache" / "matplotlib"), PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
-    cmd = [uv, "sync", "--project", str(ROOT), "--frozen", "--inexact", "--no-python-downloads",
-           "--no-build", "--no-cache", "--quiet"]
-    if args.offline:
-        cmd.append("--offline")
-    extra = needed_extra(args.tool, args.args)
-    if args.all_extras:
-        cmd.append("--all-extras")
-    elif extra:
-        cmd += ["--extra", extra]
-    result = subprocess.run(cmd, env=env)
-    if result.returncode:
-        return result.returncode
-    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not python.is_file():
-        ap.error("uv did not create the skill interpreter")
+    if args.tool == "transcribe":
+        import transcribe
+        return transcribe.main(args.args, offline=args.offline, prepare=prepare)
+    python, env = prepare(ROOT, needed_extra(args.tool, args.args), args.offline, args.all_extras)
     if args.tool == "setup":
         print(f"ready={python}")
         return 0
