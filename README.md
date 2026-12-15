@@ -9,7 +9,11 @@ npx skills@latest add codelllc09/skills -a pi                               # �
 
 `install.sh` 按 `skills.yaml` 装到用户级 `~/.agents/skills/`（pi、Codex 共读）：清单在 yaml，注释掉或删掉条目即不装；末行打印各源锚点。标 † 的对 Codex 隐藏（Codex 自带同类能力），仅显式点名可用。
 
-`media-analysis` 用 uv 和本机 Python 3.11–3.14 按需创建一个私有 `.venv`。只取字幕无需环境。`install.sh` 只同步文件，保留已有环境和模型。单独更新用 `python3 scripts/install-uv-skill.py skills/media-analysis "$HOME/.agents/skills/media-analysis"`。用 npx 重装可能清空本地模型。
+`media-analysis` 按需用 uv 和本机 Python 3.11–3.14 创建私有 `.venv`。只取字幕无需环境。用 `install.sh` 更新可保留环境、模型和缓存。用 npx 重装可能清空本地模型。
+
+```bash
+bash install.sh --sync-uv-skill skills/media-analysis "$HOME/.agents/skills/media-analysis"  # 单独更新
+```
 
 旧版升级后，首次使用 SenseVoice 会将依赖补到主环境。验证成功后可清理旧的 `sensevoice/.venv`，保留模型目录 `.models/sensevoice`。
 

@@ -15,7 +15,55 @@ if [ -z "$PY" ]; then
   done
 fi
 [ -n "$PY" ] || PY="python3"
-"$PY" -c 'import yaml' 2>/dev/null || { echo "需要 PyYAML：uv pip install --python $PY pyyaml" >&2; exit 2; }
+
+# 只替换发布文件，保留目标目录中的环境、模型和缓存。
+sync_uv_skill() {
+    "$PY" - "$1" "$2" <<'PY'
+import os, shutil, sys, tempfile
+from pathlib import Path
+
+source, dest = map(Path, sys.argv[1:])
+try:
+    source = source.resolve(strict=True)
+    if dest.is_symlink() or dest.resolve() == source:
+        sys.exit("destination must be an independent skill directory")
+    dest = dest.resolve()
+    for rel in ("pyproject.toml", "uv.lock", "scripts/run.py", "SKILL.md"):
+        if not (source / rel).is_file():
+            sys.exit(f"missing {rel}")
+    patterns = ("pyproject.toml", "uv.lock", ".gitignore", "scripts/*.py",
+                "references/*.md", "agents/*.yaml", "SKILL.md")
+    files = []
+    for pattern in patterns:
+        for src in source.glob(pattern):
+            target = dest / src.relative_to(source)
+            if src.resolve() != src or target.resolve() != target:
+                sys.exit(f"unexpected link: {src.name}")
+            files.append((src, target))
+    for src, target in files:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+            name = Path(tmp.name)
+        try:
+            shutil.copy2(src, name)
+            os.replace(name, target)
+        finally:
+            name.unlink(missing_ok=True)
+except (OSError, RuntimeError) as exc:
+    sys.exit(f"sync: {exc}")
+PY
+}
+
+if [ "$#" -gt 0 ]; then
+    if [ "$1" != --sync-uv-skill ] || [ "$#" -ne 3 ]; then
+        echo "用法: bash install.sh [--sync-uv-skill 源目录 目标目录]" >&2
+        exit 2
+    fi
+    sync_uv_skill "$2" "$3"
+    exit 0
+fi
+
+"$PY" -c 'import yaml' 2>/dev/null || { echo "请将 PI_SKILLS_PY 指向已安装 PyYAML 的 Python" >&2; exit 2; }
 command -v npx >/dev/null || { echo "需要 node/npm（npx）" >&2; exit 2; }
 
 # 清单 → 计划行（\x1f 分隔，保留空字段），bash 逐行执行
@@ -75,7 +123,7 @@ while IFS=$'\x1f' read -r -a f <&3; do   # 计划走 FD 3：子进程（npx/git�
     [ "${#f[@]}" -gt 0 ] && f[$(( ${#f[@]} - 1 ))]="${f[$(( ${#f[@]} - 1 ))]%$'\r'}"
     case "${f[0]}" in
     meta)   AGENT="${f[1]}"; TARGET="${f[2]}" ;;
-    uv-skill) "$PY" "$HERE/scripts/install-uv-skill.py" "$HERE/skills/${f[1]}" "$TARGET/${f[1]}" </dev/null ;;
+    uv-skill) sync_uv_skill "$HERE/skills/${f[1]}" "$TARGET/${f[1]}" ;;
     npx)    src="${f[1]}"; skills="${f[2]:-}"; lic="${f[3]:-}"
             args=(); for s in $skills; do args+=(-s "$s"); done
             npx -y skills add "$src" -g -y -a "$AGENT" "${args[@]}" </dev/null
