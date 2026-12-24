@@ -19,9 +19,10 @@ skill 本体无依赖：Markdown + POSIX bash 脚本。
 | 脚本 | 用途 |
 |---|---|
 | `scripts/check-deps.sh` | 选档前检查；`--tier` 单档非零退出 |
-| `scripts/probe.sh --expect <档>` | 进入后断言，失败非零 |
+| `scripts/run-l2.sh` | L2 执行封装：bwrap 挂载 + 只读源码 + run 目录 + 自动 probe |
+| `scripts/probe.sh --expect <档> [--workspace <path>]` | 进入后断言，失败非零 |
 | `scripts/probe.ps1 -Expect <env>` | Windows 原生：无需额外依赖（PS 5.1 自带） |
-| `scripts/cleanup.sh --list` | 收尾列残留，只读不删 |
+| `scripts/cleanup.sh --list` | 收尾列残留；`--rm` 只删带 `.iso-marker` 的目录或 `$PWD/.iso` / `~/.cache/iso` |
 | `tests/`（`npm test`） | 夹具契约 + L1/L2 活体；L3 需 `ISO_TEST_IMAGE` |
 
 ## 安装
@@ -60,4 +61,4 @@ Wayland headless 另装 `weston`。
 
 - L2：非特权 user namespace（Fedora 默认开启；Debian 需 `kernel.unprivileged_userns_clone=1`）。
 - L3：rootless podman 需 `/run/user/<uid>` 可写；SELinux 主机挂载加 `--security-opt label=disable`（或 `:Z`）。
-- L4：能连 `qemu:///session` 或 `qemu:///system`。
+- L4：优先能连 `qemu:///session`（`qemu:///system` 可能触发 Polkit 授权弹窗）。

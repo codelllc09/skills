@@ -43,16 +43,17 @@ metadata:
 | 时机 | 命令 |
 |---|---|
 | 选档前 | `scripts/check-deps.sh`（`--tier L2` 单档，非零=不可用） |
-| 进入后 | `scripts/probe.sh --expect L2`（失败非零；L4 需 `env=vm`） |
-| 收尾 | `scripts/cleanup.sh --list`（只列残留，不删） |
+| L2 执行 | `scripts/run-l2.sh -- <命令...>`（封装 bwrap、只读源码、自动跑 probe；`--ro PATH` 追加工具目录） |
+| 进入后 | `scripts/probe.sh --expect L2 --workspace "$PWD"`（失败非零；L4 需 `env=vm`） |
+| 收尾 | `scripts/cleanup.sh --list` 查残留；`--rm` 只删带 `.iso-marker` 的目录或 `$PWD/.iso` / `~/.cache/iso` |
 
 ### 硬规则
 
 1. 后端起不来（`bwrap` 缺失、podman 报错、VM 起不来）→ **停止并报告**；不得退回宿主继续跑。
 2. 禁止“备份真实 HOME 再还原”式隔离；L1 也必须 `env -i` 起步。
-3. 禁止在宿主 `/tmp`（常为 tmpfs，占 RAM）放大目录；用 `$PWD/.iso`（加 `.gitignore`）或 `~/.cache/`。
+3. 禁止在宿主 `/tmp`（常为 tmpfs，占 RAM）放大目录；用 `$PWD/.iso`（加 `.gitignore`）或 `~/.cache/iso`（跨项目）。
 4. L2/L3 及容器内先探测安全组件：缺 `bwrap`/`socat` 时 `sandbox-runtime` 会静默关闭（实测）——容器边界仍在，但任务依赖逐命令策略时必须停止报告。
-5. 用完清理：删临时目录、停容器、回滚或销毁一次性 VM、杀 Xvfb 等残留进程。
+5. 用完清理：删临时目录、停容器、回滚或销毁一次性 VM、杀 Xvfb 等残留进程；`cleanup.sh --list` 核对，`--rm` 只删带 `.iso-marker` 的目录或 `$PWD/.iso` / `~/.cache/iso`。
 
 ### 路由
 

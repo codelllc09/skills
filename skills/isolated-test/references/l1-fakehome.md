@@ -6,8 +6,9 @@
 
 ```bash
 SB="${ISO_ROOT:-$PWD/.iso}/run.$(date +%s).$$"
+HOST_HOME=$HOME
 mkdir -p "$SB"/{box,proj,tmp}
-touch "$SB/box/.iso-marker"
+touch "$SB/.iso-marker" "$SB/box/.iso-marker"
 trap 'rm -r -- "$SB" 2>/dev/null || true' EXIT
 
 env -i \
@@ -17,6 +18,7 @@ env -i \
   XDG_DATA_HOME="$SB/box/.local/share" \
   XDG_CACHE_HOME="$SB/box/.cache" \
   TMPDIR="$SB/tmp" \
+  ISO_HOST_HOME="$HOST_HOME" \
   bash -lc "set -eu; cd $SB/proj; test \"\$HOME\" = \"$SB/box\"; test -e \"\$HOME/.iso-marker\"; echo HOME_ISOLATED"
 ```
 
@@ -24,7 +26,7 @@ env -i \
 - 需要网络装包时只加必要变量；不要把宿主 token 带进去。
 - 大目录别放 `/tmp`（tmpfs 吃 RAM）：默认 `$PWD/.iso`，跨项目可用 `~/.cache/iso`。
 - `trap` 防中断残留；结束时确认目录已删。
-- `$PWD/.iso` 记得加进 `.gitignore`；跨项目复用时设 `ISO_ROOT=~/.cache/iso`。
+- `$PWD/.iso` 记得加进 `.gitignore`；跨项目复用时设 `ISO_ROOT=~/.cache/iso`（`cleanup.sh` 可识别）。
 - 若 harness 的命令守卫拦截 `rm -r`：改逐层 `rmdir`，或请用户清理；不要跳过清理。
 
 ## 适用

@@ -11,6 +11,7 @@ podman run --rm -it \
   --cap-drop=all --security-opt=no-new-privileges \
   --pids-limit=256 --memory=2g \
   --userns=keep-id \
+  -e ISO_HOST_HOME="$HOME" \
   -v "$PWD":/workspace:rw -w /workspace \
   <image> bash -lc 'set -eu; <command>'
 ```

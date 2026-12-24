@@ -1,12 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { root, sh, checkDeps, run, bashOk } from "./helpers.mjs";
+import { root, scripts, sh, checkDeps, run, bashOk } from "./helpers.mjs";
 
 const linux = process.platform === "linux";
 const needLinux = !linux || !bashOk ? "needs linux + bash" : false;
+const insideIso = (() => {
+	try {
+		if (readFileSync("/proc/1/comm", "utf8").trim() === "bwrap") return true;
+	} catch {}
+	return existsSync("/.dockerenv") || existsSync("/run/.containerenv");
+})();
 
 test("L1 live: fake HOME", { skip: needLinux }, () => {
 	const dir = mkdtempSync(path.join(os.tmpdir(), "iso-l1-"));
@@ -32,7 +38,7 @@ test("L1 live: fake HOME", { skip: needLinux }, () => {
 	}
 });
 
-test("host fails L2", { skip: needLinux }, () => {
+test("host fails L2", { skip: needLinux || (insideIso ? "already inside isolation" : false) }, () => {
 	const r = run("bash", [sh, "--expect", "L2"]);
 	assert.equal(r.status, 1, r.stdout + r.stderr);
 	assert.match(r.stdout, /RESULT=FAIL tier=L2/);
@@ -51,6 +57,23 @@ test("L2 live: bubblewrap", { skip: needLinux || l2.status !== 0 ? "bwrap unavai
 	const r = run("bwrap", args);
 	assert.equal(r.status, 0, r.stdout + r.stderr);
 	assert.match(r.stdout, /RESULT=PASS tier=L2/);
+});
+
+const runL2 = path.join(scripts, "run-l2.sh");
+test("L2 runner: probe + read-only workspace", { skip: needLinux || l2.status !== 0 ? (needLinux || "bwrap unavailable") : false }, () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "iso-runner-"));
+	try {
+		writeFileSync(path.join(dir, "keep.txt"), "x");
+		const code = "set -e; test -f keep.txt; if touch should_fail 2>/dev/null; then echo RO_FAIL; else echo RO_OK; fi; echo RUNNER_OK";
+		const r = run("bash", [runL2, "--", "/bin/bash", "-c", code], { cwd: dir, env: { ...process.env, ISO_ROOT: "" } });
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.match(r.stdout, /RESULT=PASS tier=L2/);
+		assert.match(r.stdout, /RO_OK/);
+		assert.match(r.stdout, /RUNNER_OK/);
+		assert.ok(existsSync(path.join(dir, ".iso")), "run dir should be kept for report");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 const image = process.env.ISO_TEST_IMAGE;

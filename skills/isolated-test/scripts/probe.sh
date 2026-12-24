@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # 隔离探针：只读。默认打印 key=value；--expect 档位时断言，失败非零退出。
-# 用法: probe.sh [--expect L1|L2|L3|L4] [--allow-net] [--from <file>]
+# 用法: probe.sh [--expect L1|L2|L3|L4] [--allow-net] [--workspace <path>] [--from <file>]
 # --from 读取已保存的探针输出，只跑断言（用于确定性测试）。
 set -u
 
 EXPECT=""
 ALLOW_NET=0
 FROM=""
+WORKSPACE_ARG=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--expect) EXPECT=${2:-}; shift 2 ;;
 		--allow-net) ALLOW_NET=1; shift ;;
+		--workspace) WORKSPACE_ARG=${2:-}; shift 2 ;;
 		--from) FROM=${2:-}; shift 2 ;;
 		-h|--help) sed -n '2,4p' "$0"; exit 0 ;;
 		*) echo "unknown: $1" >&2; exit 2 ;;
@@ -26,7 +28,7 @@ if [ -n "$FROM" ]; then
 		exit 2
 	fi
 	TIME=""; PLATFORM=""; KERNEL=""; KREL=""; USER_V=""; HOME_V=""; HOME_ENTRIES=""; HOME_WRITABLE=""
-	CWD=""; WORKSPACE=""; PID1=""; ROOTFS=""; ENV=""; BWRAP=""; SOCAT=""; PODMAN=""; VIRSH=""; EGRESS=""
+	CWD=""; WORKSPACE=""; PID1=""; ROOTFS=""; ENV=""; BWRAP=""; SOCAT=""; PODMAN=""; VIRSH=""; EGRESS=""; HOST_HOME=""
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		case "$line" in ''|'#'*) continue ;; esac
@@ -41,6 +43,7 @@ if [ -n "$FROM" ]; then
 			home) HOME_V=$v ;;
 			home_entries) HOME_ENTRIES=$v ;;
 			home_writable) HOME_WRITABLE=$v ;;
+			host_home) HOST_HOME=$v ;;
 			cwd) CWD=$v ;;
 			workspace) WORKSPACE=$v ;;
 			pid1) PID1=$v ;;
@@ -74,7 +77,12 @@ else
 	fi
 	[ -w "$HOME" ] && HOME_WRITABLE=yes || HOME_WRITABLE=no
 	CWD=$(pwd)
-	[ -d /workspace ] && WORKSPACE=present || WORKSPACE=absent
+	if [ -n "$WORKSPACE_ARG" ]; then
+		[ -d "$WORKSPACE_ARG" ] && WORKSPACE=present || WORKSPACE=absent
+	else
+		[ -d /workspace ] && WORKSPACE=present || WORKSPACE=absent
+	fi
+	HOST_HOME=${ISO_HOST_HOME:-}
 	PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown)
 	ROOTFS=$(findmnt -rno FSTYPE / 2>/dev/null || echo unknown)
 
@@ -120,6 +128,12 @@ else
 		else
 			EGRESS=blocked
 		fi
+	elif command -v timeout >/dev/null 2>&1; then
+		if timeout 2 bash -c 'exec 3<>/dev/tcp/example.com/443' >/dev/null 2>&1; then
+			EGRESS=open
+		else
+			EGRESS=blocked
+		fi
 	fi
 fi
 
@@ -131,6 +145,7 @@ emit user "$USER_V"
 emit home "$HOME_V"
 emit home_entries "$HOME_ENTRIES"
 emit home_writable "$HOME_WRITABLE"
+[ -n "$HOST_HOME" ] && emit host_home "$HOST_HOME"
 emit cwd "$CWD"
 emit workspace "$WORKSPACE"
 emit pid1 "$PID1"
@@ -148,6 +163,25 @@ ok() { echo "assert: $1 ok"; }
 bad() { echo "assert: $1 FAIL ($2)"; fail=1; }
 skip() { echo "assert: $1 skip ($2)"; }
 
+home_not_host() {
+	if [ -z "$HOST_HOME" ]; then
+		skip "$EXPECT home differs from host" "host_home unset"
+	elif [ "$HOME_V" = "$HOST_HOME" ]; then
+		bad "$EXPECT home differs from host" "home=$HOME_V"
+	else
+		ok "$EXPECT home differs from host"
+	fi
+}
+
+workspace_expect() {
+	[ -n "$WORKSPACE_ARG" ] || return 0
+	if [ "$WORKSPACE" = present ]; then
+		ok "$EXPECT workspace=present"
+	else
+		bad "$EXPECT workspace=present" "got $WORKSPACE"
+	fi
+}
+
 case "$EXPECT" in
 L1)
 	max=${ISO_HOME_MAX:-2}
@@ -156,6 +190,8 @@ L1)
 		*) if [ "$HOME_ENTRIES" -le "$max" ]; then ok "L1 home_entries<=$max"; else bad "L1 home_entries<=$max" "got $HOME_ENTRIES"; fi ;;
 	esac
 	[ "$HOME_WRITABLE" = yes ] && ok "L1 home writable" || bad "L1 home writable" "$HOME_WRITABLE"
+	home_not_host
+	workspace_expect
 	;;
 L2)
 	if [ "$ENV" = bwrap ]; then
@@ -170,6 +206,14 @@ L2)
 	else
 		bad "L2 egress=blocked" "got $EGRESS"
 	fi
+	case "$HOME_ENTRIES" in
+		''|missing) bad "L2 home_entries<=5" "missing" ;;
+		*) if [ "$HOME_ENTRIES" -le 5 ]; then ok "L2 home_entries<=5"; else bad "L2 home_entries<=5" "got $HOME_ENTRIES"; fi ;;
+	esac
+	[ "$HOME_WRITABLE" = yes ] && ok "L2 home writable" || bad "L2 home writable" "$HOME_WRITABLE"
+	[ "$ROOTFS" = tmpfs ] && ok "L2 rootfs=tmpfs" || bad "L2 rootfs=tmpfs" "got $ROOTFS"
+	[ -n "$WORKSPACE_ARG" ] && { [ "$WORKSPACE" = present ] && ok "L2 workspace=present" || bad "L2 workspace=present" "got $WORKSPACE"; }
+	home_not_host
 	;;
 L3)
 	if [ "$ENV" = container ]; then
@@ -184,6 +228,9 @@ L3)
 	else
 		bad "L3 egress=blocked" "got $EGRESS"
 	fi
+	[ "$WORKSPACE" = present ] && ok "L3 workspace=present" || bad "L3 workspace=present" "got $WORKSPACE"
+	home_not_host
+	workspace_expect
 	[ "$BWRAP" = absent ] && echo "note: bwrap=absent（容器边界仍在；需逐命令沙箱时停止）"
 	;;
 L4)
@@ -199,6 +246,7 @@ L4)
 			bad "L4 kernel differs" "same as host $KREL"
 		fi
 	fi
+	workspace_expect
 	;;
 esac
 
