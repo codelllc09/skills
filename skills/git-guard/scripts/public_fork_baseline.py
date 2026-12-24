@@ -117,11 +117,36 @@ def _parent_ref(repo, remote):
     return None
 
 
+def _git_common_dir(repo):
+    result = _git(repo, "rev-parse", "--git-common-dir")
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        return None
+    path = result.stdout.strip()
+    if not os.path.isabs(path):
+        path = os.path.join(repo, path)
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _repo_common_dir(path):
+    """只对仓库/worktree 根路径返回 common gitdir；子目录登记不算已登记。"""
+    top = _git(path, "rev-parse", "--show-toplevel")
+    if top is None or top.returncode != 0 or not top.stdout.strip():
+        return None
+    if os.path.normcase(os.path.realpath(top.stdout.strip())) != os.path.normcase(os.path.realpath(path)):
+        return None
+    return _git_common_dir(path)
+
+
 def _configured_remotes(cfg, repo):
     repo_real = os.path.normcase(os.path.realpath(repo))
+    repo_common = _git_common_dir(repo)
     for value in (cfg.get("repos") or {}).values():
         path = os.path.expanduser(str(value.get("path", "")))
-        if path and (path == repo or os.path.normcase(os.path.realpath(path)) == repo_real):
+        if not path:
+            continue
+        if path == repo or os.path.normcase(os.path.realpath(path)) == repo_real:
+            return list(value.get("remotes") or [])
+        if os.path.isdir(path) and repo_common and _repo_common_dir(path) == repo_common:
             return list(value.get("remotes") or [])
     return []
 

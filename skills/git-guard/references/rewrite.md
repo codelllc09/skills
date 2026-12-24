@@ -40,7 +40,12 @@
 ```sh
 cd <repo>
 git status --porcelain          # 必须为空
+git worktree list               # 必须只剩主仓
 ```
+
+存在 linked worktree 时先 `git worktree remove <path>` / `git worktree prune`：`filter-repo --force`
+会跳过它自己的多 worktree 检查，改写共享历史会让其它 worktree 的 index/工作树停在旧内容。
+`safe-rewrite.sh` 遇多个 worktree 直接中止。
 
 加固仓（装了 tools/ 守卫的）额外先跑 `./tools/mirror.sh sync` + `./tools/backup.sh create`
 （快照写家目录所在的盘，不要写 /tmp——多数系统上是 tmpfs，容量小且断电即失）。
@@ -54,7 +59,7 @@ git status --porcelain          # 必须为空
 `--replace-text`（blob 内容）和 `--replace-message`（提交信息——**信息里也有身份串**）。
 
 - 替换值选中性词（`redacted`、`gpu-host`、`staging`），保留可读性；不要用空串（历史 diff 会显得损坏）
-- **陷阱**：缺 `==>` 的行，filter-repo 当成「整行字面量替换为空」——**静默清空且不报错**；
+- **陷阱**：缺 `==>` 的行，filter-repo 当成「整行字面量 → 替换为默认值 `***REMOVED***`」——**静默且影响面很广**；
   `safe-rewrite.sh` 会拦截这类行
 - **先量化影响面**，确认替换面不超出预期：
   ```sh

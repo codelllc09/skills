@@ -30,7 +30,7 @@ metadata:
   装后自检：注入语法验证 + 组件通电检查；块内路径用 `$HOME` 展开，入库 hooks 目录不落用户名）；
   **`git init` 新仓已由全局模板自动带三件套**（`init.templateDir=~/.git-template`，
   未登记首推被拦逼出登记闭环）；`clone` 的仓仍需手动/agent 顺手装
-- 语义：增量扫描从 ref 对取范围；新 ref 全量；删除 ref（(delete) 行）跳过；
+- 语义：增量扫描从 ref 对取范围；新 ref / 远端旧 SHA 不在本地 → 全量；删除 ref（(delete) 行）跳过；
   镜像/备份目标（`*mirror.git*`、`*/backups/*`）放行；
   加固仓自带 `tools/privacy-gate.sh` 时自动委托（全量 + 仓内哈希白名单）；
   RFC 2606/6761 保留域名邮箱（example.com/org/net、.example/.invalid/.test/.localhost，含子域）
@@ -41,10 +41,15 @@ metadata:
   commit 拦得住历史，拦不住悬空对象，push 层的 dangling 维度是最终兑底
   （add 错内容后 `git reset` + 清理对象才彻底）
 - 韧性（fail-closed）：扫描器缺失/台账损坏/扫描超时（默认 300s，`GATE_TIMEOUT` 可调）一律拦截；
+  增量范围无效（远端旧 SHA 不在本地对象库）自动退全量扫描；
   `lastVerified` 回写失败不拦 push（扫描已过）；每次运行追加审计日志
   `~/.pi/agent/privacy-gate.log`（>512KB 自动轮转 .old）
 - 组件自检：`pre-push-privacy --selftest`（git/python/timeout/扫描器/台账逐项绿灯；Windows 用 `python`/`py`，脚本自动探测）
 - 新仓（含新 clone）装一次；首推被拦是预期行为，走全量登记时同步装 hook（登记与装 hook 成对）
+- worktree：linked worktree 与主仓共享登记台账（按主仓/公共 gitdir 匹配，无需单独登记）；
+  hooks 仅当 hooksPath 为 `.git/hooks` 或绝对路径时共享（相对 hooksPath 按各 worktree 根解析，
+  `install-hook.sh` 遇此组合拒绝）；`install-hook.sh` 传 worktree 路径会解析到主仓；
+  mirror/pre-delete-check 按主仓归一；历史重写前必须移除其它 linked worktree（`safe-rewrite.sh` 会拒绝）
 - `git push --no-verify` 可绕过——绕过即回到自律，事后补一次增量扫描
 
 ## 硬约束（跨域）

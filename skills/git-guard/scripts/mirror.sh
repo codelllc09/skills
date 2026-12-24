@@ -17,7 +17,9 @@ set -uo pipefail
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null)" || {
   echo "mirror.sh 必須放在倉庫內（建議 <repo>/tools/）" >&2; exit 1; }
-NAME="$(basename "$ROOT")"
+# linked worktree 与主仓共用同一个镜像（按主仓目录名命名，避免每个 worktree 各建一份）
+MAIN_WT="$(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -1)" || true
+NAME="$(basename "${MAIN_WT:-$ROOT}")"
 M="${HARDEN_MIRROR:-$HOME/backups/$NAME.git}"
 BRANCH="${HARDEN_BRANCH:-$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)}"
 
@@ -26,8 +28,9 @@ ok()  { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 bad() { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; }
 
 sync_one() {
-  [ -d "$M" ] || return 0
-  local head; head="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" || return 0
+  [ -d "$M" ] || { bad "未建鏡像（$M）——先跑 mirror.sh init"; return 1; }
+  local head; head="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" \
+    || { bad "仓库还没有提交（HEAD 不可解析），跳过同步"; return 0; }
   local ref="refs/snapshots/$(date '+%Y%m%d-%H%M%S')-${head:0:8}"
   # 除 HEAD 外還要保住 tag／notes／stash——`git push HEAD` 一个都不带。
   # 事故后最想要的往往是 tag（「已知良好点」），最容易丢的是 stash。
@@ -41,20 +44,37 @@ sync_one() {
     extra+=("+refs/stash:refs/archive/stash-$(date '+%Y%m%d-%H%M%S')")
   fi
 
-  git -C "$ROOT" -c core.hooksPath=/dev/null push --quiet --force "$M" \
-      "HEAD:refs/heads/$BRANCH" "HEAD:$ref" ${extra[@]+"${extra[@]}"} 2>/dev/null || {
-    echo "⚠ 鏡像同步失敗（$M）" >&2; return 0; }
-  [ "$(git -C "$M" symbolic-ref --quiet HEAD 2>/dev/null)" = "refs/heads/$BRANCH" ] \
-    || git -C "$M" symbolic-ref HEAD "refs/heads/$BRANCH" 2>/dev/null || true
+  if ! git -C "$ROOT" -c core.hooksPath=/dev/null push --quiet --force "$M" \
+      "HEAD:refs/heads/$BRANCH" "HEAD:$ref" ${extra[@]+"${extra[@]}"} 2>/dev/null; then
+    echo "⚠ 鏡像同步失敗（$M）" >&2; return 1
+  fi
+  if [ -n "${MAIN_WT:-}" ] && [ "$(realpath "$ROOT" 2>/dev/null || echo "$ROOT")" = "$(realpath "$MAIN_WT" 2>/dev/null || echo "$MAIN_WT")" ]; then
+    [ "$(git -C "$M" symbolic-ref --quiet HEAD 2>/dev/null)" = "refs/heads/$BRANCH" ] \
+      || git -C "$M" symbolic-ref HEAD "refs/heads/$BRANCH" 2>/dev/null || true
+  fi
+  return 0
 }
 
 cmd_init() {
-  [ -d "$M" ] && { echo "鏡像已存在：$M"; sync_one; return 0; }
-  mkdir -p "$(dirname "$M")"
-  git init --quiet --bare "$M"
-  git -C "$M" symbolic-ref HEAD "refs/heads/$BRANCH"     # 不設這個，clone 得空樹
+  [ -d "$M" ] && { echo "鏡像已存在：$M"; sync_one; return $?; }
+  mkdir -p "$(dirname "$M")" || return 1
+  git init --quiet --bare "$M" || return 1
+  local orig_root="$ROOT" orig_branch="$BRANCH" head_root="$ROOT" head_branch="$BRANCH"
+  if [ -n "${MAIN_WT:-}" ] && [ "$(realpath "$ROOT" 2>/dev/null || echo "$ROOT")" != "$(realpath "$MAIN_WT" 2>/dev/null || echo "$MAIN_WT")" ]; then
+    # 从 linked worktree 初始化：先用主仓 HEAD/分支建默认分支，再补推当前 worktree
+    head_root="$MAIN_WT"
+    head_branch="$(git -C "$MAIN_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
+  fi
+  git -C "$M" symbolic-ref HEAD "refs/heads/$head_branch" \
+    || { bad "裸庫 HEAD 設置失敗（refs/heads/$head_branch）"; return 1; }   # 不設這個，clone 得空樹
   ok "已建裸鏡像：$M"
-  sync_one
+  ROOT="$head_root"; BRANCH="$head_branch"
+  if ! sync_one; then ROOT="$orig_root"; BRANCH="$orig_branch"; return 1; fi
+  ROOT="$orig_root"; BRANCH="$orig_branch"
+  if [ "$head_root" != "$orig_root" ]; then
+    sync_one || return 1
+  fi
+  return 0
 }
 
 cmd_status() {
@@ -94,7 +114,7 @@ cmd_restore() {
 
 case "${1:-}" in
   init) cmd_init ;;
-  sync) sync_one; ok "已同步" ;;
+  sync) if sync_one; then ok "已同步"; else bad "同步失敗（$M）"; exit 1; fi ;;
   status) cmd_status ;;
   backfill) cmd_backfill ;;
   restore) shift; cmd_restore "$@" ;;

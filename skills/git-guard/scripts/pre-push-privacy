@@ -3,7 +3,7 @@
 #
 # 由 install-hook.sh 注入各仓 pre-push。语义与 skill §1 对齐：
 #   已登记仓 + 已登记远端 → 增量扫描（stdin 的 ref 对，比 --push 的 @{u} 推断更准）
-#   新 ref（remote_sha 全零）→ 全量扫描
+#   新 ref（remote_sha 全零）或远端旧 SHA 不在本地对象库 → 全量扫描
 #   未登记仓 / 未登记远端 → 拦截，git-guard 全量两轮流程（skill 保持权威）
 #   镜像/备份目标 → 放行（备份动作，不是对外发布）
 # 通过后回写 repos.<name>.lastVerified（幂等；push 若实际失败，下次重扫增量，无害）
@@ -27,8 +27,12 @@ TIMEOUT="${GATE_TIMEOUT:-300}"
 
 # 审计日志：每次运行一行，静默失效可见化；>512KB 轮转；写失败不影响门禁结论
 gate_log() { # gate_log <结论> <详情>
-  { [ -f "$LOG" ] && [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 524288 ] && mv -f "$LOG" "$LOG.old" 2>/dev/null
-    echo "$(date +%FT%T) $1 ${2:-}" >> "$LOG" 2>/dev/null; } || true
+  {
+    if [ -f "$LOG" ] && [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 524288 ]; then
+      mv -f "$LOG" "$LOG.old" 2>/dev/null || true
+    fi
+    echo "$(date +%FT%T) $1 ${2:-}" >> "$LOG"
+  } 2>/dev/null || true
   return 0
 }
 
@@ -55,6 +59,13 @@ case "${2:-}" in *mirror.git*|*/backups/*) exit 0 ;; esac
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 cd "$ROOT" || exit 1
+# 钩子期间 git 会注入 GIT_DIR/GIT_INDEX_FILE 等局部变量，带偏子进程（incidents #6）
+while read -r _v; do unset "$_v" 2>/dev/null || true; done < <(git rev-parse --local-env-vars)
+# 主 worktree（linked worktree 与主仓共用登记台账与 hooks）
+MAIN_WT="$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -1)" || true
+COMMON="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+case "$COMMON" in /*) ;; *) [ -n "$COMMON" ] && COMMON="$ROOT/$COMMON" ;; esac
+COMMON="$(realpath "$COMMON" 2>/dev/null || echo "$COMMON")"
 
 # 1) 加固仓特化模式：仓库自带 tools/privacy-gate.sh（全量 + 本地哈希白名单）→ 委托
 if [ -x tools/privacy-gate.sh ]; then
@@ -67,22 +78,54 @@ fi
 [ -n "$PY" ]  || { echo "✗ privacy-gate: 找不到可用的 Python（python3/python/py）"; gate_log ERR "$ROOT python 缺失"; exit 1; }
 
 # 2) 登记核对（python 输出 "OK <name>" 或 "BLOCK <原因>"）
-VERDICT="$("$PY" - "$CFG" "$ROOT" "${1:-origin}" <<'PY'
-import json, os, sys
+VERDICT="$("$PY" - "$CFG" "$ROOT" "${1:-origin}" "$MAIN_WT" "$COMMON" <<'PY'
+import json, os, subprocess, sys
 cfg = json.load(open(os.path.expanduser(sys.argv[1]), encoding='utf-8'))
 root, remote = sys.argv[2], sys.argv[3]
+main = sys.argv[4] if len(sys.argv) > 4 else ''
+common = sys.argv[5] if len(sys.argv) > 5 else ''
 def _norm(p):
     p = os.path.expanduser(str(p or ''))
     return os.path.normcase(os.path.realpath(p)) if p else ''
-root_n = _norm(root)
+def _root_common(p):
+    """只对仓库/worktree 根路径返回 common gitdir；子目录登记不算已登记。"""
+    p = os.path.expanduser(str(p or ''))
+    if not p or not os.path.isdir(p):
+        return ''
+    try:
+        r = subprocess.run(['git', '-C', p, 'rev-parse', '--show-toplevel', '--git-common-dir'],
+                           capture_output=True, text=True, timeout=5)
+    except Exception:
+        return ''
+    if r.returncode != 0:
+        return ''
+    lines = [x.strip() for x in r.stdout.splitlines() if x.strip()]
+    if len(lines) < 2:
+        return ''
+    top, c = lines[0], lines[1]
+    if os.path.normcase(os.path.realpath(p)) != os.path.normcase(os.path.realpath(top)):
+        return ''
+    if not os.path.isabs(c):
+        c = os.path.join(p, c)
+    return os.path.normcase(os.path.realpath(c))
+root_n, main_n, common_n = _norm(root), _norm(main), _norm(common)
+matches = []
 for name, v in (cfg.get('repos') or {}).items():
-    if _norm(v.get('path', '')) == root_n:
+    p_raw = v.get('path', '')
+    p = _norm(p_raw)
+    if p and (p == root_n or (main_n and p == main_n)
+              or (common_n and _root_common(p_raw) == common_n)):
+        matches.append((name, v))
+if matches:
+    for name, v in matches:
         remotes = v.get('remotes') or []
         if remote in remotes:
             print(f"OK {name}")
-        else:
-            print(f"BLOCK 远端 \"{remote}\" 未登记（repos.{name}.remotes={remotes}）——推新远端先走 git-guard 全量两轮")
-        sys.exit(0)
+            sys.exit(0)
+    name, v = matches[0]
+    remotes = v.get('remotes') or []
+    print(f"BLOCK 远端 \"{remote}\" 未登记（repos.{name}.remotes={remotes}）——推新远端先走 git-guard 全量两轮")
+    sys.exit(0)
 print(f"BLOCK 仓库未登记（{root}）——首次 push 先走 git-guard 全量两轮流程并登记")
 PY
 )" || { echo "✗ privacy-gate: 台账读取失败"; exit 1; }
@@ -94,34 +137,44 @@ case "$VERDICT" in
 esac
 
 # 3) 逐 ref 对扫描（stdin 只能读一次，先收全）
-# 注：force-push 已有 tag 时 remote_sha..HEAD 为近似范围（tag 极少移向旧提交，接受）
+# 增量范围 = remote_sha..local_sha（即该 ref 真正要推的提交集）
 # 删除行（(delete)+local_sha 全零）跳过：删除不新增公开内容
 Z40=0000000000000000000000000000000000000000
+HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
 REFS="$(cat)"
-NEWREF=0; NEWREF_REF=""
+FULL=0; FULL_WHY=""; VERIFY_SHA=""
 while read -r lref lsha rref rsha; do
   [ -n "${lsha:-}" ] || continue
   [ "$lsha" = "$Z40" ] && continue
-  if [ "$rsha" = "$Z40" ]; then NEWREF=1; NEWREF_REF="$lref"; fi
+  [ -z "$VERIFY_SHA" ] && VERIFY_SHA="$lsha"
+  [ "$lsha" = "$HEAD_SHA" ] && VERIFY_SHA="$lsha"
+  if [ "$rsha" = "$Z40" ]; then
+    FULL=1; FULL_WHY="新 ref（$lref）"
+  elif ! git cat-file -e "${rsha}^{commit}" 2>/dev/null; then
+    # 远端旧 SHA 不在本地对象库（未 fetch / 新 remote / 重写后 gc）→ 增量范围会为空，必须全量
+    FULL=1; FULL_WHY="远端 ${rsha:0:8} 不在本地对象库（$lref）"
+  fi
 done <<< "$REFS"
 
 PUSH_REMOTE="${1:-origin}"
 RC=0
-if [ "$NEWREF" = 1 ]; then
-  echo "· privacy-gate: 新 ref（$NEWREF_REF）→ 全量扫描"
+if [ "$FULL" = 1 ]; then
+  echo "· privacy-gate: $FULL_WHY → 全量扫描"
   timeout "$TIMEOUT" "$PY" "$SCAN" . --config "$CFG" --remote "$PUSH_REMOTE" || RC=1
 else
   while read -r lref lsha rref rsha; do
     [ -n "${lsha:-}" ] || continue
     [ "$lsha" = "$Z40" ] && continue
     echo "· privacy-gate: 增量 ${rsha:0:8}..${lsha:0:8}（$lref）"
-    timeout "$TIMEOUT" "$PY" "$SCAN" . --config "$CFG" --remote "$PUSH_REMOTE" --since "$rsha" || RC=1
+    timeout "$TIMEOUT" "$PY" "$SCAN" . --config "$CFG" --remote "$PUSH_REMOTE" --since "$rsha" --to "$lsha" || RC=1
   done <<< "$REFS"
 fi
-[ "$RC" = 0 ] || { echo "✗ privacy-gate: 有发现（或扫描超时 ${TIMEOUT}s），push 被拦——处置见 git-guard（references/full-scan.md）"; gate_log BLOCK "$ROOT 有发现/超时"; exit 1; }
+[ "$RC" = 0 ] || { echo "✗ privacy-gate: 有发现/扫描出错/超时（${TIMEOUT}s），push 被拦——处置见 git-guard（references/full-scan.md）"; gate_log BLOCK "$ROOT 有发现/出错/超时"; exit 1; }
 
-# 4) 全过 → 回写 lastVerified
-"$PY" - "$CFG" "$NAME" "$(git rev-parse HEAD)" <<'PY'
+# 4) 全过 → 回写 lastVerified（优先本次推送的提交；仅删 ref 时回退 HEAD）
+VT="${VERIFY_SHA:-HEAD}"
+TARGET_SHA="$(git rev-parse --verify -q "${VT}^{commit}" 2>/dev/null || git rev-parse HEAD)"
+"$PY" - "$CFG" "$NAME" "$TARGET_SHA" <<'PY'
 import json, os, sys
 p = os.path.expanduser(sys.argv[1])
 cfg = json.load(open(p, encoding='utf-8'))
@@ -131,6 +184,6 @@ with open(tmp, 'w', encoding='utf-8') as f:
     json.dump(cfg, f, ensure_ascii=False, indent=2)
 os.replace(tmp, p)
 PY
-echo "✓ privacy-gate: 零发现（repos.$NAME.lastVerified -> $(git rev-parse --short HEAD)）"
-gate_log ALLOW "$ROOT $NAME -> $(git rev-parse --short HEAD)"
+echo "✓ privacy-gate: 零发现（repos.$NAME.lastVerified -> $(git rev-parse --short "$TARGET_SHA" 2>/dev/null || echo "$TARGET_SHA")）"
+gate_log ALLOW "$ROOT $NAME -> $(git rev-parse --short "$TARGET_SHA" 2>/dev/null || echo "$TARGET_SHA")"
 exit 0

@@ -15,8 +15,24 @@ set -uo pipefail
 FORCE=0
 [ "${1:-}" = "--force" ] && { FORCE=1; shift; }
 TARGET="${1:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-[ -d "$TARGET/.git" ] || { echo "不是 git 工作区：$TARGET"; exit 2; }
+[ -d "$TARGET" ] || { echo "不是 git 工作区：$TARGET"; exit 2; }
+TOP="$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$TOP" ] || [ "$(realpath "$TARGET" 2>/dev/null || echo "$TARGET")" != "$(realpath "$TOP" 2>/dev/null || echo "$TOP")" ]; then
+  echo "不是 git 工作区根目录：$TARGET"; exit 2
+fi
+TARGET="$TOP"
 cd "$TARGET" || exit 2
+MAIN_WT="$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -1)" || true
+if [ -f "$TARGET/.git" ]; then
+  gd="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
+  cd_raw="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+  case "$cd_raw" in /*) ;; *) [ -n "$cd_raw" ] && cd_raw="$TARGET/$cd_raw" ;; esac
+  cd_real="$(realpath "$cd_raw" 2>/dev/null || true)"
+  gd_real="$(realpath "$gd" 2>/dev/null || echo "$gd")"
+  if [ -n "$gd_real" ] && [ -n "$cd_real" ] && [ "$gd_real" != "$cd_real" ]; then
+    echo "· linked worktree（分支/提交共享主仓；删除目录后记得在主仓跑 git worktree prune）"
+  fi
+fi
 
 say() { printf '\033[36m%s\033[0m\n' "$*"; }
 ok()  { printf '\033[32m✓ %s\033[0m\n' "$*"; }
@@ -69,8 +85,7 @@ if [ "$IGNORED_N" -gt 0 ]; then
 else ok "无忽略区文件"; fi
 
 say "⑥ 本地裸镜像覆盖"
-M="${HARDEN_MIRROR:-$HOME/backups/$(basename "$TARGET").git}"
-[ -d "$M" ] || M="$HOME/Backups/rime/mirror.git"
+M="${HARDEN_MIRROR:-$HOME/backups/$(basename "${MAIN_WT:-$TARGET}").git}"
 if [ -d "$M" ]; then
   HEAD_SHA="$(git rev-parse HEAD 2>/dev/null)"
   if git -C "$M" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then

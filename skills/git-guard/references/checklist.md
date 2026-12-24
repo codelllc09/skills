@@ -64,7 +64,7 @@
 
 - [ ] 先按 [rewrite.md](rewrite.md) 的「0. 先判断该不该改写」四问过一遍
 - [ ] 优先 `--replace-text`（纯文本替换），而非 `--paths-from-file`（删路径）
-- [ ] 规则文件每行必须是 `旧==>新`（缺分隔符会静默清空内容）
+- [ ] 规则文件每行必须是 `旧==>新`（缺分隔符会静默整行替换为 `***REMOVED***`）
 - [ ] `mirror sync` 必须在 `push --force` **之前**（否则自己的 pre-push 会拦下）
 - [ ] 事后三重验证：逐串 `-S`、全史 `git grep`、扫描器全史
 - [ ] 重建白名单（剔除死规则）、更新 `lastVerified`、打 `<日期>-clean` tag

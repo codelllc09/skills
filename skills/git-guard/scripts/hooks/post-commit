@@ -7,5 +7,5 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [ -x "$ROOT/tools/mirror.sh" ] || exit 0
 # 钩子期间 git 会注入 GIT_DIR/GIT_INDEX_FILE 等局部变量，带偏子进程
 while read -r _v; do unset "$_v" 2>/dev/null || true; done < <(git rev-parse --local-env-vars)
-"$ROOT/tools/mirror.sh" sync >/dev/null 2>&1 || true
+"$ROOT/tools/mirror.sh" sync >/dev/null || echo "⚠ 镜像同步失败（HEAD 未进镜像）" >&2
 exit 0

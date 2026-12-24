@@ -1,16 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const scanner = path.join(root, "skills", "git-guard", "scripts", "scan_history.py");
+const scripts = path.join(root, "skills", "git-guard", "scripts");
+const scanner = path.join(scripts, "scan_history.py");
 
-function run(cmd, args) {
-	const r = spawnSync(cmd, args, { encoding: "utf8" });
+function run(cmd, args, opts = {}) {
+	const r = spawnSync(cmd, args, { encoding: "utf8", ...opts });
 	return { status: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
 }
 
@@ -23,28 +24,40 @@ function pickPython() {
 
 const py = pickPython();
 const skip = !py ? "python not found" : run("git", ["--version"]).status === 0 ? false : "git not found";
+const bashOk = process.platform !== "win32" && run("bash", ["-c", "exit 0"]).status === 0;
+const bashSkip = skip || (bashOk ? false : "bash not available on this host");
+const timeoutOk = bashOk && run("bash", ["-c", "command -v timeout >/dev/null 2>&1"]).status === 0;
+const gateSkip = bashSkip || (timeoutOk ? false : "timeout command not found");
 
 const addr = (local, domain) => `${local}@${domain}`;
+// 分片拼接，避免把 macOS 家目录字面量写进仓库自身（会被隐私门禁拦下）
+const macUsers = "/Us" + "ers";
+const macHome = (user) => `${macUsers}/${user}/work`;
+
+function initRepo(files, authorEmail) {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "git-guard-scan-"));
+	assert.equal(run("git", ["init", "-q", dir]).status, 0);
+	for (const [name, content] of Object.entries(files)) {
+		writeFileSync(path.join(dir, name), content);
+	}
+	assert.equal(run("git", ["-C", dir, "add", "-A"]).status, 0);
+	const emptyHooks = path.join(dir, ".empty-hooks");
+	mkdirSync(emptyHooks);
+	const commit = run("git", [
+		"-C", dir,
+		"-c", "user.name=Test",
+		"-c", `user.email=${authorEmail}`,
+		"-c", "commit.gpgsign=false",
+		"-c", `core.hooksPath=${emptyHooks}`,
+		"commit", "-q", "-m", "test: fixture",
+	]);
+	assert.equal(commit.status, 0, commit.stdout + commit.stderr);
+	return dir;
+}
 
 function scanRepo(files, authorEmail) {
-	const dir = mkdtempSync(path.join(os.tmpdir(), "git-guard-scan-"));
+	const dir = initRepo(files, authorEmail);
 	try {
-		assert.equal(run("git", ["init", "-q", dir]).status, 0);
-		for (const [name, content] of Object.entries(files)) {
-			writeFileSync(path.join(dir, name), content);
-		}
-		assert.equal(run("git", ["-C", dir, "add", "-A"]).status, 0);
-		const emptyHooks = path.join(dir, ".empty-hooks");
-		mkdirSync(emptyHooks);
-		const commit = run("git", [
-			"-C", dir,
-			"-c", "user.name=Test",
-			"-c", `user.email=${authorEmail}`,
-			"-c", "commit.gpgsign=false",
-			"-c", `core.hooksPath=${emptyHooks}`,
-			"commit", "-q", "-m", "test: fixture",
-		]);
-		assert.equal(commit.status, 0, commit.stdout + commit.stderr);
 		return run(py, [scanner, dir, "--config", path.join(dir, "missing-config.json")]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -75,4 +88,538 @@ test("scan_history still flags lookalike non-reserved email domains", { skip }, 
 	assert.equal(r.status, 1, r.stdout + r.stderr);
 	assert.match(r.stdout, /myexample\.com/);
 	assert.match(r.stdout, /example\.com\.evil\.net/);
+});
+
+test("scan_history flags macOS home paths", { skip }, () => {
+	const r = scanRepo({ "notes.md": `path is ${macHome("private")}\n` }, addr("test", "example.com"));
+	assert.equal(r.status, 1, r.stdout + r.stderr);
+	assert.match(r.stdout, /mac_home_path/);
+	assert.ok(r.stdout.includes(`${macUsers}/private`), r.stdout);
+});
+
+test("scan_history fails closed on unknown --since revision", { skip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	try {
+		const bogus = "1".repeat(40);
+		const r = run(py, [scanner, dir, "--config", path.join(dir, "missing-config.json"), "--since", bogus]);
+		assert.equal(r.status, 2, r.stdout + r.stderr);
+		assert.match(r.stderr, /invalid --since/);
+		const head = run("git", ["-C", dir, "rev-parse", "HEAD"]).stdout.trim();
+		const r2 = run(py, [scanner, dir, "--config", path.join(dir, "missing-config.json"), "--since", head, "--to", bogus]);
+		assert.equal(r2.status, 2, r2.stdout + r2.stderr);
+		assert.match(r2.stderr, /invalid --to/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("safe-rewrite validates replace/mailmap inputs", { skip: bashSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const env = { ...process.env, HOME: home };
+		const safe = path.join(scripts, "safe-rewrite.sh");
+		const runSw = (args) => run("bash", [safe, "--note", "test", "--", "true", ...args], { cwd: dir, env });
+		const file = (name, content) => {
+			const p = path.join(home, name);
+			writeFileSync(p, content);
+			return p;
+		};
+
+		const empty = file("empty.txt", "\n");
+		const rEmpty = runSw(["--replace-text", empty]);
+		assert.equal(rEmpty.status, 1, rEmpty.stdout + rEmpty.stderr);
+
+		const bad = file("bad.txt", "no separator\n");
+		const rBad = runSw(["--replace-text", bad]);
+		assert.equal(rBad.status, 1, rBad.stdout + rBad.stderr);
+		assert.match(rBad.stdout + rBad.stderr, /==>/);
+
+		const whitespace = file("ws.txt", "   \n");
+		const rWs = runSw(["--replace-text", whitespace]);
+		assert.equal(rWs.status, 1, rWs.stdout + rWs.stderr);
+
+		const emptyOld = file("empty-old.txt", "==>new\n");
+		const rEmptyOld = runSw(["--replace-text", emptyOld]);
+		assert.equal(rEmptyOld.status, 1, rEmptyOld.stdout + rEmptyOld.stderr);
+
+		const badMsg = file("bad-msg.txt", "no separator\n");
+		const rMsg = runSw(["--replace-message", badMsg]);
+		assert.equal(rMsg.status, 1, rMsg.stdout + rMsg.stderr);
+
+		const emptyMm = file("empty-mailmap.txt", "# only comment\n");
+		const rEmptyMm = runSw(["--mailmap", emptyMm]);
+		assert.equal(rEmptyMm.status, 1, rEmptyMm.stdout + rEmptyMm.stderr);
+
+		const badMm = file("bad-mailmap.txt", "no email\n");
+		const rBadMm = runSw(["--mailmap", badMm]);
+		assert.equal(rBadMm.status, 1, rBadMm.stdout + rBadMm.stderr);
+
+		const good = file("good.txt", "hello==>hi\n");
+		const rGood = runSw(["--replace-text", good]);
+		assert.equal(rGood.status, 0, rGood.stdout + rGood.stderr);
+
+		const goodMm = file("good-mailmap.txt", "New Name <new@example.com> <old@example.com>\n");
+		const rGoodMm = runSw(["--mailmap", goodMm]);
+		assert.equal(rGoodMm.status, 0, rGoodMm.stdout + rGoodMm.stderr);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("safe-rewrite aborts when the mirror cannot be brought up to HEAD", { skip: bashSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const tools = path.join(dir, "tools");
+		mkdirSync(tools);
+		copyFileSync(path.join(scripts, "mirror.sh"), path.join(tools, "mirror.sh"));
+		chmodSync(path.join(tools, "mirror.sh"), 0o755);
+		const broken = path.join(home, "broken-mirror.git");
+		mkdirSync(broken);
+		const env = { ...process.env, HOME: home, HARDEN_MIRROR: broken };
+		const r = run("bash", [path.join(scripts, "safe-rewrite.sh"), "--allow-dirty", "--note", "test", "--", "true"], { cwd: dir, env });
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		assert.match(r.stdout + r.stderr, /镜像/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("mirror.sh sync reports failure when mirror is missing", { skip: bashSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const tools = path.join(dir, "tools");
+		mkdirSync(tools);
+		const mirror = path.join(tools, "mirror.sh");
+		copyFileSync(path.join(scripts, "mirror.sh"), mirror);
+		chmodSync(mirror, 0o755);
+		const env = { ...process.env, HOME: home };
+		const r = run("bash", [mirror, "sync"], { cwd: dir, env });
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+
+		const r2 = run("bash", [mirror, "init"], { cwd: dir, env });
+		assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+		const r3 = run("bash", [mirror, "sync"], { cwd: dir, env });
+		assert.equal(r3.status, 0, r3.stdout + r3.stderr);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("install-hook rejects non-root/bare/submodule paths and resolves a linked worktree to the main repo", { skip: bashSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const cfgDir = path.join(home, ".pi", "agent");
+		mkdirSync(cfgDir, { recursive: true });
+		writeFileSync(path.join(cfgDir, "privacy-scan.json"), JSON.stringify({ repos: {}, identityRegex: [], allowRegex: [] }));
+		const env = { ...process.env, HOME: home };
+		const installer = path.join(scripts, "install-hook.sh");
+		rmSync(path.join(dir, ".git", "hooks", "pre-push"), { force: true });
+
+		const ok = run("bash", [installer, dir], { cwd: home, env });
+		assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+		const hook = path.join(dir, ".git", "hooks", "pre-push");
+		assert.equal(existsSync(hook), true);
+		assert.ok(readFileSync(hook, "utf8").includes("privacy-gate"));
+		assert.notEqual(statSync(hook).mode & 0o111, 0);
+
+		const sub = path.join(dir, "sub");
+		mkdirSync(sub);
+		const rSub = run("bash", [installer, sub], { cwd: home, env });
+		assert.equal(rSub.status, 1, rSub.stdout + rSub.stderr);
+		assert.match(rSub.stdout + rSub.stderr, /不是 git 仓库根目录/);
+		assert.equal(existsSync(path.join(sub, ".git")), false);
+
+		const bare = path.join(home, "bare.git");
+		assert.equal(run("git", ["init", "-q", "--bare", bare]).status, 0);
+		const rBare = run("bash", [installer, bare], { cwd: home, env });
+		assert.equal(rBare.status, 1, rBare.stdout + rBare.stderr);
+		assert.match(rBare.stdout + rBare.stderr, /bare 仓/);
+
+		const wt = path.join(home, "wt");
+		const add = run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "wtbranch"]);
+		assert.equal(add.status, 0, add.stdout + add.stderr);
+		rmSync(hook, { force: true });
+		const rWt = run("bash", [installer, wt], { cwd: home, env });
+		assert.equal(rWt.status, 0, rWt.stdout + rWt.stderr);
+		assert.match(rWt.stdout + rWt.stderr, /linked worktree/);
+		assert.match(rWt.stdout + rWt.stderr, new RegExp(path.basename(dir)));
+		assert.equal(existsSync(hook), true);
+		assert.ok(readFileSync(hook, "utf8").includes("privacy-gate"));
+
+		const absHooks = path.join(dir, "tools", "hooks");
+		mkdirSync(absHooks, { recursive: true });
+		assert.equal(run("git", ["-C", dir, "config", "core.hooksPath", "tools/hooks"]).status, 0);
+		const rRel = run("bash", [installer, wt], { cwd: home, env });
+		assert.equal(rRel.status, 1, rRel.stdout + rRel.stderr);
+		assert.match(rRel.stdout + rRel.stderr, /相对 core\.hooksPath/);
+
+		const rRef = run("bash", [installer, "--refresh", wt], { cwd: home, env });
+		assert.equal(rRef.status, 1, rRef.stdout + rRef.stderr);
+		assert.match(rRef.stdout + rRef.stderr, /相对 core\.hooksPath/);
+
+		const rRem = run("bash", [installer, "--remove", wt], { cwd: home, env });
+		assert.equal(rRem.status, 0, rRem.stdout + rRem.stderr);
+		assert.doesNotMatch(rRem.stdout + rRem.stderr, /相对 core\.hooksPath/);
+
+		assert.equal(run("git", ["-C", dir, "config", "core.hooksPath", absHooks]).status, 0);
+		const rAbs = run("bash", [installer, wt], { cwd: home, env });
+		assert.equal(rAbs.status, 0, rAbs.stdout + rAbs.stderr);
+		const absHook = path.join(absHooks, "pre-push");
+		assert.equal(existsSync(absHook), true);
+		assert.ok(readFileSync(absHook, "utf8").includes("privacy-gate"));
+
+		const sep = path.join(home, "sep-repo");
+		const sepInit = run("git", ["init", "-q", `--separate-git-dir=${path.join(home, "sep.git")}`, sep]);
+		assert.equal(sepInit.status, 0, sepInit.stdout + sepInit.stderr);
+		const rSep = run("bash", [installer, sep], { cwd: home, env });
+		assert.equal(rSep.status, 1, rSep.stdout + rSep.stderr);
+		assert.match(rSep.stdout + rSep.stderr, /hooks/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("pre-push gate scans only new commits when the remote sha is known", { skip: gateSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		writeFileSync(path.join(dir, "second.txt"), "world\n");
+		assert.equal(run("git", ["-C", dir, "add", "-A"]).status, 0);
+		const commit = run("git", [
+			"-C", dir,
+			"-c", "user.name=Test",
+			"-c", `user.email=${addr("test", "example.com")}`,
+			"-c", "commit.gpgsign=false",
+			"-c", `core.hooksPath=${path.join(dir, ".empty-hooks")}`,
+			"commit", "-q", "-m", "test: second",
+		]);
+		assert.equal(commit.status, 0, commit.stdout + commit.stderr);
+		const cfg = path.join(home, "privacy-scan.json");
+		writeFileSync(cfg, JSON.stringify({
+			repos: { fixture: { path: realpathSync(dir), remotes: ["origin"], lastVerified: "x" } },
+			identityRegex: [],
+			allowRegex: [],
+		}));
+		const head = run("git", ["-C", dir, "rev-parse", "HEAD"]).stdout.trim();
+		const prev = run("git", ["-C", dir, "rev-parse", "HEAD~1"]).stdout.trim();
+		const refs = `refs/heads/main ${head} refs/heads/main ${prev}\n`;
+		const env = {
+			...process.env,
+			HOME: home,
+			PRIVACY_CFG: cfg,
+			PRIVACY_SCAN: scanner,
+			PRIVACY_LOG: path.join(home, "privacy-gate.log"),
+		};
+		const r = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+			cwd: dir,
+			env,
+			input: refs,
+		});
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.match(r.stdout, /增量/);
+		assert.doesNotMatch(r.stdout, /全量扫描/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("pre-push gate uses the pushed ref as the incremental range upper bound", { skip: gateSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const first = run("git", ["-C", dir, "rev-parse", "HEAD"]).stdout.trim();
+		assert.equal(run("git", ["-C", dir, "checkout", "-q", "-b", "feature"]).status, 0);
+		writeFileSync(path.join(dir, "secret.md"), `path is ${macHome("private")}\n`);
+		assert.equal(run("git", ["-C", dir, "add", "-A"]).status, 0);
+		const commit = run("git", [
+			"-C", dir,
+			"-c", "user.name=Test",
+			"-c", `user.email=${addr("test", "example.com")}`,
+			"-c", "commit.gpgsign=false",
+			"-c", `core.hooksPath=${path.join(dir, ".empty-hooks")}`,
+			"commit", "-q", "-m", "test: secret",
+		]);
+		assert.equal(commit.status, 0, commit.stdout + commit.stderr);
+		const tip = run("git", ["-C", dir, "rev-parse", "HEAD"]).stdout.trim();
+		assert.equal(run("git", ["-C", dir, "checkout", "-q", "-"]).status, 0);
+		const cfg = path.join(home, "privacy-scan.json");
+		writeFileSync(cfg, JSON.stringify({
+			repos: { fixture: { path: realpathSync(dir), remotes: ["origin"], lastVerified: "x" } },
+			identityRegex: [],
+			allowRegex: [],
+		}));
+		const refs = `refs/heads/feature ${tip} refs/heads/feature ${first}\n`;
+		const env = {
+			...process.env,
+			HOME: home,
+			PRIVACY_CFG: cfg,
+			PRIVACY_SCAN: scanner,
+			PRIVACY_LOG: path.join(home, "privacy-gate.log"),
+		};
+		const r = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+			cwd: dir,
+			env,
+			input: refs,
+		});
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		assert.match(r.stdout, /增量/);
+		assert.match(r.stdout, /mac_home_path/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("pre-push gate falls back to a full scan when the remote sha is unknown", { skip: gateSkip }, () => {
+	const dir = initRepo({ "README.md": `path is ${macHome("private")}\n` }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const cfg = path.join(home, "privacy-scan.json");
+		writeFileSync(cfg, JSON.stringify({
+			repos: { fixture: { path: realpathSync(dir), remotes: ["origin"], lastVerified: "x" } },
+			identityRegex: [],
+			allowRegex: [],
+		}));
+		const head = run("git", ["-C", dir, "rev-parse", "HEAD"]).stdout.trim();
+		const refs = `refs/heads/main ${head} refs/heads/main ${"1".repeat(40)}\n`;
+		const env = {
+			...process.env,
+			HOME: home,
+			PRIVACY_CFG: cfg,
+			PRIVACY_SCAN: scanner,
+			PRIVACY_LOG: path.join(home, "privacy-gate.log"),
+		};
+		const r = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+			cwd: dir,
+			env,
+			input: refs,
+		});
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		assert.match(r.stdout, /全量扫描/);
+		assert.match(r.stdout, /mac_home_path/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("pre-push gate matches a linked worktree against the main repo registration", { skip: gateSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const cfg = path.join(home, "privacy-scan.json");
+		writeFileSync(cfg, JSON.stringify({
+			repos: { fixture: { path: realpathSync(dir), remotes: ["origin"], lastVerified: "x" } },
+			identityRegex: [],
+			allowRegex: [],
+		}));
+		const emptyHooks = path.join(home, "empty-hooks");
+		mkdirSync(emptyHooks);
+		const wt = path.join(home, "wt");
+		assert.equal(run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "feature"]).status, 0);
+		writeFileSync(path.join(wt, "feature.txt"), "clean\n");
+		assert.equal(run("git", ["-C", wt, "add", "-A"]).status, 0);
+		const commit = run("git", [
+			"-C", wt,
+			"-c", "user.name=Test",
+			"-c", `user.email=${addr("test", "example.com")}`,
+			"-c", "commit.gpgsign=false",
+			"-c", `core.hooksPath=${emptyHooks}`,
+			"commit", "-q", "-m", "test: worktree",
+		]);
+		assert.equal(commit.status, 0, commit.stdout + commit.stderr);
+		const first = run("git", ["-C", wt, "rev-parse", "HEAD~1"]).stdout.trim();
+		const head = run("git", ["-C", wt, "rev-parse", "HEAD"]).stdout.trim();
+		const refs = `refs/heads/feature ${head} refs/heads/feature ${first}\n`;
+		const env = {
+			...process.env,
+			HOME: home,
+			PRIVACY_CFG: cfg,
+			PRIVACY_SCAN: scanner,
+			PRIVACY_LOG: path.join(home, "privacy-gate.log"),
+		};
+		const r = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+			cwd: wt,
+			env,
+			input: refs,
+		});
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.match(r.stdout, /零发现/);
+		const written = JSON.parse(readFileSync(cfg, "utf8"));
+		assert.equal(written.repos.fixture.lastVerified, head);
+
+		// 对称场景：配置登记的是 worktree 路径，从主仓 push（靠公共 gitdir 匹配）
+		const cfg2 = path.join(home, "privacy-scan-wt.json");
+		writeFileSync(cfg2, JSON.stringify({
+			repos: { fixture: { path: realpathSync(wt), remotes: ["origin"], lastVerified: "x" } },
+			identityRegex: [],
+			allowRegex: [],
+		}));
+		const r2 = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+			cwd: dir,
+			env: { ...env, PRIVACY_CFG: cfg2, GIT_DIR: path.join(dir, ".git") },
+			input: refs,
+		});
+		assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+		assert.match(r2.stdout, /零发现/);
+		assert.equal(JSON.parse(readFileSync(cfg2, "utf8")).repos.fixture.lastVerified, head);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("mirror.sh in a linked worktree syncs to the main repo mirror", { skip: bashSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const env = { ...process.env, HOME: home };
+		const emptyHooks = path.join(home, "empty-hooks");
+		mkdirSync(emptyHooks);
+		const tools = path.join(dir, "tools");
+		mkdirSync(tools);
+		const mirror = path.join(tools, "mirror.sh");
+		copyFileSync(path.join(scripts, "mirror.sh"), mirror);
+		chmodSync(mirror, 0o755);
+		assert.equal(run("git", ["-C", dir, "add", "-A"]).status, 0);
+		const c1 = run("git", [
+			"-C", dir,
+			"-c", "user.name=Test",
+			"-c", `user.email=${addr("test", "example.com")}`,
+			"-c", "commit.gpgsign=false",
+			"-c", `core.hooksPath=${emptyHooks}`,
+			"commit", "-q", "-m", "test: add mirror",
+		]);
+		assert.equal(c1.status, 0, c1.stdout + c1.stderr);
+		const wt = path.join(home, "wt");
+		assert.equal(run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "feature"]).status, 0);
+		// 从 linked worktree 初始化共享镜像：默认分支必须指向主仓分支
+		const init = run("bash", [path.join(wt, "tools", "mirror.sh"), "init"], { cwd: wt, env });
+		assert.equal(init.status, 0, init.stdout + init.stderr);
+		writeFileSync(path.join(wt, "wt.txt"), "world\n");
+		assert.equal(run("git", ["-C", wt, "add", "-A"]).status, 0);
+		const c2 = run("git", [
+			"-C", wt,
+			"-c", "user.name=Test",
+			"-c", `user.email=${addr("test", "example.com")}`,
+			"-c", "commit.gpgsign=false",
+			"-c", `core.hooksPath=${emptyHooks}`,
+			"commit", "-q", "-m", "test: worktree",
+		]);
+		assert.equal(c2.status, 0, c2.stdout + c2.stderr);
+		const sync = run("bash", [path.join(wt, "tools", "mirror.sh"), "sync"], { cwd: wt, env });
+		assert.equal(sync.status, 0, sync.stdout + sync.stderr);
+		const mainMirror = path.join(home, "backups", `${path.basename(dir)}.git`);
+		assert.equal(existsSync(mainMirror), true);
+		assert.equal(existsSync(path.join(home, "backups", "wt.git")), false);
+		const head = run("git", ["-C", wt, "rev-parse", "HEAD"]).stdout.trim();
+		assert.equal(run("git", ["-C", mainMirror, "cat-file", "-e", `${head}^{commit}`]).status, 0);
+		const mainBranch = run("git", ["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim();
+		assert.equal(run("git", ["-C", mainMirror, "symbolic-ref", "--quiet", "HEAD"]).stdout.trim(), `refs/heads/${mainBranch}`);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("pre-delete-check accepts a linked worktree path", { skip: bashSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const mirror = path.join(home, "backups", `${path.basename(dir)}.git`);
+		mkdirSync(path.dirname(mirror), { recursive: true });
+		assert.equal(run("git", ["init", "-q", "--bare", mirror]).status, 0);
+		const head = run("git", ["-C", dir, "rev-parse", "HEAD"]).stdout.trim();
+		assert.equal(run("git", ["-C", dir, "push", "--no-verify", "-q", mirror, `${head}:refs/heads/base`]).status, 0);
+		const wt = path.join(home, "wt");
+		assert.equal(run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "feature"]).status, 0);
+		const r = run("bash", [path.join(scripts, "pre-delete-check.sh"), wt], {
+			cwd: home,
+			env: { ...process.env, HOME: home },
+		});
+		assert.notEqual(r.status, 2, r.stdout + r.stderr);
+		assert.doesNotMatch(r.stdout + r.stderr, /不是 git 工作区/);
+		assert.match(r.stdout + r.stderr, /linked worktree/);
+		assert.match(r.stdout + r.stderr, /镜像已含 HEAD/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("install-hook and pre-delete-check distinguish submodules from linked worktrees", { skip: bashSkip }, () => {
+	const subSrc = initRepo({ "README.md": "sub\n" }, addr("test", "example.com"));
+	const sup = initRepo({ "README.md": "super\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const add = run("git", ["-C", sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subSrc, "sub"]);
+		assert.equal(add.status, 0, add.stdout + add.stderr);
+		const sub = path.join(sup, "sub");
+		const cfgDir = path.join(home, ".pi", "agent");
+		mkdirSync(cfgDir, { recursive: true });
+		writeFileSync(path.join(cfgDir, "privacy-scan.json"), JSON.stringify({ repos: {}, identityRegex: [], allowRegex: [] }));
+		const env = { ...process.env, HOME: home };
+		const r = run("bash", [path.join(scripts, "install-hook.sh"), sub], { cwd: home, env });
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		assert.match(r.stdout + r.stderr, /子模块\/独立 gitdir/);
+		const p = run("bash", [path.join(scripts, "pre-delete-check.sh"), sub], { cwd: home, env });
+		assert.notEqual(p.status, 2, p.stdout + p.stderr);
+		assert.doesNotMatch(p.stdout + p.stderr, /linked worktree/);
+	} finally {
+		rmSync(sup, { recursive: true, force: true });
+		rmSync(subSrc, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("public_fork_baseline resolves configured remotes across worktrees but not subdirs", { skip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const wt = path.join(home, "wt");
+		assert.equal(run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "feature"]).status, 0);
+		const cfg = path.join(home, "cfg.json");
+		const code = "import sys,json; sys.path.insert(0, sys.argv[1]); import public_fork_baseline as p; cfg=json.load(open(sys.argv[2])); print(json.dumps(p._configured_remotes(cfg, sys.argv[3])))";
+		writeFileSync(cfg, JSON.stringify({ repos: { fixture: { path: wt, remotes: ["origin"] } } }));
+		const r = run(py, ["-c", code, scripts, cfg, dir]);
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.deepEqual(JSON.parse(r.stdout.trim()), ["origin"]);
+		const sub = path.join(wt, "sub");
+		mkdirSync(sub);
+		writeFileSync(cfg, JSON.stringify({ repos: { fixture: { path: sub, remotes: ["origin"] } } }));
+		const r2 = run(py, ["-c", code, scripts, cfg, dir]);
+		assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+		assert.deepEqual(JSON.parse(r2.stdout.trim()), []);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test("safe-rewrite refuses while multiple worktrees exist", { skip: bashSkip }, () => {
+	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
+	try {
+		const wt = path.join(home, "wt");
+		assert.equal(run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "feature"]).status, 0);
+		const r = run("bash", [path.join(scripts, "safe-rewrite.sh"), "--note", "test", "--", "true"], {
+			cwd: dir,
+			env: { ...process.env, HOME: home },
+		});
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		assert.match(r.stdout + r.stderr, /worktree/);
+		assert.equal(existsSync(path.join(home, "backups")), false);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(home, { recursive: true, force: true });
+	}
 });

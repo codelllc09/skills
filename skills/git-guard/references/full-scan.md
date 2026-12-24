@@ -14,7 +14,7 @@ blob、提交信息、作者身份、tag、悬空对象，一个都不放过。�
 ## 1. 例行门禁与手动等价
 
 例行 push 门禁由 pre-push hook 自动执行（部署见 SKILL.md 速查）：
-已登记仓 + 已登记远端 → 增量（hook 从 ref 对取范围）；新 ref → 全量；
+已登记仓 + 已登记远端 → 增量（hook 从 ref 对取范围）；新 ref 或远端旧 SHA 不在本地对象库 → 全量；
 零发现放行并自动回写 `lastVerified`。无 hook 的仓库手动等价：
 `python3 <skill>/scripts/scan_history.py <repo> --push`（Windows 用 `python`，下同）。
 

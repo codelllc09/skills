@@ -114,10 +114,56 @@ fi
 
 FAILED=0
 for r in "${REPOS[@]}"; do
-  r="$(realpath "$r")"
-  if [ ! -e "$r/.git" ]; then echo "✗ 非 git 仓库：$r"; FAILED=1; continue; fi
-  if [ -f "$r/.git" ]; then echo "✗ worktree 共享主仓 hooks——对主仓安装：$(git -C "$r" rev-parse --git-common-dir 2>/dev/null | sed 's|/hooks$||')"; FAILED=1; continue; fi
-  if [ "$(git -C "$r" rev-parse --is-bare-repository 2>/dev/null)" = "true" ]; then echo "✗ bare 仓无 pre-push 语义（它是被推方）：$r"; FAILED=1; continue; fi
+  if [ ! -e "$r" ]; then echo "✗ 路径不存在：$r"; FAILED=1; continue; fi
+  r2="$(realpath "$r")" || { echo "✗ 无法解析路径：$r"; FAILED=1; continue; }
+  r="$r2"
+  if [ "$(git -C "$r" rev-parse --is-bare-repository 2>/dev/null || true)" = "true" ]; then
+    echo "✗ bare 仓无 pre-push 语义（它是被推方）：$r"; FAILED=1; continue
+  fi
+  top="$(git -C "$r" rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -z "$top" ]; then echo "✗ 非 git 仓库：$r"; FAILED=1; continue; fi
+  if [ "$(realpath "$top" 2>/dev/null || echo "$top")" != "$r" ]; then
+    echo "✗ 不是 git 仓库根目录：$r（位于 $top 内）——请传入仓库根"; FAILED=1; continue
+  fi
+  if [ -f "$r/.git" ]; then
+    gd="$(git -C "$r" rev-parse --absolute-git-dir 2>/dev/null || true)"
+    cd_raw="$(git -C "$r" rev-parse --git-common-dir 2>/dev/null || true)"
+    case "$cd_raw" in /*) ;; *) [ -n "$cd_raw" ] && cd_raw="$r/$cd_raw" ;; esac
+    cd_real="$(realpath "$cd_raw" 2>/dev/null || true)"
+    gd_real="$(realpath "$gd" 2>/dev/null || echo "$gd")"
+    if [ -n "$gd_real" ] && [ -n "$cd_real" ] && [ "$gd_real" != "$cd_real" ]; then
+      main_wt="$(git -C "$r" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -1)" || true
+      if [ -z "$main_wt" ] || [ "$(git -C "$main_wt" rev-parse --is-bare-repository 2>/dev/null || true)" = "true" ]; then
+        echo "✗ linked worktree 的主仓为 bare（hooks 目录：${cd_real}/hooks）——不支持"
+        FAILED=1; continue
+      fi
+      r2="$(realpath "$main_wt")" || { echo "✗ 无法解析主仓路径：$main_wt"; FAILED=1; continue; }
+      hp_wt="$(git -C "$r" config core.hooksPath || true)"
+      if [ "$REMOVE" != 1 ]; then
+        case "$hp_wt" in
+          ""|/*|[A-Za-z]:[\\/]*) ;;
+          *)
+            has_old=0
+            if [ "$REFRESH" = 1 ]; then
+              grep -qF "$MARK_BEGIN" "$r2/$hp_wt/pre-push" 2>/dev/null && has_old=1
+              if [ "$STAGED" = 1 ]; then
+                grep -qF "$SMARK_BEGIN" "$r2/$hp_wt/pre-commit" 2>/dev/null || has_old=0
+                grep -qF "$MMARK_BEGIN" "$r2/$hp_wt/commit-msg" 2>/dev/null || has_old=0
+              fi
+            fi
+            if [ "$has_old" != 1 ]; then
+              echo "✗ linked worktree + 相对 core.hooksPath=$hp_wt：相对路径按各工作区根解析，注入块不会共享——请改用绝对 hooksPath 或 .git/hooks"
+              FAILED=1; continue
+            fi ;;
+        esac
+      fi
+      echo "· linked worktree：$r → hooks 与主仓共享，改对主仓安装：$r2"
+      r="$r2"
+    else
+      echo "✗ .git 为文件（子模块/独立 gitdir）——请对该仓库自己的 hooks 安装：${gd:-$cd_raw}/hooks"
+      FAILED=1; continue
+    fi
+  fi
   hp="$(git -C "$r" config core.hooksPath || true)"
   if [ -n "$hp" ]; then
     case "$hp" in /*) hookdir="$hp" ;; *) hookdir="$r/$hp" ;; esac

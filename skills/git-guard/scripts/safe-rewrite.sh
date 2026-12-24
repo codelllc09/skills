@@ -11,7 +11,7 @@
 #   ./safe-rewrite.sh --note "为什么要改写" -- git filter-repo --invert-paths --paths-from-file /tmp/p.txt --force
 #   ./safe-rewrite.sh --allow-dirty -- <命令...>
 #
-# 五道关：工作区洁净 → 镜像覆盖 HEAD → 时间戳 bundle → 路徑清单四类校验 → 事后非空判定
+# 五道关：工作区洁净 → 镜像覆盖 HEAD → 时间戳 bundle → 改写输入校验（路径/替换/mailmap）→ 事后非空判定
 set -uo pipefail
 case "${OSTYPE:-}" in msys*|cygwin*) export PYTHONUTF8="${PYTHONUTF8:-1}" ;; esac
 
@@ -38,6 +38,14 @@ while [ $# -gt 0 ]; do
 done
 [ ${#ARGS[@]} -gt 0 ] || { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
+# linked worktree 存在时共享历史改写会让其它 worktree 的 index/工作树失配；filter-repo --force 自身不拦，这里先拦
+WT_N="$(git worktree list --porcelain 2>/dev/null | awk '/^worktree /{n++} END{print n+0}')"
+if [ "${WT_N:-0}" -gt 1 ]; then
+  echo "✗ 检测到 $WT_N 个 worktree（含 linked worktree）：改写共享历史会让其它 worktree 的 index/工作树失配。" >&2
+  echo "  先移除其它 worktree（git worktree remove <path> / git worktree prune），只保留主 worktree 再改写。" >&2
+  exit 1
+fi
+
 say() { printf '\033[36m%s\033[0m\n' "$*"; }
 ok()  { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 bad() { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; }
@@ -52,7 +60,16 @@ fi
 
 say "② 镜像覆盖"
 if [ -x "$MIRROR" ]; then
-  "$MIRROR" status >/tmp/sw-mirror.log 2>&1 || { bad "镜像未覆盖 HEAD——先补同步"; sed 's/^/  /' /tmp/sw-mirror.log; "$MIRROR" sync; }
+  if ! "$MIRROR" status >/tmp/sw-mirror.log 2>&1; then
+    bad "镜像未覆盖 HEAD——先补同步"
+    sed 's/^/  /' /tmp/sw-mirror.log
+    "$MIRROR" sync || true
+    if ! "$MIRROR" status >/tmp/sw-mirror.log 2>&1; then
+      bad "补同步后镜像仍未覆盖 HEAD，中止（先修好镜像层再改写）"
+      sed 's/^/  /' /tmp/sw-mirror.log
+      exit 1
+    fi
+  fi
   ok "镜像已覆盖 HEAD"
 else
   echo "− 未装 mirror.sh，跳过（建议装上：它是不依赖自律的那一层）"
@@ -67,25 +84,36 @@ ok "$(basename "$BUNDLE")（$(du -h "$BUNDLE" | cut -f1)）"
 B_COMMITS="$(git rev-list --all --count)"; B_FILES="$(git ls-files | wc -l)"
 echo "  改写前：$B_COMMITS 个提交｜$B_FILES 个跟蹤文件"
 
-say "④ 路徑清单校验"
+say "④ 改写输入校验"
 "$PY" - "$ROOT" "${ARGS[@]}" <<'PY'
-import os, subprocess, sys
+import os, re, subprocess, sys
 root, argv = sys.argv[1], sys.argv[2:]
-files, i = [], 0
-while i < len(argv):
-    a = argv[i]
-    if a in ('--paths-from-file',) and i + 1 < len(argv):
-        files.append(argv[i + 1]); i += 2; continue
-    if a.startswith('--paths-from-file='):
-        files.append(a.split('=', 1)[1])
-    i += 1
-if not files:
-    print('  （本命令无路徑清单参数，跳过）'); sys.exit(0)
+
+def opt_values(opt):
+    vals, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == opt and i + 1 < len(argv):
+            vals.append(argv[i + 1]); i += 2; continue
+        if a.startswith(opt + '='):
+            vals.append(a.split('=', 1)[1])
+        i += 1
+    return vals
+
+def read_lines(path):
+    with open(path, encoding='utf-8', errors='replace') as f:
+        return f.read().splitlines()
+
 fatal = False
+
+# 路径清单：空清单/空模式/全不存在的路径 → 配 --invert-paths 等于删光
+files = opt_values('--paths-from-file')
+if not files:
+    print('  （无 --paths-from-file）')
 for path in files:
     if not os.path.exists(path):
         print(f'  ✗ 文件不存在：{path}'); fatal = True; continue
-    entries = [l.strip() for l in open(path, encoding='utf-8', errors='replace')
+    entries = [l.strip() for l in read_lines(path)
                if l.strip() and not l.strip().startswith('#')]
     if not entries:
         print(f'  ✗ {path}：**空清单**——这正是删库事故的形状，拒绝执行'); fatal = True; continue
@@ -106,9 +134,56 @@ for path in files:
         if miss:
             print(f'  ⚠ {path}：{len(miss)}/{len(lits)} 条不存在（多半是笔误）：{miss[:3]}')
     print(f'  ✓ {path}：{len(entries)} 条有效项')
+
+# 替换清单：filter-repo 对缺 ==> 的行按整行字面量静默替换；空文件等于白跑
+replace_seen = set()
+for opt in ('--replace-text', '--replace-message'):
+    for path in opt_values(opt):
+        if path in replace_seen:
+            continue
+        replace_seen.add(path)
+        if not os.path.exists(path):
+            print(f'  ✗ {opt} 文件不存在：{path}'); fatal = True; continue
+        lines = [l for l in read_lines(path) if l]
+        if not lines:
+            print(f'  ✗ {path}：空替换清单（什么也不替换，等于白跑）'); fatal = True; continue
+        missing = [l for l in lines if '==>' not in l]
+        if missing:
+            print(f'  ✗ {path}：{len(missing)} 行缺 "==>"（filter-repo 会按整行字面量静默替换）：{missing[:2]}')
+            fatal = True; continue
+        empty_old = []
+        for l in lines:
+            # 与 filter-repo get_replace_text 一致：按最后一个 ==> 切分
+            old = l.rsplit('==>', 1)[0]
+            for pfx in ('literal:', 'regex:', 'glob:'):
+                if old.startswith(pfx):
+                    old = old[len(pfx):]; break
+            if not old.strip():
+                empty_old.append(l)
+        if empty_old:
+            print(f'  ✗ {path}：{len(empty_old)} 行旧值为空：{empty_old[:2]}'); fatal = True; continue
+        print(f'  ✓ {path}：{len(lines)} 条替换项')
+
+# mailmap：非空且每条含 <...>
+mail_seen = set()
+for path in opt_values('--mailmap'):
+    if path in mail_seen:
+        continue
+    mail_seen.add(path)
+    if not os.path.exists(path):
+        print(f'  ✗ --mailmap 文件不存在：{path}'); fatal = True; continue
+    lines = [re.sub(r'#.*', '', l).strip() for l in read_lines(path)]
+    lines = [l for l in lines if l]
+    if not lines:
+        print(f'  ✗ {path}：空 mailmap（什么也不改，等于白跑）'); fatal = True; continue
+    bad = [l for l in lines if not re.search(r'<[^>]*>', l)]
+    if bad:
+        print(f'  ✗ {path}：{len(bad)} 行缺少 <email>：{bad[:2]}'); fatal = True; continue
+    print(f'  ✓ {path}：{len(lines)} 条 mailmap 项')
+
 sys.exit(1 if fatal else 0)
 PY
-[ $? -eq 0 ] || { bad "路徑清单校验未过，已中止（未执行任何改写）"; exit 1; }
+[ $? -eq 0 ] || { bad "改写输入校验未过，已中止（未执行任何改写）"; exit 1; }
 
 say "⑤ 执行"
 echo "  说明：$NOTE"; echo "  命令：${ARGS[*]}"; echo

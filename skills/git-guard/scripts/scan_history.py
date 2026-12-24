@@ -29,6 +29,7 @@ BINARY_EXTS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".png", ".jpg", 
 # (维度, 严重度, 正则) — identityRegex 从配置追加为 high
 BASELINE = [
     ("home_path", "high",   r"/home/[A-Za-z0-9_.-]+"),
+    ("mac_home_path", "high", r"/Users/[A-Za-z0-9_.-]+"),
     ("win_home_path", "high", r"(?i:\b[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9_.-]+)"),
     ("token",     "high",   r"\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b|\bsk-[A-Za-z0-9]{20,}\b|\bxox[baprs]-[A-Za-z0-9-]+\b"),
     ("cookie",    "high",   r"\bSESSDATA\b|\bbili_jct\b|\bDedeUserID\b"),
@@ -42,6 +43,9 @@ BASELINE = [
 
 def git(repo, *args, binary=False):
     r = subprocess.run(["git", "-C", repo, *args], capture_output=True)
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"git {' '.join(args)} failed (rc={r.returncode}): {err}")
     return r.stdout if binary else r.stdout.decode("utf-8", "replace")
 
 def is_binary(data):
@@ -117,6 +121,7 @@ def main():
     ap.add_argument("repo")
     ap.add_argument("--config", default=os.path.expanduser("~/.pi/agent/privacy-scan.json"))
     ap.add_argument("--since", default=None, help="只扫该 sha 之后的新提交（增量模式，blob/信息/作者维受限）")
+    ap.add_argument("--to", default="HEAD", help="增量扫描的上界（默认 HEAD；pre-push 传 local_sha）")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--staged", action="store_true", help="回归检查：只扫暂存区(git diff --cached)，commit 前用")
     ap.add_argument("--push", action="store_true", help="push 门禁：自动解析 @{upstream}..HEAD 增量扫描待推送提交")
@@ -192,11 +197,20 @@ def main():
         if not ref:
             print("no upstream / origin/<branch> — use --since <sha> or run a full scan", file=sys.stderr)
             return 2
-        sha = git(repo, "rev-parse", ref).strip()
+        sha = git(repo, "rev-parse", f"{ref}^{{commit}}").strip()
         print(f"# push gate: {ref}..HEAD ({sha[:8]})", file=sys.stderr)
         revrange = [f"{sha}..HEAD"]
     elif a.since:
-        revrange = [f"{a.since}..HEAD"]
+        resolved = {}
+        for label, rev in (("--since", a.since), ("--to", a.to)):
+            verify = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}"],
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if verify.returncode != 0:
+                print(f"invalid {label} revision: {rev} (not found in local object store) — refusing incremental scan",
+                      file=sys.stderr)
+                return 2
+            resolved[label] = verify.stdout.strip()
+        revrange = [f"{resolved['--since']}..{resolved['--to']}"]
 
     # --- 1. 历史 blob（+ 增量模式下限制到新提交的对象） ---
     objs = git(repo, "rev-list", "--objects", *revrange)
@@ -281,4 +295,8 @@ def main():
     return 1 if findings else 0
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except RuntimeError as e:
+        print(f"git-guard scan error: {e}", file=sys.stderr)
+        sys.exit(2)
