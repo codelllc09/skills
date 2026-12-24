@@ -36,7 +36,7 @@ test("probe.sh rejects a bad tier", { skip: bashOk ? false : "bash not found" },
 	assert.equal(run("bash", [sh, "--from", fixture("host.txt"), "--expect", "XX"]).status, 2);
 });
 
-test("probe.sh --workspace reports path presence", { skip: bashOk ? false : "bash not found" }, () => {
+test("probe.sh --workspace reports path presence", { skip: process.platform === "win32" ? "probe.sh rejects Windows native" : bashOk ? false : "bash not found" }, () => {
 	const r = run("bash", [sh, "--workspace", root]);
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /^workspace=present$/m);

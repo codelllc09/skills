@@ -13,6 +13,7 @@
 | 工具 | `check-deps.sh` / `probe --expect` / `cleanup --list` | 四档依赖检测通过；L1/L2/L3 断言 `PASS`，错误档位 `rc=1`；cleanup 无残留 |
 | 平台识别 | 宿主 / bwrap / 容器 | `env=host` / `env=bwrap` / `env=container`，L2/L3 断言按 `env` 判定 |
 | Windows | Windows 11 家庭版，PS 5.1 + 7.6.5 | `env=windows-host`；`sandbox/hyperv=unavailable`；`wsl=ok:2`；`windows-host` PASS，`L4/L2/L1` 按预期 FAIL，坏档位 rc=2 |
+| Windows | 2026-12-24 Windows 原生实机（Git Bash + Node 22.20） | `npm run check`：79 tests（39 pass / 40 skip / 0 fail）；`cleanup.sh`/`probe.sh` 在 Git Bash 按预期 rc=2；`probe.ps1` live PASS |
 | 测试套件 | `npm test`（node:test，79 例；2026-12-24：74 pass / 5 skip / 0 fail） | 契约夹具全绿；L1/L2 真跑（含 `run-l2.sh`）；L3 需 `ISO_TEST_IMAGE`；Windows 实机用例在 CI 跑 |
 
 未覆盖：WSL 内实测；Windows Sandbox / Hyper-V / VirtualBox / VMware / Sandboxie-Plus 环境（测试机为家庭版）；L4 快照/回滚与 GUI 验证（避免扰动既有测试机）；L3 正向路径（镜像内装 bwrap）未测：容器内嵌套 bwrap 需额外 seccomp/userns 权限；macOS 后端未测。
