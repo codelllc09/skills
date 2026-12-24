@@ -145,9 +145,9 @@ def check_subtitle_warnings(stderr):
     if re.search(rb"^WARNING: \[BiliBili\w*\] (?:\S+: )?Subtitles are only available when logged in\b",
                  stderr, re.MULTILINE | re.IGNORECASE):
         raise SubtitleLoginRequired(
-            "Bilibili subtitles require login. Only with explicit user permission in this conversation, "
-            "use --allow-cookies with --cookies FILE or "
-            "--network-config FILE (cookiesFile). Use --mode asr to transcribe audio instead.")
+            "Bilibili subtitles require login. Use --mode asr to transcribe audio. "
+            "Only if the user already authorized cookies in this conversation, use --allow-cookies with "
+            "--cookies FILE or --network-config FILE (cookiesFile).")
 
 
 def download(args, tmp, options, *, check_stderr=None):

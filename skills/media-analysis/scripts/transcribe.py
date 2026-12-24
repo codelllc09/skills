@@ -26,7 +26,7 @@ def parse_args(argv):
     parser.add_argument("source", help="local media, SRT, VTT, or HTTP(S) URL")
     parser.add_argument("--out", required=True, help="output prefix in a new working directory")
     parser.add_argument("--mode", choices=("auto", "subtitle", "asr"), default="auto",
-                        help="auto tries subtitles then ASR, stopping if Bilibili requires subtitle login")
+                        help="auto tries subtitles then ASR; for Bilibili without cookie authorization use --mode asr")
     parser.add_argument("--start", type=float, default=0)
     parser.add_argument("--end", type=float)
     parser.add_argument("--subtitle-stream", type=int, help="global text stream index, implies subtitle")

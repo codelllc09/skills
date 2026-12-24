@@ -10,9 +10,9 @@ python3 "<skill>/scripts/run.py" --offline transcribe video.mp4 --mode asr --sta
 python3 "<skill>/scripts/run.py" review video.mp4 --start 8 --end 36 --audio-stream 1 --channel 0 --annotations work/voice.json --out work/check
 ```
 
-- `auto` 优先读本地 SRT、VTT、内封文本字幕或平台字幕。无可用字幕再转写。仅取字幕用 `--mode subtitle`，失败时不会取音频。内封字幕可用 `--subtitle-stream` 指定全局流编号。图像字幕和烧录字幕需抽帧、OCR 复核。
+- `auto` 优先读本地 SRT、VTT、内封文本字幕或平台字幕。无可用字幕再转写。仅取字幕传 `--mode subtitle`（B 站见下条），失败时不会取音频。内封字幕可用 `--subtitle-stream` 指定全局流编号。图像字幕和烧录字幕需抽帧、OCR 复核。
 - 平台链接调用系统 yt-dlp，取普通与自动字幕，默认中文、英文。用 `--sub-langs ja,en` 等指定语言优先级。
-- 若 yt-dlp 提示 B 站字幕需登录且无可用字幕，`auto` 和 `subtitle` 均停止，不下载音频。进度文件标记 `note=subtitle_login_required`。允许转写时可指定 `--mode asr`。
+- B 站字幕匿名不可用，需登录态。用户未主动授权 Cookie 时不要对 B 站尝试字幕（`auto` 和 `--mode subtitle` 都不跑），直接 `--mode asr` 或转写本地音频，也不要向用户索要授权；禁止访问声音时说明无字幕可取。获授权仍遇登录要求时，`auto` 和 `subtitle` 停止，不下载音频，进度文件标记 `note=subtitle_login_required`。
 - 默认匿名，`--network-config` 只启用 `proxy`。用户在当前对话明确许可后，按[授权规则](../SKILL.md#先限定范围)加 `--allow-cookies` 才能使用 `cookiesFile` 或 `--cookies`。禁止在回答或版本库中暴露凭据。
 - 检查开头、中段、结尾和问及的时刻。确认语言、覆盖、字幕与原声是否相符。保留数字行、重复句和原始标记。跨越时间边界的字幕保留整句并标记 `partial`，不能把整句归给窗口内。如用户禁止接触区间外文字，仅在授权时间内做 ASR。
 - `--mode asr` 跳过字幕。URL 尽量只取音频，完成或取消时清理临时下载。要跟画面对齐，先下载完整视频，对同一文件转写。网络音频单独转写的 JSON 不能当作另一个视频的同源证据。
