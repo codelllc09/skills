@@ -26,7 +26,7 @@ license: MIT
 
 ```markdown
 # <ID>:<标题>
-Worktree:<路径>(分支,基线)   ← A 档:编排方预建并填实际路径;B 档:只写分支与基线,worktree 由 pi-subagents 分配;C 档:省略
+Worktree:<路径>(分支,基线)   ← A 档:编排方预建并填实际路径;B 档:只写分支与基线,worktree 由 pi-subagents 的 subagent 分配;C 档:省略
 先读:本简报 → <主仓>/.tasks/README.md
 
 ## 背景(已确认的事实,不是猜测)
@@ -45,7 +45,7 @@ Worktree:<路径>(分支,基线)   ← A 档:编排方预建并填实际路径;B
   2. 终端自有控制协议(kitten @ / wezterm cli / iTerm2 API)
   3. 退化模式:生成开场文本,由人手动开窗粘贴
   每会话开场 = 读简报 + README。
-- **B 后台并行** —— 链路跑熟后。pi-subagents:worktree 隔离 + async,自动回收汇报。进度条目由编排会话统一创建与观察(子会话自建条目对编排会话不可见;发现 ownerless 条目先 claim 再看)。
+- **B 后台并行** —— 链路跑熟后。pi-subagents 的 `subagent` 传 `worktree: true`(默认后台运行,完成后自动唤醒汇报)。进度条目由编排会话统一创建与观察(子会话自建条目对编排会话不可见;发现 ownerless 条目先 claim 再看)。
 - **C 顺序执行** —— 任务 ≤3 且无需人盯、无并行收益时。单会话逐简报,简报间清上下文,逐任务直接提交到集成分支(无 worktree,收尾跳过清理)。
 
 并行档 worktree 约定:每任务独立分支,基线为集成分支(或 main),完成后由编排方 merge。
