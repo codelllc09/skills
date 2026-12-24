@@ -26,4 +26,4 @@ python3 "<skill>/scripts/run.py" review in.mp4 --end 30 --annotations work/speec
 - `subtitles` 读取 UTF-8 SRT 或 WebVTT，也可直接传给 `--annotations`。字幕沿用其原始时间，须自行核对版本、起点与内容。
 - `speech` 需 speech 依赖及本地 faster-whisper 模型目录，含模型、配置和 tokenizer.json。CPU int8，默认混音，语言可用 `--language zh` 指定。短片、重叠说话、背景噪声和静音都可能造成误识别。
 - `events` 需 events 依赖及可信的 [YAMNet ONNX](https://huggingface.co/audiomagic/yamnet-onnx) 文件与匹配的 yamnet_class_map.csv。输入为 16 kHz 一维波形，输出为 521 类分数。按[模型参数](https://github.com/tensorflow/models/blob/master/research/audioset/yamnet/params.py)每 480 ms 取一窗，实际支持区间 975 ms。默认逐声道保留前三类，末窗可能补零。分数只用于筛查，不能当作事件确切起点。完全落入音频缺口的推理结果会被丢弃。部分重叠的标注带 `overlap_gap`，不关联画面。
-- 两种推理均要求显式本地路径，单次最多 120 秒。可将权重放在 skill 的 `.models/`。标注和浏览须使用同一原文件、流和兼容声道，避免重截音频造成时间漂移。
+- 两种推理均要求显式本地路径，单次最多 120 秒。可将权重放在模型目录（全局 `<skill>/.models/`；项目内 `~/.cache/media-analysis/models/`，遵循 `XDG_CACHE_HOME`）。标注和浏览须使用同一原文件、流和兼容声道，避免重截音频造成时间漂移。

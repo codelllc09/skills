@@ -30,7 +30,7 @@ metadata:
 `<skill>` 指本文件所在目录。准备 Python 3.11–3.14、FFmpeg 和 ffprobe。Windows 可用 `py` 代替 `python3`。
 
 - 统一用 `scripts/run.py`。`comments` 只需 Python 标准库。`media_probe`、`frame_sheet`、`motion_trace`、`listen subtitles`、`ablate compare`、仅取字幕的 `transcribe` 及帮助页无需 uv。
-- 其他功能由 uv 按命令和参数从 `uv.lock` 补装依赖，共用本目录的 `.venv`，保留已装组。模型权重另备。
+- 其他功能由 uv 按命令和参数从 `uv.lock` 补装依赖，共用本目录的 `.venv`，保留已装组。项目内安装（`<项目>/.agents/skills/`）复用 uv 共享缓存；全局安装（`~/.agents/skills/`，旧版 `~/.pi/agent/skills/` 同）不读写 uv 缓存；其他路径按项目内安装处理。模型权重另备：全局安装用本目录 `.models/`，项目内安装用 `~/.cache/media-analysis/models/`（遵循 `XDG_CACHE_HOME`，可用 `MEDIA_ANALYSIS_MODELS` 指定共享目录）。
 - 离线前可预装，如 `python3 "<skill>/scripts/run.py" setup video audio plot`。`setup` 不带组名只准备环境。离线时在工具名前加 `--offline`，缺依赖即报错。
 
 | 用途 | 预装组 |

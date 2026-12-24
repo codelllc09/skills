@@ -40,11 +40,30 @@ class Launcher(unittest.TestCase):
                 cmd = sync.args[0]
                 self.assertEqual([cmd[i + 1] for i, a in enumerate(cmd) if a == "--extra"], groups)
                 self.assertTrue({"--offline", "--frozen", "--inexact", "--no-build"} <= set(cmd))
+                self.assertNotIn("--no-cache", cmd)
                 self.assertEqual(sync.kwargs["env"]["UV_PROJECT_ENVIRONMENT"], str(self.venv))
                 self.assertNotIn("PYTHONPATH", sync.kwargs["env"])
                 self.assertEqual(call.call_count, 2 if child else 1)
                 if child:
                     self.assertEqual(call.call_args.args[0], [str(self.python), *child])
+
+    def test_uv_cache_depends_on_install_location(self):
+        with patch.object(run, "ROOT", self.root), patch("run.shutil.which", return_value="uv"), \
+                patch("run.subprocess.run") as call:
+            call.return_value.returncode = 0
+            run.prepare(["figure"], False)
+            self.assertNotIn("--no-cache", call.call_args.args[0])
+        home = self.root / "home"
+        root = home / ".agents" / "skills" / "visualize"
+        python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        python.parent.mkdir(parents=True)
+        python.touch()
+        with patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home)), \
+                patch.object(run, "ROOT", root), patch("run.shutil.which", return_value="uv"), \
+                patch("run.subprocess.run") as call:
+            call.return_value.returncode = 0
+            run.prepare(["figure"], False)
+            self.assertIn("--no-cache", call.call_args.args[0])
 
     def test_explicit_interpreter_does_not_sync(self):
         with patch.dict(os.environ, PI_VIS_PY=sys.executable), \

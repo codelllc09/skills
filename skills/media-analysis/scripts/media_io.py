@@ -11,6 +11,38 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+GLOBAL_SKILL_DIRS = ((".agents", "skills"), (".pi", "agent", "skills"))
+
+
+def is_global_install(root=None):
+    root = Path(root or Path(__file__).resolve().parents[1]).resolve()
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return False
+    return any(root.parent == home.joinpath(*parts).resolve() for parts in GLOBAL_SKILL_DIRS)
+
+
+def model_root(root=None):
+    root = Path(root or Path(__file__).resolve().parents[1]).resolve()
+    override = os.environ.get("MEDIA_ANALYSIS_MODELS")
+    if override:
+        return Path(override).expanduser().resolve()
+    if is_global_install(root):
+        return root / ".models"
+    cache = os.environ.get("XDG_CACHE_HOME")
+    base = None
+    if cache:
+        candidate = Path(cache).expanduser()
+        if candidate.is_absolute():
+            base = candidate
+    if base is None:
+        try:
+            base = Path.home() / ".cache"
+        except RuntimeError:
+            return root / ".models"
+    return base / "media-analysis" / "models"
+
 
 def publish_new(staged, path):
     """Publish a completed file without replacing an existing destination."""

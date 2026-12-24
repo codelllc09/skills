@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 
+from media_io import is_global_install as _is_global_install
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = {
     "media_probe": (), "frame_sheet": (), "motion_trace": (), "comments": (),
@@ -62,6 +64,10 @@ def needed_extras(tool, args):
     return extras
 
 
+def is_global_install():
+    return _is_global_install(ROOT)
+
+
 def prepare(extras=(), *, offline=False, all_extras=False):
     uv = shutil.which("uv")
     if not uv:
@@ -75,8 +81,11 @@ def prepare(extras=(), *, offline=False, all_extras=False):
     env.update(UV_PROJECT_ENVIRONMENT=str(venv), UV_CONCURRENT_DOWNLOADS="2", UV_CONCURRENT_INSTALLS="1",
                MPLCONFIGDIR=str(ROOT / ".cache" / "matplotlib"), PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
     # Keep extras installed by earlier calls when switching tools or engines.
-    cmd = [uv, "sync", "--project", str(ROOT), "--frozen", "--inexact", "--no-python-downloads",
-           "--no-cache", "--quiet"]
+    # Project installs use the shared uv cache; global installs keep a private cache-free env.
+    cmd = [uv, "sync", "--project", str(ROOT), "--frozen", "--inexact", "--no-python-downloads"]
+    if is_global_install():
+        cmd.append("--no-cache")
+    cmd.append("--quiet")
     if all_extras or "sensevoice" in extras:
         # Some FunASR dependencies are only distributed as source archives.
         env.update(UV_CONCURRENT_BUILDS="1", MAX_JOBS="1", CMAKE_BUILD_PARALLEL_LEVEL="1")

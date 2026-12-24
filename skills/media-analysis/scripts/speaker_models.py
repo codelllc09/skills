@@ -7,7 +7,7 @@ import tarfile
 import tempfile
 from urllib.request import urlopen
 
-from media_io import publish_new
+from media_io import model_root, publish_new
 from media_probe import file_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +19,10 @@ MODELS = {
                           "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079"),
 }
 ARCHIVE_HASH = "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488"
+
+
+def default_dir():
+    return model_root(ROOT) / "diarization"
 
 
 def verify(path, digest):
@@ -46,13 +50,16 @@ def install(folder, check=False):
                         with item:
                             shutil.copyfileobj(item, out)
                 verify(staged, digest)
-                publish_new(staged, target)
+                try:
+                    publish_new(staged, target)
+                except FileExistsError:
+                    verify(target, digest)
         print(f"{name} verified")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dir", type=Path, default=ROOT / ".models" / "diarization")
+    parser.add_argument("--dir", type=Path, default=default_dir())
     parser.add_argument("--check", action="store_true", help="verify only, never download")
     options = parser.parse_args()
     try:

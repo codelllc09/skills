@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from acquire import (SubtitleLoginRequired, Unavailable, audio_download, embedded, load_network_config,
                      network_options, platform, run_child, timed_text)
 from listen import subtitles
-from media_io import Source, channel_arg, fingerprint, protect, publish_new, save_json, window
+from media_io import Source, channel_arg, fingerprint, model_root, protect, publish_new, save_json, window
 from speech_engine import report
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -153,7 +153,7 @@ def export(data, outputs):
 
 
 def model_path(explicit, name, files):
-    path = explicit or ROOT / ".models" / name
+    path = explicit or model_root(ROOT) / name
     if not all((path / f).is_file() for f in files):
         raise ValueError(f"provide a complete local {name} model directory")
     return str(path.resolve())
@@ -239,7 +239,7 @@ def execute(args, prepare):
         raise ValueError("expected regular output files")
     if any(path.exists() for path in paths.values()):
         raise ValueError("output exists, choose a new output prefix")
-    models = ROOT / ".models"
+    models = model_root(ROOT)
     for directory in (models, models / args.engine, models / "fsmn-vad", models / "diarization",
                       args.model, args.vad_model, args.speaker_model):
         if directory and any(p and p.resolve().is_relative_to(directory.resolve()) for p in outputs):

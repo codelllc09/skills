@@ -257,10 +257,62 @@ class Transcript(MediaCase):
                     self.assertIn("--offline", cmd)
                     self.assertIn("--inexact", cmd)
                     self.assertNotIn("--all-extras", cmd)
+                    self.assertNotIn("--no-cache", cmd)
                     self.assertEqual("--no-build" in cmd, engine == "whisper")
                     self.assertEqual([cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--extra"],
                                      [extra, "diarization"] if diarize else [extra])
                     self.assertEqual(child.call_count, 2 if diarize else 1)
+
+    def test_uv_cache_depends_on_install_location(self):
+        python = self.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        python.parent.mkdir(parents=True)
+        python.touch()
+        with patch.object(run, "ROOT", self.root), patch("run.shutil.which", return_value="uv"), \
+                patch("run.subprocess.run") as sync:
+            sync.return_value.returncode = 0
+            run.prepare(())
+            self.assertNotIn("--no-cache", sync.call_args.args[0])
+
+        home = self.root / "home"
+        root = home / ".agents" / "skills" / "media-analysis"
+        python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        python.parent.mkdir(parents=True)
+        python.touch()
+        with patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home)), \
+                patch.object(run, "ROOT", root), patch("run.shutil.which", return_value="uv"), \
+                patch("run.subprocess.run") as sync:
+            sync.return_value.returncode = 0
+            run.prepare(())
+            self.assertIn("--no-cache", sync.call_args.args[0])
+
+    def test_model_root_depends_on_install_location(self):
+        xdg = self.root / "xdg"
+        home = self.root / "home"
+        project = self.root / "proj" / ".agents" / "skills" / "media-analysis"
+        global_root = home / ".agents" / "skills" / "media-analysis"
+        env = {"HOME": str(home), "USERPROFILE": str(home), "XDG_CACHE_HOME": str(xdg),
+               "MEDIA_ANALYSIS_MODELS": ""}
+        shared = xdg / "media-analysis" / "models"
+        with patch.dict(os.environ, env):
+            self.assertEqual(media_io.model_root(project), shared)
+            self.assertEqual(media_io.model_root(global_root), global_root / ".models")
+            with patch.dict(os.environ, XDG_CACHE_HOME="relcache"):
+                self.assertEqual(media_io.model_root(project), home / ".cache" / "media-analysis" / "models")
+            override = self.root / "models"
+            with patch.dict(os.environ, MEDIA_ANALYSIS_MODELS=str(override)):
+                self.assertEqual(media_io.model_root(project), override.resolve())
+        model = shared / "whisper"
+        model.mkdir(parents=True)
+        (model / "model.bin").write_text("x")
+        with patch.dict(os.environ, env), patch.object(transcribe, "ROOT", project):
+            self.assertEqual(Path(transcribe.model_path(None, "whisper", ["model.bin"])), model.resolve())
+            args = transcribe.parse_args([str(self.track), "--out", str(shared / "whisper" / "tokenizer")])
+            with self.assertRaisesRegex(ValueError, "outside model directories"):
+                transcribe.execute(args, self.fail)
+        with patch.dict(os.environ, env), patch.object(speaker_models, "ROOT", project):
+            self.assertEqual(speaker_models.default_dir(), shared / "diarization")
+        with patch.dict(os.environ, env), patch.object(speaker_models, "ROOT", global_root):
+            self.assertEqual(speaker_models.default_dir(), global_root / ".models" / "diarization")
 
     def test_speaker_options_and_explicit_models(self):
         for flags in [("--diarize", "--mode", "subtitle"), ("--speakers", "0"), ("--min-speakers", "27"),

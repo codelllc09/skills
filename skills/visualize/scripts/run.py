@@ -9,6 +9,16 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPORT_PNG = ROOT / "scripts" / "export_png.py"
+GLOBAL_SKILL_DIRS = ((".agents", "skills"), (".pi", "agent", "skills"))
+
+
+def is_global_install():
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return False
+    parent = ROOT.parent.resolve()
+    return any(parent == home.joinpath(*parts).resolve() for parts in GLOBAL_SKILL_DIRS)
 
 
 def prepare(extras, offline):
@@ -24,8 +34,12 @@ def prepare(extras, offline):
     env.update(UV_PROJECT_ENVIRONMENT=str(venv), UV_CONCURRENT_DOWNLOADS="2", UV_CONCURRENT_INSTALLS="1",
                MPLCONFIGDIR=str(ROOT / ".cache" / "matplotlib"), PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
     # Keep earlier extras when switching between figures and diagrams.
+    # Project installs use the shared uv cache; global installs keep a private cache-free env.
     cmd = [uv, "sync", "--project", str(ROOT), "--frozen", "--inexact", "--no-python-downloads",
-           "--no-build", "--no-cache", "--quiet"]
+           "--no-build"]
+    if is_global_install():
+        cmd.append("--no-cache")
+    cmd.append("--quiet")
     if offline:
         cmd.append("--offline")
     for extra in extras:

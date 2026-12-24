@@ -9,7 +9,7 @@ npx skills@latest add codelllc09/skills -a pi                               # �
 
 `install.sh` 按 `skills.yaml` 装到用户级 `~/.agents/skills/`（pi、Codex 共读）：清单在 yaml，注释掉或删掉条目即不装；末行打印各源锚点。标 † 的对 Codex 隐藏（Codex 自带同类能力），仅显式点名可用。
 
-`media-analysis` 和 `visualize` 各自用 uv 和本机 Python 3.11–3.14 按需创建私有 `.venv`。只取字幕、包装 HTML 或导出 SVG 无需环境。用 `install.sh` 更新可保留环境、模型和缓存。用 npx 重装可能清空这些文件。
+`media-analysis` 和 `visualize` 各自用 uv 和本机 Python 3.11–3.14 按需创建私有 `.venv`。项目内安装（`<项目>/.agents/skills/` 及其他非全局路径）复用 uv 共享缓存；全局安装（`~/.agents/skills/`，旧版 `~/.pi/agent/skills/` 同）不读写 uv 缓存。只取字幕、包装 HTML 或导出 SVG 无需环境。用 `install.sh` 更新可保留环境、模型和缓存。用 npx 重装可能清空这些文件。
 
 ```bash
 bash install.sh --sync-uv-skill skills/media-analysis "$HOME/.agents/skills/media-analysis"  # 单独更新

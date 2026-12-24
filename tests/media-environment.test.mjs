@@ -57,6 +57,7 @@ test("private uv skill creates its environment only on first use and preserves i
 	}
 	const entry = path.join(dest, "scripts", "run.py");
 	copyFileSync(path.join(scripts, "run.py"), path.join(src, "scripts", "run.py"));
+	copyFileSync(path.join(scripts, "media_io.py"), path.join(src, "scripts", "media_io.py"));
 	writeFileSync(path.join(src, "SKILL.md"), "fixture");
 	writeFileSync(path.join(src, "pyproject.toml"), '[project]\nname="fixture"\nversion="0.1"\nrequires-python=">=3.10"\n[project.optional-dependencies]\nvideo=[]\n');
 	for (const name of ["media_probe.py", "clip_view.py"]) {
