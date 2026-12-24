@@ -26,7 +26,7 @@ python3 "<skill>/scripts/run.py" review video.mp4 --start 8 --end 36 --audio-str
 
 路径相对 skill。用 `--model` 和 `--vad-model` 指定可信本地目录。转写不会自动下载权重。Whisper、SenseVoice 和说话人区分按需安装到同一 `.venv`，切换引擎保留已装依赖。默认 CPU 单线程，`--threads` 调整。
 
-SenseVoice 使用 CPU 版 PyTorch。`--language` 支持 `auto`（默认）、`zh`、`en`、`ja`、`ko`、`yue`。默认合并间隔小于 800 毫秒的短段，每段最多 30 秒，可调 `--gap-ms`、`--max-seg-s`。多语言结果标为 `mul`，各段语言见 JSON。
+SenseVoice 使用 CPU 版 PyTorch。`--language` 支持 `auto`（默认）、`zh`、`en`、`ja`、`ko`、`yue`。语言未知时保持默认 `auto`，不要按标题或平台猜；强制语言可能让 Whisper 翻译而非转写。默认合并间隔小于 800 毫秒的短段，每段最多 30 秒，可调 `--gap-ms`、`--max-seg-s`。多语言结果标为 `mul`，各段语言见 JSON。
 
 ## 区分说话人
 
