@@ -1,6 +1,6 @@
 ---
 name: git-guard
-description: git 仓库守护三域：①push 隐私门禁（pre-push hook 自动执行）与历史清洗（全量两轮、filter-repo 重写）；②仓库防灾加固（六层防线、镜像快照、破坏性命令守卫、演练）；③pi-* npm 包发版（OIDC、tag、失败诊断）。新仓（init/clone/接管）部署门禁钩、push 被门禁拦、清洗历史、加固/防误删/事故复盘、或发版时使用；纯浏览代码、纯拉取更新不适用。
+description: git 仓库守护三域：①push 隐私门禁（pre-push hook 自动执行）与历史清洗（全量两轮、filter-repo 重写）；②仓库防灾加固（六层防线、镜像快照、破坏性命令守卫、演练）；③pi-* npm 包发版（OIDC、tag、失败诊断）。新仓（init/clone/接管）部署门禁钩、push 被门禁拦、清洗历史、加固/防误删/事故复盘、或发版时使用；日常 commit/push 不需加载（hook 自动执行），纯浏览代码、纯拉取更新不适用。
 license: MIT
 metadata:
   short-description: 仓库守护三域：隐私门禁·防灾加固·npm 发版
