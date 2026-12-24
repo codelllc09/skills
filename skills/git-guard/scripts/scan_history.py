@@ -66,6 +66,18 @@ def allowed(m, allow_re, allowed_emails):
         return True
     return any(a.fullmatch(m) or a.search(m) for a in allow_re)
 
+# RFC 2606 / RFC 6761 保留占位域名：不会是真实个人邮箱，默认不计发现
+def is_reserved_email(value):
+    if not isinstance(value, str) or "@" not in value:
+        return False
+    domain = value.rsplit("@", 1)[1].strip().lower().rstrip(".")
+    if not domain or "." not in domain:
+        return False
+    for base in ("example.com", "example.net", "example.org"):
+        if domain == base or domain.endswith("." + base):
+            return True
+    return any(domain.endswith(s) for s in (".example", ".invalid", ".test", ".localhost"))
+
 def apply_public_baseline(findings, repo, remote, cfg, notes):
     if not findings or filter_public_fork_findings is None:
         return findings
@@ -93,6 +105,8 @@ def scan_text(text, where, pats, allow, allowed_emails, findings):
         for m in set(rx.findall(text)):
             if isinstance(m, tuple):
                 m = m[0]
+            if name == "email" and is_reserved_email(m):
+                continue
             if allowed(m, allow, allowed_emails):
                 continue
             findings.append({"dim": "content", "kind": name, "sev": sev,
@@ -211,7 +225,7 @@ def main():
         sha, an, ae, cn, ce, subj, body = (rec.strip("\n\x00").split("\x00") + [""] * 7)[:7]
         scan_text(f"{subj}\n{body}", f"msg:{sha[:8]}", pats, allow, allowed_emails, findings)
         for who, mail in (("author", ae), ("committer", ce)):
-            if mail and mail not in allowed_emails and not allowed(mail, allow, allowed_emails):
+            if mail and not is_reserved_email(mail) and mail not in allowed_emails and not allowed(mail, allow, allowed_emails):
                 findings.append({"dim": who, "kind": "identity_email", "sev": "high",
                                  "match": f"{an if who=='author' else cn} <{mail}>", "where": f"{sha[:8]}"})
 

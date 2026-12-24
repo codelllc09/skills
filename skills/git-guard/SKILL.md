@@ -32,7 +32,9 @@ metadata:
   未登记首推被拦逼出登记闭环）；`clone` 的仓仍需手动/agent 顺手装
 - 语义：增量扫描从 ref 对取范围；新 ref 全量；删除 ref（(delete) 行）跳过；
   镜像/备份目标（`*mirror.git*`、`*/backups/*`）放行；
-  加固仓自带 `tools/privacy-gate.sh` 时自动委托（全量 + 仓内哈希白名单）
+  加固仓自带 `tools/privacy-gate.sh` 时自动委托（全量 + 仓内哈希白名单）；
+  RFC 2606/6761 保留域名邮箱（example.com/org/net、.example/.invalid/.test/.localhost，含子域）
+  为内建忽略，不算发现、无需写入 allowRegex
 - 可选 commit 期双层（`install-hook.sh --staged`，一次装齐）：
   ① pre-commit 扫暂存区；② commit-msg 审查提交信息（绝对路径/身份串/token 落库即拦，
   改一句话比事后 amend 便宜两个数量级）；注意 **git add 即写 blob 入对象库**——

@@ -70,7 +70,9 @@ scope 可选，描述 ≤72 字符；merge/revert/fixup 自动豁免。
   用户是身份串的最终权威（只有用户知道某串在某语境是否指向自己）。
   授权层级与历史重写/force push 同级：都是持久的放行/破坏性决定
 - **公开上游 fork 的自动基线（仅确认时）**：推送远端经 GitHub API 确认 `fork=true`、父仓为 public 且我们无 push/admin/maintain 权限时，本次扫描自动放行精确值已存在于该父仓历史/树中的命中（含邮箱、路径等上游原有内容）；不写全局白名单。
-- 扫描器误报 → 经用户确认后加配置 `allowRegex` 放行，**绝不删 baseline pattern**
+- 扫描器误报 → 经用户确认后加配置 `allowRegex` 放行，**绝不删 baseline pattern**；
+  RFC 2606/6761 保留域名邮箱（example.com/org/net、.example/.invalid/.test/.localhost，含子域）
+  由扫描器内建忽略，不是白名单条目
 - `scan_history.py` 的退出码即结论：非 0 就没资格 push，不看汇报措辞
 - **复述禁令（防自投毒）**：清洗过程中的提交信息、汇报文件、CHANGELOG、AGENTS.md 等
   仓库内文件一律不得出现待清除串；具体值只允许存在于对话汇报和 privacy-scan.json（私有）；
