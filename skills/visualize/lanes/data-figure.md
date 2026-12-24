@@ -38,13 +38,30 @@ logging.getLogger("matplotlib.font_manager").addHandler(_FontGuard())
 warnings.filterwarnings("error", message="Glyph")      # 缺字警告即失败
 _font = os.path.expanduser("~/.local/share/fonts/NotoSansCJKsc-Regular.otf")
 if not os.path.exists(_font) and os.environ.get("WINDIR"):
-    _font = os.path.expandvars(r"%WINDIR%\Fonts\NotoSansCJKsc-Regular.otf")
+    for _name in ("NotoSansCJKsc-Regular.otf", "msyh.ttc", "simhei.ttf"):
+        _cand = os.path.join(os.environ["WINDIR"], "Fonts", _name)
+        if os.path.exists(_cand):
+            _font = _cand
+            break
+if not os.path.exists(_font):
+    raise RuntimeError("CJK font not found; install Noto Sans CJK SC or use a Windows system CJK font")
 fm.fontManager.addfont(_font)
-plt.rcParams.update({"font.family": ["Open Sans", "Noto Sans CJK SC"], "axes.unicode_minus": False})
+_loaded = fm.FontProperties(fname=_font).get_name()
+if os.name == "nt":
+    _avail = {f.name for f in fm.fontManager.ttflist}
+    _families = [n for n in ("Open Sans", "Arial") if n in _avail][:1] or [_loaded]
+    if _loaded not in _families:
+        _families.append(_loaded)
+else:
+    _families = ["Open Sans"]
+    for _name in ("Noto Sans CJK SC", _loaded):
+        if _name not in _families:
+            _families.append(_name)
+plt.rcParams.update({"font.family": _families, "axes.unicode_minus": False})
 ```
 
 - 字体按全局规则：西文 Open Sans（matplotlib 可见，300–800 全字重），中文 Noto Sans CJK SC；列表形式按字形回退。Inter 不在 matplotlib 字体库里，Noto Sans 只有 400 字重，都不选
-- 中文字体必须显式 `addfont`：自动扫描只会落到可变字体的 Thin 字重（100）并报 findfont 警告；显式加载后字重 400。中文粗体暂不可用（只有静态 Regular，findfont 会提示字重回退到 400，可接受），用字号或颜色区分；需要时补装 `NotoSansCJKsc-Bold.otf` 到 `~/.local/share/fonts/` 并同样 addfont。字体文件不存在时，Linux 用 `fc-list :lang=zh file style | grep -i regular` 找一个替换，Windows 看 `C:\Windows\Fonts`
+- 中文字体必须显式 `addfont`：自动扫描只会落到可变字体的 Thin 字重（100）并报 findfont 警告；显式加载后字重 400。中文粗体暂不可用（只有静态 Regular，findfont 会提示字重回退到 400，可接受），用字号或颜色区分；需要时补装 `NotoSansCJKsc-Bold.otf` 到 `~/.local/share/fonts/` 并同样 addfont。字体文件不存在时，Linux 用 `fc-list :lang=zh file style | grep -i regular` 找一个替换；Windows 自动回退到微软雅黑/黑体，西文在无 Open Sans 时用 Arial
 - 用 seaborn 时 `sns.set_theme()` 放最前，之后再设中文字体，否则被覆盖
 - 尺寸：看一眼 `figsize=(6, 4)`、`dpi=150`；出版 单栏 `(3.5, 2.6)`、双栏 `(7.16, 4)`、`dpi=300`，并 `layout="constrained"`
 - 标题、轴标签、图例用用户的语言；刻度数字不混排

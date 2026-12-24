@@ -13,6 +13,17 @@
 set -uo pipefail
 case "${OSTYPE:-}" in msys*|cygwin*) export PYTHONUTF8="${PYTHONUTF8:-1}" ;; esac
 
+canon_path() {
+  local p
+  p="$(realpath "$1" 2>/dev/null)" || return 1
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      command -v cygpath >/dev/null 2>&1 || { echo "✗ 缺少 cygpath（需 Git Bash 的 usr/bin 在 PATH）" >&2; return 1; }
+      cygpath -m -- "$p" 2>/dev/null || return 1 ;;
+    *) printf '%s' "$p" ;;
+  esac
+}
+
 PY="${PRIVACY_PY:-}"
 if [ -z "$PY" ]; then
   for cand in python3 python py; do
@@ -43,6 +54,12 @@ if [ "${1:-}" = "--selftest" ]; then
   for c in git timeout; do
     command -v "$c" >/dev/null 2>&1 && { echo "✓ $c"; } || { echo "✗ $c 缺失"; OK=1; }
   done
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      for c in realpath cygpath; do
+        command -v "$c" >/dev/null 2>&1 && { echo "✓ $c"; } || { echo "✗ $c 缺失"; OK=1; }
+      done ;;
+  esac
   [ -n "$PY" ] && echo "✓ python ($PY)" || { echo "✗ python 缺失（python3/python/py 均不可用）"; OK=1; }
   [ -f "$SCAN" ] && echo "✓ 扫描器 $SCAN" || { echo "✗ 扫描器缺失 $SCAN"; OK=1; }
   if [ -n "$PY" ] && "$PY" -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$CFG" 2>/dev/null; then
@@ -64,8 +81,8 @@ while read -r _v; do unset "$_v" 2>/dev/null || true; done < <(git rev-parse --l
 # 主 worktree（linked worktree 与主仓共用登记台账与 hooks）
 MAIN_WT="$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -1)" || true
 COMMON="$(git rev-parse --git-common-dir 2>/dev/null || true)"
-case "$COMMON" in /*) ;; *) [ -n "$COMMON" ] && COMMON="$ROOT/$COMMON" ;; esac
-COMMON="$(realpath "$COMMON" 2>/dev/null || echo "$COMMON")"
+case "$COMMON" in /*|[A-Za-z]:[\\/]*) ;; *) [ -n "$COMMON" ] && COMMON="$ROOT/$COMMON" ;; esac
+COMMON="$(canon_path "$COMMON" 2>/dev/null || printf '%s' "$COMMON")"
 
 # 1) 加固仓特化模式：仓库自带 tools/privacy-gate.sh（全量 + 本地哈希白名单）→ 委托
 if [ -x tools/privacy-gate.sh ]; then

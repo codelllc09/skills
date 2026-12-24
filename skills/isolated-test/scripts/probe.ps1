@@ -1,11 +1,12 @@
 # iso probe (Windows). Read-only; prints key=value and optional assertions.
-# Usage: probe.ps1 [-Expect windows-host|windows-sandbox|hyperv|vm|L4] [-From <file>]
+# Usage: probe.ps1 [-Expect windows-host|windows-sandbox|hyperv|vm|L4] [-From <file>] [-Workspace <path>]
 # -From reads a saved probe output and only runs assertions (for deterministic tests).
 # Compatible with Windows PowerShell 5.1 and PowerShell 7+.
 [CmdletBinding()]
 param(
     [string]$Expect = "",
-    [string]$From = ""
+    [string]$From = "",
+    [string]$Workspace = ""
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -54,7 +55,8 @@ if ($From) {
     SetK "home_entries" $homeEntries
     if (Test-Path -LiteralPath $homeDir) { SetK "home_writable" "yes" } else { SetK "home_writable" "no" }
     SetK "cwd" ((Get-Location).Path)
-    if (Test-Path -LiteralPath "C:\workspace") { SetK "workspace" "present" } else { SetK "workspace" "absent" }
+    $workspacePath = if ($Workspace) { $Workspace } else { "C:\workspace" }
+    if (Test-Path -PathType Container -LiteralPath $workspacePath) { SetK "workspace" "present" } else { SetK "workspace" "absent" }
     SetK "pid1" "n/a"
 
     $model = [string]$cs.Model
@@ -159,6 +161,11 @@ switch ($Expect) {
         Write-Output ("bad tier: {0}" -f $Expect)
         exit 2
     }
+}
+
+if ($Expect -and $Workspace) {
+    if ([string]$kv["workspace"] -eq "present") { Ok "$Expect workspace=present" }
+    else { Bad "$Expect workspace=present" "got $([string]$kv['workspace'])" }
 }
 
 if ($Expect) {

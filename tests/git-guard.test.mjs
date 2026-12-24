@@ -24,9 +24,21 @@ function pickPython() {
 
 const py = pickPython();
 const skip = !py ? "python not found" : run("git", ["--version"]).status === 0 ? false : "git not found";
-const bashOk = process.platform !== "win32" && run("bash", ["-c", "exit 0"]).status === 0;
+function findGitBash() {
+	if (process.platform !== "win32") return "bash";
+	const execPath = run("git", ["--exec-path"]).stdout.trim();
+	if (!execPath) return null;
+	const gitRoot = path.resolve(execPath, "..", "..", "..");
+	for (const rel of ["bin/bash.exe", "usr/bin/bash.exe"]) {
+		const candidate = path.join(gitRoot, rel);
+		if (existsSync(candidate)) return candidate;
+	}
+	return null;
+}
+const bashCmd = findGitBash();
+const bashOk = !!bashCmd && run(bashCmd, ["-c", "exit 0"]).status === 0;
 const bashSkip = skip || (bashOk ? false : "bash not available on this host");
-const timeoutOk = bashOk && run("bash", ["-c", "command -v timeout >/dev/null 2>&1"]).status === 0;
+const timeoutOk = bashOk && run(bashCmd, ["-c", "command -v timeout >/dev/null 2>&1"]).status === 0;
 const gateSkip = bashSkip || (timeoutOk ? false : "timeout command not found");
 
 const addr = (local, domain) => `${local}@${domain}`;
@@ -119,7 +131,7 @@ test("safe-rewrite validates replace/mailmap inputs", { skip: bashSkip }, () => 
 	try {
 		const env = { ...process.env, HOME: home };
 		const safe = path.join(scripts, "safe-rewrite.sh");
-		const runSw = (args) => run("bash", [safe, "--note", "test", "--", "true", ...args], { cwd: dir, env });
+		const runSw = (args) => run(bashCmd, [safe, "--note", "test", "--", "true", ...args], { cwd: dir, env });
 		const file = (name, content) => {
 			const p = path.join(home, name);
 			writeFileSync(p, content);
@@ -179,7 +191,7 @@ test("safe-rewrite aborts when the mirror cannot be brought up to HEAD", { skip:
 		const broken = path.join(home, "broken-mirror.git");
 		mkdirSync(broken);
 		const env = { ...process.env, HOME: home, HARDEN_MIRROR: broken };
-		const r = run("bash", [path.join(scripts, "safe-rewrite.sh"), "--allow-dirty", "--note", "test", "--", "true"], { cwd: dir, env });
+		const r = run(bashCmd, [path.join(scripts, "safe-rewrite.sh"), "--allow-dirty", "--note", "test", "--", "true"], { cwd: dir, env });
 		assert.equal(r.status, 1, r.stdout + r.stderr);
 		assert.match(r.stdout + r.stderr, /镜像/);
 	} finally {
@@ -198,12 +210,12 @@ test("mirror.sh sync reports failure when mirror is missing", { skip: bashSkip }
 		copyFileSync(path.join(scripts, "mirror.sh"), mirror);
 		chmodSync(mirror, 0o755);
 		const env = { ...process.env, HOME: home };
-		const r = run("bash", [mirror, "sync"], { cwd: dir, env });
+		const r = run(bashCmd, [mirror, "sync"], { cwd: dir, env });
 		assert.equal(r.status, 1, r.stdout + r.stderr);
 
-		const r2 = run("bash", [mirror, "init"], { cwd: dir, env });
+		const r2 = run(bashCmd, [mirror, "init"], { cwd: dir, env });
 		assert.equal(r2.status, 0, r2.stdout + r2.stderr);
-		const r3 = run("bash", [mirror, "sync"], { cwd: dir, env });
+		const r3 = run(bashCmd, [mirror, "sync"], { cwd: dir, env });
 		assert.equal(r3.status, 0, r3.stdout + r3.stderr);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -222,23 +234,23 @@ test("install-hook rejects non-root/bare/submodule paths and resolves a linked w
 		const installer = path.join(scripts, "install-hook.sh");
 		rmSync(path.join(dir, ".git", "hooks", "pre-push"), { force: true });
 
-		const ok = run("bash", [installer, dir], { cwd: home, env });
+		const ok = run(bashCmd, [installer, dir], { cwd: home, env });
 		assert.equal(ok.status, 0, ok.stdout + ok.stderr);
 		const hook = path.join(dir, ".git", "hooks", "pre-push");
 		assert.equal(existsSync(hook), true);
 		assert.ok(readFileSync(hook, "utf8").includes("privacy-gate"));
-		assert.notEqual(statSync(hook).mode & 0o111, 0);
+		if (process.platform !== "win32") assert.notEqual(statSync(hook).mode & 0o111, 0);
 
 		const sub = path.join(dir, "sub");
 		mkdirSync(sub);
-		const rSub = run("bash", [installer, sub], { cwd: home, env });
+		const rSub = run(bashCmd, [installer, sub], { cwd: home, env });
 		assert.equal(rSub.status, 1, rSub.stdout + rSub.stderr);
 		assert.match(rSub.stdout + rSub.stderr, /不是 git 仓库根目录/);
 		assert.equal(existsSync(path.join(sub, ".git")), false);
 
 		const bare = path.join(home, "bare.git");
 		assert.equal(run("git", ["init", "-q", "--bare", bare]).status, 0);
-		const rBare = run("bash", [installer, bare], { cwd: home, env });
+		const rBare = run(bashCmd, [installer, bare], { cwd: home, env });
 		assert.equal(rBare.status, 1, rBare.stdout + rBare.stderr);
 		assert.match(rBare.stdout + rBare.stderr, /bare 仓/);
 
@@ -246,7 +258,7 @@ test("install-hook rejects non-root/bare/submodule paths and resolves a linked w
 		const add = run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "wtbranch"]);
 		assert.equal(add.status, 0, add.stdout + add.stderr);
 		rmSync(hook, { force: true });
-		const rWt = run("bash", [installer, wt], { cwd: home, env });
+		const rWt = run(bashCmd, [installer, wt], { cwd: home, env });
 		assert.equal(rWt.status, 0, rWt.stdout + rWt.stderr);
 		assert.match(rWt.stdout + rWt.stderr, /linked worktree/);
 		assert.match(rWt.stdout + rWt.stderr, new RegExp(path.basename(dir)));
@@ -256,20 +268,20 @@ test("install-hook rejects non-root/bare/submodule paths and resolves a linked w
 		const absHooks = path.join(dir, "tools", "hooks");
 		mkdirSync(absHooks, { recursive: true });
 		assert.equal(run("git", ["-C", dir, "config", "core.hooksPath", "tools/hooks"]).status, 0);
-		const rRel = run("bash", [installer, wt], { cwd: home, env });
+		const rRel = run(bashCmd, [installer, wt], { cwd: home, env });
 		assert.equal(rRel.status, 1, rRel.stdout + rRel.stderr);
 		assert.match(rRel.stdout + rRel.stderr, /相对 core\.hooksPath/);
 
-		const rRef = run("bash", [installer, "--refresh", wt], { cwd: home, env });
+		const rRef = run(bashCmd, [installer, "--refresh", wt], { cwd: home, env });
 		assert.equal(rRef.status, 1, rRef.stdout + rRef.stderr);
 		assert.match(rRef.stdout + rRef.stderr, /相对 core\.hooksPath/);
 
-		const rRem = run("bash", [installer, "--remove", wt], { cwd: home, env });
+		const rRem = run(bashCmd, [installer, "--remove", wt], { cwd: home, env });
 		assert.equal(rRem.status, 0, rRem.stdout + rRem.stderr);
 		assert.doesNotMatch(rRem.stdout + rRem.stderr, /相对 core\.hooksPath/);
 
 		assert.equal(run("git", ["-C", dir, "config", "core.hooksPath", absHooks]).status, 0);
-		const rAbs = run("bash", [installer, wt], { cwd: home, env });
+		const rAbs = run(bashCmd, [installer, wt], { cwd: home, env });
 		assert.equal(rAbs.status, 0, rAbs.stdout + rAbs.stderr);
 		const absHook = path.join(absHooks, "pre-push");
 		assert.equal(existsSync(absHook), true);
@@ -278,7 +290,7 @@ test("install-hook rejects non-root/bare/submodule paths and resolves a linked w
 		const sep = path.join(home, "sep-repo");
 		const sepInit = run("git", ["init", "-q", `--separate-git-dir=${path.join(home, "sep.git")}`, sep]);
 		assert.equal(sepInit.status, 0, sepInit.stdout + sepInit.stderr);
-		const rSep = run("bash", [installer, sep], { cwd: home, env });
+		const rSep = run(bashCmd, [installer, sep], { cwd: home, env });
 		assert.equal(rSep.status, 1, rSep.stdout + rSep.stderr);
 		assert.match(rSep.stdout + rSep.stderr, /hooks/);
 	} finally {
@@ -318,7 +330,7 @@ test("pre-push gate scans only new commits when the remote sha is known", { skip
 			PRIVACY_SCAN: scanner,
 			PRIVACY_LOG: path.join(home, "privacy-gate.log"),
 		};
-		const r = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+		const r = run(bashCmd, [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
 			cwd: dir,
 			env,
 			input: refs,
@@ -365,7 +377,7 @@ test("pre-push gate uses the pushed ref as the incremental range upper bound", {
 			PRIVACY_SCAN: scanner,
 			PRIVACY_LOG: path.join(home, "privacy-gate.log"),
 		};
-		const r = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+		const r = run(bashCmd, [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
 			cwd: dir,
 			env,
 			input: refs,
@@ -398,7 +410,7 @@ test("pre-push gate falls back to a full scan when the remote sha is unknown", {
 			PRIVACY_SCAN: scanner,
 			PRIVACY_LOG: path.join(home, "privacy-gate.log"),
 		};
-		const r = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+		const r = run(bashCmd, [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
 			cwd: dir,
 			env,
 			input: refs,
@@ -447,7 +459,7 @@ test("pre-push gate matches a linked worktree against the main repo registration
 			PRIVACY_SCAN: scanner,
 			PRIVACY_LOG: path.join(home, "privacy-gate.log"),
 		};
-		const r = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+		const r = run(bashCmd, [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
 			cwd: wt,
 			env,
 			input: refs,
@@ -464,7 +476,7 @@ test("pre-push gate matches a linked worktree against the main repo registration
 			identityRegex: [],
 			allowRegex: [],
 		}));
-		const r2 = run("bash", [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
+		const r2 = run(bashCmd, [path.join(scripts, "pre-push-privacy"), "origin", "file:///tmp/remote.git"], {
 			cwd: dir,
 			env: { ...env, PRIVACY_CFG: cfg2, GIT_DIR: path.join(dir, ".git") },
 			input: refs,
@@ -503,7 +515,7 @@ test("mirror.sh in a linked worktree syncs to the main repo mirror", { skip: bas
 		const wt = path.join(home, "wt");
 		assert.equal(run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "feature"]).status, 0);
 		// 从 linked worktree 初始化共享镜像：默认分支必须指向主仓分支
-		const init = run("bash", [path.join(wt, "tools", "mirror.sh"), "init"], { cwd: wt, env });
+		const init = run(bashCmd, [path.join(wt, "tools", "mirror.sh"), "init"], { cwd: wt, env });
 		assert.equal(init.status, 0, init.stdout + init.stderr);
 		writeFileSync(path.join(wt, "wt.txt"), "world\n");
 		assert.equal(run("git", ["-C", wt, "add", "-A"]).status, 0);
@@ -516,7 +528,7 @@ test("mirror.sh in a linked worktree syncs to the main repo mirror", { skip: bas
 			"commit", "-q", "-m", "test: worktree",
 		]);
 		assert.equal(c2.status, 0, c2.stdout + c2.stderr);
-		const sync = run("bash", [path.join(wt, "tools", "mirror.sh"), "sync"], { cwd: wt, env });
+		const sync = run(bashCmd, [path.join(wt, "tools", "mirror.sh"), "sync"], { cwd: wt, env });
 		assert.equal(sync.status, 0, sync.stdout + sync.stderr);
 		const mainMirror = path.join(home, "backups", `${path.basename(dir)}.git`);
 		assert.equal(existsSync(mainMirror), true);
@@ -542,7 +554,7 @@ test("pre-delete-check accepts a linked worktree path", { skip: bashSkip }, () =
 		assert.equal(run("git", ["-C", dir, "push", "--no-verify", "-q", mirror, `${head}:refs/heads/base`]).status, 0);
 		const wt = path.join(home, "wt");
 		assert.equal(run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "feature"]).status, 0);
-		const r = run("bash", [path.join(scripts, "pre-delete-check.sh"), wt], {
+		const r = run(bashCmd, [path.join(scripts, "pre-delete-check.sh"), wt], {
 			cwd: home,
 			env: { ...process.env, HOME: home },
 		});
@@ -568,10 +580,10 @@ test("install-hook and pre-delete-check distinguish submodules from linked workt
 		mkdirSync(cfgDir, { recursive: true });
 		writeFileSync(path.join(cfgDir, "privacy-scan.json"), JSON.stringify({ repos: {}, identityRegex: [], allowRegex: [] }));
 		const env = { ...process.env, HOME: home };
-		const r = run("bash", [path.join(scripts, "install-hook.sh"), sub], { cwd: home, env });
+		const r = run(bashCmd, [path.join(scripts, "install-hook.sh"), sub], { cwd: home, env });
 		assert.equal(r.status, 1, r.stdout + r.stderr);
 		assert.match(r.stdout + r.stderr, /子模块\/独立 gitdir/);
-		const p = run("bash", [path.join(scripts, "pre-delete-check.sh"), sub], { cwd: home, env });
+		const p = run(bashCmd, [path.join(scripts, "pre-delete-check.sh"), sub], { cwd: home, env });
 		assert.notEqual(p.status, 2, p.stdout + p.stderr);
 		assert.doesNotMatch(p.stdout + p.stderr, /linked worktree/);
 	} finally {
@@ -611,7 +623,7 @@ test("safe-rewrite refuses while multiple worktrees exist", { skip: bashSkip }, 
 	try {
 		const wt = path.join(home, "wt");
 		assert.equal(run("git", ["-C", dir, "worktree", "add", "-q", wt, "-b", "feature"]).status, 0);
-		const r = run("bash", [path.join(scripts, "safe-rewrite.sh"), "--note", "test", "--", "true"], {
+		const r = run(bashCmd, [path.join(scripts, "safe-rewrite.sh"), "--note", "test", "--", "true"], {
 			cwd: dir,
 			env: { ...process.env, HOME: home },
 		});

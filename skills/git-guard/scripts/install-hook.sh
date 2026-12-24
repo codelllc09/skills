@@ -13,6 +13,18 @@
 set -euo pipefail
 
 GATE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pre-push-privacy"
+
+# Canonicalize paths for comparison with git output (git uses C:/... on Windows).
+canon_path() {
+  local p
+  p="$(realpath "$1" 2>/dev/null)" || return 1
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      command -v cygpath >/dev/null 2>&1 || { echo "✗ 缺少 cygpath（需 Git Bash 的 usr/bin 在 PATH）" >&2; return 1; }
+      cygpath -m -- "$p" 2>/dev/null || return 1 ;;
+    *) printf '%s' "$p" ;;
+  esac
+}
 MARK_BEGIN='# >>> privacy-gate (privacy-scrub) >>>'
 MARK_END='# <<< privacy-gate (privacy-scrub) <<<'
 SMARK_BEGIN='# >>> privacy-staged (git-guard) >>>'
@@ -115,29 +127,29 @@ fi
 FAILED=0
 for r in "${REPOS[@]}"; do
   if [ ! -e "$r" ]; then echo "✗ 路径不存在：$r"; FAILED=1; continue; fi
-  r2="$(realpath "$r")" || { echo "✗ 无法解析路径：$r"; FAILED=1; continue; }
+  r2="$(canon_path "$r")" || { echo "✗ 无法解析路径：$r"; FAILED=1; continue; }
   r="$r2"
   if [ "$(git -C "$r" rev-parse --is-bare-repository 2>/dev/null || true)" = "true" ]; then
     echo "✗ bare 仓无 pre-push 语义（它是被推方）：$r"; FAILED=1; continue
   fi
   top="$(git -C "$r" rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -z "$top" ]; then echo "✗ 非 git 仓库：$r"; FAILED=1; continue; fi
-  if [ "$(realpath "$top" 2>/dev/null || echo "$top")" != "$r" ]; then
+  if [ "$(canon_path "$top" 2>/dev/null || printf '%s' "$top")" != "$r" ]; then
     echo "✗ 不是 git 仓库根目录：$r（位于 $top 内）——请传入仓库根"; FAILED=1; continue
   fi
   if [ -f "$r/.git" ]; then
     gd="$(git -C "$r" rev-parse --absolute-git-dir 2>/dev/null || true)"
     cd_raw="$(git -C "$r" rev-parse --git-common-dir 2>/dev/null || true)"
-    case "$cd_raw" in /*) ;; *) [ -n "$cd_raw" ] && cd_raw="$r/$cd_raw" ;; esac
-    cd_real="$(realpath "$cd_raw" 2>/dev/null || true)"
-    gd_real="$(realpath "$gd" 2>/dev/null || echo "$gd")"
+    case "$cd_raw" in /*|[A-Za-z]:[\\/]*) ;; *) [ -n "$cd_raw" ] && cd_raw="$r/$cd_raw" ;; esac
+    cd_real="$(canon_path "$cd_raw" 2>/dev/null || true)"
+    gd_real="$(canon_path "$gd" 2>/dev/null || printf '%s' "$gd")"
     if [ -n "$gd_real" ] && [ -n "$cd_real" ] && [ "$gd_real" != "$cd_real" ]; then
       main_wt="$(git -C "$r" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -1)" || true
       if [ -z "$main_wt" ] || [ "$(git -C "$main_wt" rev-parse --is-bare-repository 2>/dev/null || true)" = "true" ]; then
         echo "✗ linked worktree 的主仓为 bare（hooks 目录：${cd_real}/hooks）——不支持"
         FAILED=1; continue
       fi
-      r2="$(realpath "$main_wt")" || { echo "✗ 无法解析主仓路径：$main_wt"; FAILED=1; continue; }
+      r2="$(canon_path "$main_wt")" || { echo "✗ 无法解析主仓路径：$main_wt"; FAILED=1; continue; }
       hp_wt="$(git -C "$r" config core.hooksPath || true)"
       if [ "$REMOVE" != 1 ]; then
         case "$hp_wt" in
@@ -166,7 +178,7 @@ for r in "${REPOS[@]}"; do
   fi
   hp="$(git -C "$r" config core.hooksPath || true)"
   if [ -n "$hp" ]; then
-    case "$hp" in /*) hookdir="$hp" ;; *) hookdir="$r/$hp" ;; esac
+    case "$hp" in /*|[A-Za-z]:[\\/]*) hookdir="$hp" ;; *) hookdir="$r/$hp" ;; esac
     mode="hooksPath=$hp"
   else
     hookdir="$r/.git/hooks"; mode=".git/hooks"

@@ -24,6 +24,7 @@ license: MIT
 
 ## 运行环境
 
+- 各车道及本文命令中的 `python3`，Windows 用 `py`（或 `python`）代替。
 - 数据图、PNG 导出用 `scripts/run.py`：首次使用由 uv 按 `uv.lock` 同步依赖到本目录 `.venv`。项目内安装（`<项目>/.agents/skills/` 及其他非全局路径）复用 uv 共享缓存；全局安装（`~/.agents/skills/`，旧版 `~/.pi/agent/skills/` 同）不读写 uv 缓存。需 Python 3.11–3.14，Windows 可用 `py`；离线加 `--offline`。字体和 Chromium 另备。
 - 交互页用 `scripts/render.py` 包装（仅标准库）；Mermaid 用 `mmdc`。这些不建环境。
 

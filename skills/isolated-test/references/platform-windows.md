@@ -17,6 +17,7 @@ Windows 上 pi 的 bash 工具默认用 Git Bash（需装 Git for Windows）；P
 & .\probe.ps1                      # 打印能力与环境
 & .\probe.ps1 -Expect windows-host # 断言：确实在 Windows 宿主
 & .\probe.ps1 -Expect L4           # Windows Sandbox / Hyper-V / VirtualBox / VMware
+& .\probe.ps1 -Workspace "<路径>"   # 同 probe.sh --workspace：指定检查目录，带 -Expect 时断言 present；-From 模式不重查目录
 ```
 
 输出与 `probe.sh` 同一契约（`key=value` + `RESULT`），额外字段：`wsl`、`docker`、`podman`、`sandbox`、`hyperv`、`elevated`、`virtualization`。

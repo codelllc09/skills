@@ -44,7 +44,7 @@ metadata:
   增量范围无效（远端旧 SHA 不在本地对象库）自动退全量扫描；
   `lastVerified` 回写失败不拦 push（扫描已过）；每次运行追加审计日志
   `~/.pi/agent/privacy-gate.log`（>512KB 自动轮转 .old）
-- 组件自检：`pre-push-privacy --selftest`（git/python/timeout/扫描器/台账逐项绿灯；Windows 用 `python`/`py`，脚本自动探测）
+- 组件自检：`pre-push-privacy --selftest`（git/python/timeout/扫描器/台账逐项绿灯；Windows 用 `python`/`py`，脚本自动探测，另需 `realpath`/`cygpath`）
 - 新仓（含新 clone）装一次；首推被拦是预期行为，走全量登记时同步装 hook（登记与装 hook 成对）
 - worktree：linked worktree 与主仓共享登记台账（按主仓/公共 gitdir 匹配，无需单独登记）；
   hooks 仅当 hooksPath 为 `.git/hooks` 或绝对路径时共享（相对 hooksPath 按各 worktree 根解析，

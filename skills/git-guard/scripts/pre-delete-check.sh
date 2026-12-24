@@ -12,12 +12,24 @@
 # 退出码：0=可以删；1=有风险，需人工确认
 set -uo pipefail
 
+# Canonicalize paths for comparison with git output (git uses C:/... on Windows).
+canon_path() {
+  local p
+  p="$(realpath "$1" 2>/dev/null)" || return 1
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      command -v cygpath >/dev/null 2>&1 || { echo "✗ 缺少 cygpath（需 Git Bash 的 usr/bin 在 PATH）" >&2; return 1; }
+      cygpath -m -- "$p" 2>/dev/null || return 1 ;;
+    *) printf '%s' "$p" ;;
+  esac
+}
+
 FORCE=0
 [ "${1:-}" = "--force" ] && { FORCE=1; shift; }
 TARGET="${1:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 [ -d "$TARGET" ] || { echo "不是 git 工作区：$TARGET"; exit 2; }
 TOP="$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null || true)"
-if [ -z "$TOP" ] || [ "$(realpath "$TARGET" 2>/dev/null || echo "$TARGET")" != "$(realpath "$TOP" 2>/dev/null || echo "$TOP")" ]; then
+if [ -z "$TOP" ] || [ "$(canon_path "$TARGET" || printf '%s' "$TARGET")" != "$(canon_path "$TOP" || printf '%s' "$TOP")" ]; then
   echo "不是 git 工作区根目录：$TARGET"; exit 2
 fi
 TARGET="$TOP"
@@ -26,9 +38,9 @@ MAIN_WT="$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' 
 if [ -f "$TARGET/.git" ]; then
   gd="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
   cd_raw="$(git rev-parse --git-common-dir 2>/dev/null || true)"
-  case "$cd_raw" in /*) ;; *) [ -n "$cd_raw" ] && cd_raw="$TARGET/$cd_raw" ;; esac
-  cd_real="$(realpath "$cd_raw" 2>/dev/null || true)"
-  gd_real="$(realpath "$gd" 2>/dev/null || echo "$gd")"
+  case "$cd_raw" in /*|[A-Za-z]:[\\/]*) ;; *) [ -n "$cd_raw" ] && cd_raw="$TARGET/$cd_raw" ;; esac
+  cd_real="$(canon_path "$cd_raw" 2>/dev/null || true)"
+  gd_real="$(canon_path "$gd" 2>/dev/null || printf '%s' "$gd")"
   if [ -n "$gd_real" ] && [ -n "$cd_real" ] && [ "$gd_real" != "$cd_real" ]; then
     echo "· linked worktree（分支/提交共享主仓；删除目录后记得在主仓跑 git worktree prune）"
   fi

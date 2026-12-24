@@ -1,0 +1,8 @@
+# Keep scripts and hooks LF on Windows checkouts; batch files CRLF.
+*.sh text eol=lf
+*.py text eol=lf
+skills/git-guard/scripts/hooks/* text eol=lf
+skills/git-guard/scripts/pre-* text eol=lf
+tools/hooks/* text eol=lf
+skills/remote-ops/bin/remote-run text eol=lf
+*.cmd text eol=crlf

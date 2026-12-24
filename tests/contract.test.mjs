@@ -195,3 +195,10 @@ test("check-deps.sh marks Windows-native tiers unsupported", { skip: process.pla
 test("probe.ps1 rejects a bad tier", { skip: ps ? false : "PowerShell not found" }, () => {
 	assert.equal(run(ps.cmd, [...ps.prefix, "-File", ps1, "-From", fixture("windows-host.txt"), "-Expect", "XX"]).status, 2);
 });
+
+test("probe.ps1 -Workspace asserts workspace=present", { skip: ps ? false : "PowerShell not found" }, () => {
+	const r = run(ps.cmd, [...ps.prefix, "-File", ps1, "-From", fixture("windows-host.txt"), "-Expect", "windows-host", "-Workspace", "C:\\work"]);
+	assert.equal(r.status, 1, r.stdout + r.stderr);
+	assert.match(r.stdout, /RESULT=FAIL tier=windows-host/);
+	assert.match(r.stdout, /workspace=present FAIL/);
+});
