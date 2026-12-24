@@ -1,10 +1,13 @@
 ---
 name: remote-ops
-description: 远程设备清单与操作指南。需 ssh/rsync/scp 操作远程主机（含 Windows/PowerShell 深操作）时适用；纯本机任务不适用。需要ssh时，未经用户许可禁止读~/.ssh/，一律走该skill。
+description: 远程设备清单与操作指南。需 ssh/rsync/scp 操作远程主机（含 Windows/PowerShell 深操作）时适用；纯本机任务不适用。需要 ssh 时禁止读 ~/.ssh/*（含 config），一律走该 skill。
 license: MIT
 ---
 
-数据源：`~/.config/remote-ops/hosts.json`（本机私有，不入库；模板 `hosts.example.json`。快照，以现场探测为准；机器变动时更新；新机器入列 = ssh config 加 Host + hosts.json 加条目；字段模板见 `hosts.example.json`）。各主机实况（key/pwsh/rsync 路径）记在条目字段里。
+## 红线
+
+- 禁止读 `~/.ssh/*`（含 `~/.ssh/config`；Windows：`%USERPROFILE%\.ssh\*`）：不使用 cat/ls/Python 等任何方式读取，也不写入或修改（ssh config 由用户维护）；即使只为找主机、端口或密钥也不行。已登记主机的 ssh/scp/rsync 一律走 `remote-run`，不裸 ssh（git over ssh、ssh-keygen/add/agent、localhost、首次接管装机等豁免见 `remote-run note`）。
+- 主机清单唯一来源是 `~/.config/remote-ops/hosts.json`（Windows：`%USERPROFILE%\.config\remote-ops\hosts.json`），本机私有、不入库，模板 `hosts.example.json`，存为 UTF-8。格式 `{"updated": "YYYY-MM-DD", "hosts": [ {...} ]}`，`hosts` 是数组。列主机用 `remote-run list`，不要猜结构。快照以现场探测为准；机器变动时更新；新机器入列 = 用户加 ssh config Host + hosts.json 加条目；各主机实况（key/pwsh/rsync 路径）记在条目字段里。
 
 ## 依赖
 
@@ -32,6 +35,7 @@ remote-run write [--allow-once] <host> <path>          # stdin 写入，先备�
 remote-run push [--allow-once] [--scp] <host> <local> <remote>   # rsync 上行（staging）;--scp 走 scp 通道（远端无 rsync 时）;rsync 通道远端路径一律绝对路径（-s 下 ~/变量不展开，且未引号 ~ 在本地先展开——跨用户名主机必错）；--scp 通道 ~ 或绝对路径均可（远端侧展开）
 remote-run pull [--allow-once] [--scp] <host> <remote> <local>   # rsync 下行（工件回传）;--scp 同上；远端路径要求同 push
 remote-run ps [--allow-once] <host> -- <scriptblock 文本…>  # PSRP 车道（协议层序列化绕开翻译层；需控制侧 pwsh+目标侧 powershell 子系统）
+remote-run list [--json]                               # 列出主机（每行四列 alias/ssh/shell/role，缺省 -）；--json 输出完整 hosts 数组；与 note 同不落审计
 remote-run note                                        # 输出 PI_SP_ENV_NOTES 判例行
 ```
 

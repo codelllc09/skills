@@ -382,6 +382,92 @@ class TestPs(Base):
         self.assertEqual(self.audit_lines(), [])  # 环境错不落审计
 
 
+class TestList(Base):
+    def test_list_prints_hosts(self):
+        r = call(["list"], self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [
+            "host-a\thost-a\tposix\t-",
+            "host-b\thost-b\tposix\t-",
+            "win\twin\tpowershell\t-",
+        ])
+        self.assertEqual(self.audit_lines(), [])
+
+    def test_list_four_columns_with_role(self):
+        self.hosts_manifest.write_text(json.dumps({"hosts": [
+            {"alias": "gpu-1", "ssh": "gpu-1", "shell": "posix", "role": "算力机"},
+        ]}))
+        r = call(["list"], self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["gpu-1\tgpu-1\tposix\t算力机"])
+
+    def test_list_json_is_hosts_array(self):
+        r = call(["list", "--json"], self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertIsInstance(data, list)
+        self.assertEqual([h["alias"] for h in data], ["host-a", "host-b", "win"])
+        self.assertEqual(data[2]["shell"], "powershell")
+        self.assertEqual(self.audit_lines(), [])
+
+    def test_list_null_ssh_marked_local(self):
+        self.hosts_manifest.write_text(json.dumps({"hosts": [
+            {"alias": "local", "ssh": None},
+            {"alias": "host-a", "ssh": "host-a"},
+        ]}))
+        r = call(["list"], self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("local\t(本机)\tposix\t-", r.stdout.splitlines())
+
+    def test_list_empty_hosts(self):
+        self.hosts_manifest.write_text(json.dumps({"hosts": []}))
+        r = call(["list"], self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("无条目", r.stderr)
+        self.assertEqual(self.audit_lines(), [])
+
+    def test_list_rejects_extra_args(self):
+        r = call(["list", "--bogus"], self.env)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.audit_lines(), [])
+
+    def test_list_rejects_allow_once(self):
+        for argv in (["list", "--allow-once"], ["list", "--allow-once", "--json"]):
+            with self.subTest(argv=argv):
+                r = call(argv, self.env)
+                self.assertEqual(r.returncode, 2)
+                self.assertEqual(self.audit_lines(), [])
+
+    def test_list_bad_shape(self):
+        self.hosts_manifest.write_text("[]")
+        r = call(["list"], self.env)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_list_utf8_bom(self):
+        self.hosts_manifest.write_bytes(
+            b"\xef\xbb\xbf" + json.dumps({"hosts": [{"alias": "h", "ssh": "h"}]}).encode("utf-8"))
+        r = call(["list"], self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("h\th\tposix\t-", r.stdout.splitlines())
+
+    def test_list_rejects_non_utf8(self):
+        self.hosts_manifest.write_bytes(json.dumps({"hosts": []}).encode("utf-16"))
+        r = call(["list"], self.env)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("UTF-8", r.stderr)
+
+    def test_list_nonstring_fields_do_not_traceback(self):
+        self.hosts_manifest.write_text(json.dumps({"hosts": [
+            {"alias": "h", "ssh": "h", "shell": True, "role": 5},
+        ]}))
+        r = call(["list"], self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("h\th\tTrue\t5", r.stdout.splitlines())
+
+
 class TestNote(Base):
     def test_note_lists_remote_hosts_only(self):
         r = call(["note"], self.env)

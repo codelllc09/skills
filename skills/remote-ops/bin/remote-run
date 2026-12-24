@@ -57,6 +57,7 @@ USAGE = """用法:
   remote-run ps [--allow-once] <host> -- <remote scriptblock text...>  # PSRP-over-SSH
       控制侧需 pwsh，目标侧需 sshd_config 配 powershell 子系统（-sshs）
       对象/编码/退出码在协议层序列化，不经 sshd→PS5.1 翻译层；花括号须配对
+  remote-run list [--json]                         # 列出主机（四列 alias/ssh/shell/role；--json 输出 hosts 数组）
   remote-run note                                  # 输出 PI_SP_ENV_NOTES 判例行"""
 
 
@@ -67,9 +68,11 @@ def die(code: int, msg: str) -> None:
 
 def hosts_data() -> list:
     try:
-        data = json.loads(REMOTE_JSON.read_text(encoding="utf-8"))
+        data = json.loads(REMOTE_JSON.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         die(2, f"清单不存在: {REMOTE_JSON}")
+    except UnicodeDecodeError as e:
+        die(2, f"清单编码不是 UTF-8: {e}")
     except json.JSONDecodeError as e:
         die(2, f"清单损坏: {e}")
     if not isinstance(data, dict) or not isinstance(data.get("hosts"), list) \
@@ -151,6 +154,8 @@ def main() -> None:
         rest = rest[1:]
     if use_scp and cmd not in ("push", "pull"):
         die(2, "--scp 仅适用于 push/pull")
+    if allow_once and cmd not in ("exec", "write", "push", "pull", "ps"):
+        die(2, "--allow-once 仅适用于 exec/write/push/pull/ps")
 
     if cmd == "exec":
         host = rest[0] if rest else die(2, "exec 需要 <host>")
@@ -201,6 +206,22 @@ def main() -> None:
         rc, ms = p.returncode, int((time.monotonic() - t0) * 1000)
         audit(cmd, host, [path], rc, ms, note)
         sys.exit(rc)
+
+    elif cmd == "list":
+        if rest not in ([], ["--json"]):
+            die(2, "list 不接受参数（仅 --json）")
+        hosts = hosts_data()
+        if rest:
+            print(json.dumps(hosts, ensure_ascii=False, indent=2))
+        elif not hosts:
+            print("remote-run: hosts.json 无条目", file=sys.stderr)
+        else:
+            for h in hosts:
+                ssh = h.get("ssh")
+                parts = [str(h.get("alias") or "-"), str(ssh) if ssh else "(本机)",
+                         str(h.get("shell") or "posix"), str(h.get("role") or "-")]
+                print("\t".join(parts))
+        sys.exit(0)
 
     elif cmd == "note":
         hosts = sorted({v for h in hosts_data()

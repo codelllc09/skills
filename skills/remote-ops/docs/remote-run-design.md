@@ -23,6 +23,7 @@
 | `write [--allow-once] <host> <path>` | stdin 内容 | 远端先 `cp file file.bak`（不存在则跳过）再管道写入；**仅 POSIX 远端 shell**——hosts.json 可选 `shell` 字段标记非 POSIX 主机（如 powershell），命中则 fail-closed 拒绝 |
 | `push [--allow-once] <host> <local> <remote>` | rsync 上行 | `-e "ssh -o ClearAllForwardings=yes"` 注入 |
 | `pull [--allow-once] <host> <remote> <local>` | rsync 下行 | 同上 |
+| `list [--json]` | 只读清单 | 文本四列 alias/ssh/shell/role（缺省 `-`）；`--json` 输出完整 hosts 条目数组；不落审计 |
 
 校验规则：别名匹配 hosts.json 的 `alias` **或** `ssh` 字段任一即为在册，但 `ssh` 为 null 的是本机条目（如 local），不入在册——与 note 的 MANDATE 豁免对称（T5-tc3 F6）；不在册退出码 3；选项区转发退出码 4；write 远端备份失败退出码 9；remote argv 区的 `-L`（如 `git log -L`）是远程命令参数，不构成 ssh 转发；远端退出码透传（2/3/4/9 与之重叠，以审计行 cmd/argv 区分；powershell 主机子进程 rc≠0 被压成 1，见 powershell-hosts.md 退出码压缩律）。**拒绝也落审计**（note: refused:unregistered / refused:forwarding / refused:nonposix-shell）——探测转发这类事件最需要痕迹。FWD 检测宁宽勿漏：已知误报面为选项区以大写 L/R/D 结尾的自造参数值；漏检由注入的 ClearAllForwardings 兑底（按 ssh_config(5) 覆盖命令行与配置转发）。
 
@@ -30,7 +31,7 @@
 
 ## 审计
 
-每次 exec/write/ps/push/pull 调用（含政策性拒绝）写一行 JSONL（`~/.pi/agent/remote-run.jsonl`）：时间、子命令、别名、argv（与 CLI 同序）、退出码、耗时、note（allow-once）；note 子命令与用法错误不落审计；进程被外部 kill（timeout/Ctrl-C）时该行缺失——超时型探测天然不留痕。纯凭据，不做定期扫描；与 pi-simple-permission 审计并存，需要时查。
+每次 exec/write/ps/push/pull 调用（含政策性拒绝）写一行 JSONL（`~/.pi/agent/remote-run.jsonl`；Windows：`%USERPROFILE%\.pi\agent\remote-run.jsonl`）：时间、子命令、别名、argv（与 CLI 同序）、退出码、耗时、note（allow-once）；list 与 note 子命令、用法错误不落审计；进程被外部 kill（timeout/Ctrl-C）时该行缺失——超时型探测天然不留痕。纯凭据，不做定期扫描；与 pi-simple-permission 审计并存，需要时查。
 
 ps 车道（2026-11-27）：本地 pwsh `-NoProfile -Command "Invoke-Command -HostName <host> -ScriptBlock { <text> }"`。传输仍走 ssh（复用密钥），但协议层为 PSRP——对象/编码/退出码在协议层序列化，不经 sshd→PS5.1 翻译层。无 ssh 选项区（pwsh 自管 ssh 通道，无转发面可守）。前置：控制侧 pwsh；目标侧 sshd_config 顶层 `Subsystem powershell <pwsh> -sshs`（不能落 Match 块内）。审计 cmd=ps，argv=[scriptblock 全长 verbatim]。退出码语义：scriptblock 内 exit N 与 exit $LASTEXITCODE 均透不出（实测 rc=0）——真 rc 经输出对象带回（`& script; Write-Output "EXITCODE=$LASTEXITCODE"`）或用 exec 车道尾缀形态；rc=1 唯一驱动是错误流（cmdlet 失败/throw/Write-Error）；开括号不配对 = 静默 rc=1 无诊断。
 
@@ -85,7 +86,7 @@ ask 弹窗 y/s/n 均增加**可选**理由输入：y→审计、s→记忆+审�
 
 ## 落地清单
 
-1. ✅ bin/remote-run（exec/write/ps/push/pull/note）+ tests（47 例全绿，含两轮 review 回归）+ symlink + 真机冒烟
+1. ✅ bin/remote-run（exec/write/ps/push/pull/list/note）+ tests（全绿，含两轮 review 回归）+ symlink + 真机冒烟
 2. ✅ SKILL.md 瘦身：操作纪律节收口为 remote-run 用法 + 分工
 3. ✅ pi-simple-permission：通用 MANDATE 注入（PI_SP_ENV_NOTES）+ 弹窗 y/s/n 可选理由（tests/test-mandate.mjs 17 例全绿）
 4. ✅ 双 reviewer 两轮并行 review：R1 4×P1+3×P2、R2 3×P1+6×P2 全修；sp 侧两轮 2×P2+采纳 2×P3 加固

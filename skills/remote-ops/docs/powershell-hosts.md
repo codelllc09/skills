@@ -3,6 +3,13 @@
 按需加载：目标机 `shell` 为 powershell 时再读本文；POSIX 远端不需要。
 操作纪律与 remote-run 用法见 [SKILL.md](../SKILL.md)。
 
+### 常见坑
+
+- 别用 `$host` 等自动变量作变量名：`$host`、`$input`、`$args`、`$error`、`$home` 是 PowerShell 自动变量，赋值报错或行为不符预期；改用 `$targetHost` 等名。
+- 多行脚本不要塞进 `-Command` 内联串：用 `remote-run ps` 的 scriptblock，或 push 成 `.ps1` 后 `pwsh -NoProfile -File <路径>` 执行；跨 bash/PowerShell 两层的引号、`$` 与换行极易出错。
+- PS 单引号是字面量（不展开 `$var`，内部单引号写 `''`），需展开用双引号；bash 单引号包裹 PS 代码时，PS 双引号不要写 `\"`（PS 反斜杠非转义符），用反引号或双写。
+- `-Command` 内联 rc 不可信；需要真实退出码时用 ssh 兼容层 `-File <路径> '; exit $LASTEXITCODE'`（PSRP scriptblock 的 `exit N` 也不透出，见下文）。
+
 ### PSRP 车道（remote-run ps，深操作首选）
 
 `remote-run ps <host> -- <scriptblock>` = 本地 pwsh `Invoke-Command -HostName`，传输仍走 ssh
@@ -85,5 +92,5 @@ job.ps1 把逻辑包进 main 函数、末行 `main *> D:\project-a\job.log`（�
 
 ### 审计
 
-~/.pi/agent/remote-run.jsonl（每次 exec/write/ps/push/pull 含政策性拒绝写一行；note 与用法错误不落；
+~/.pi/agent/remote-run.jsonl（Windows：%USERPROFILE%\.pi\agent\remote-run.jsonl；每次 exec/write/ps/push/pull 含政策性拒绝写一行；list 与 note、用法错误不落；
 pull 行 argv 与 CLI 同序）
