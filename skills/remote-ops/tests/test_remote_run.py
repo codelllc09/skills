@@ -374,6 +374,17 @@ class TestPs(Base):
         self.assertEqual(call(["ps", "host-a", "--"], self.env).returncode, 2)
         self.assertEqual(call(["ps", "host-a", "--", "  "], self.env).returncode, 2)
 
+    def test_ps_script_from_stdin(self):
+        script = 'Get-Location\n"x"'
+        r = call(["ps", "host-a", "--", "-"], self.env, stdin=script + "\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Invoke-Command -HostName host-a", r.stdout)
+        self.assertIn('-ScriptBlock { Get-Location', r.stdout)
+        self.assertEqual(self.audit_lines()[-1]["argv"], [script])
+
+    def test_ps_empty_stdin(self):
+        self.assertEqual(call(["ps", "host-a", "--", "-"], self.env, stdin="  \n").returncode, 2)
+
     def test_ps_missing_local_pwsh(self):
         env = dict(self.env, REMOTE_PWSH_BIN="/nope/pwsh")
         r = call(["ps", "host-a", "--", "1"], env)

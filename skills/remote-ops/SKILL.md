@@ -34,11 +34,12 @@ remote-run exec [--allow-once] <host> [ssh-opts…] -- <remote argv…>  # ssh �
 remote-run write [--allow-once] <host> <path>          # stdin 写入，先备份（仅 POSIX 远端 shell）；路径一律字面绝对路径（不含 ~/$VAR；含空格文件名安全，引号只包空格段）
 remote-run push [--allow-once] [--scp] <host> <local> <remote>   # rsync 上行（staging）;--scp 走 scp 通道（远端无 rsync 时）;rsync 通道远端路径一律绝对路径（-s 下 ~/变量不展开，且未引号 ~ 在本地先展开——跨用户名主机必错）；--scp 通道 ~ 或绝对路径均可（远端侧展开）
 remote-run pull [--allow-once] [--scp] <host> <remote> <local>   # rsync 下行（工件回传）;--scp 同上；远端路径要求同 push
-remote-run ps [--allow-once] <host> -- <scriptblock 文本…>  # PSRP 车道（协议层序列化绕开翻译层；需控制侧 pwsh+目标侧 powershell 子系统）
+remote-run ps [--allow-once] <host> -- <scriptblock 文本…>  # PSRP 车道（协议层序列化绕开翻译层；需控制侧 pwsh+目标侧 powershell 子系统；末参 - 从 stdin 读）
 remote-run list [--json]                               # 列出主机（每行四列 alias/ssh/shell/role，缺省 -）；--json 输出完整 hosts 数组；与 note 同不落审计
 remote-run note                                        # 输出 PI_SP_ENV_NOTES 判例行
 ```
 
+- 免引号脚本：POSIX `exec <host> -- sh -s <<'EOF' … EOF`；PowerShell `ps <host> -- - <<'EOF' … EOF`（stdin 透传）
 - 退出码：2 用法/不支持，3 不在册，4 需人工转发，9 write 远端备份失败；其余为远端透传（与 2/3/4/9 有重叠，以审计行 cmd/argv 区分；powershell 主机子进程 rc≠0 压成 1，见其文档退出码压缩律）
 - write 仅支持 POSIX 远端 shell（hosts.json 可选 `shell` 字段：powershell 即拒；posix/sh/bash/dash/ksh/zsh 或缺省则可）
 

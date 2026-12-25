@@ -6,7 +6,7 @@
 ### 常见坑
 
 - 别用 `$host` 等自动变量作变量名：`$host`、`$input`、`$args`、`$error`、`$home` 是 PowerShell 自动变量，赋值报错或行为不符预期；改用 `$targetHost` 等名。
-- 多行脚本不要塞进 `-Command` 内联串：用 `remote-run ps` 的 scriptblock，或 push 成 `.ps1` 后 `pwsh -NoProfile -File <路径>` 执行；跨 bash/PowerShell 两层的引号、`$` 与换行极易出错。
+- 多行脚本不要塞进 `-Command` 内联串：用 `remote-run ps` 的 scriptblock（含引号/换行时用 stdin：`remote-run ps <host> -- - <<'EOF' … EOF`，免 bash 单引号层），或 push 成 `.ps1` 后 `pwsh -NoProfile -File <路径>` 执行；跨 bash/PowerShell 两层的引号、`$` 与换行极易出错。
 - PS 单引号是字面量（不展开 `$var`，内部单引号写 `''`），需展开用双引号；bash 单引号包裹 PS 代码时，PS 双引号不要写 `\"`（PS 反斜杠非转义符），用反引号或双写。
 - `-Command` 内联 rc 不可信；需要真实退出码时用 ssh 兼容层 `-File <路径> '; exit $LASTEXITCODE'`（PSRP scriptblock 的 `exit N` 也不透出，见下文）。
 
@@ -14,8 +14,9 @@
 
 `remote-run ps <host> -- <scriptblock>` = 本地 pwsh `Invoke-Command -HostName`，传输仍走 ssh
 （复用密钥），但协议层为 PSRP：对象序列化、无码页翻译、5.1 完全不参与。2026-11-27 实测：
-对象管道保真（ssh 通道「字段全空」的同款命令返回真实值）、中文免 UTF8 头免 iconv、
-stderr 为 ConciseView 单行（前缀=cmdlet/异常名，可 grep 判错）。
+对象管道保真（ssh 通道「字段全空」的同款命令返回真实值）、对象管道无码页翻译、
+stderr 为 ConciseView 单行（前缀=cmdlet/异常名，可 grep 判错）。注意 scriptblock 里调用
+Git Bash/Python 等原生命令时，PowerShell 仍按控制台码页解码其输出：中文需设标准头（见下）。
 
 - 前置（一次性）：目标侧 sshd_config **顶层**加 `Subsystem powershell <pwsh全路径> -sshs`
   （不能落在 Match 块内；host-b 已配，备份 C:\ProgramData\ssh\sshd_config.bak-psrp）；控制侧装 pwsh
@@ -31,6 +32,12 @@ stderr 为 ConciseView 单行（前缀=cmdlet/异常名，可 grep 判错）。
   `Argument list too long` rc126，无审计无网络）——大脚本走 push 脚本 `& D:/project-a/x.ps1`；
   审计行全长记录 scriptblock，超大块会膨胀审计卷
 - 外部 timeout/Ctrl-C：远端即刻取消、无孤儿，部分副作用保留；本地无审计行（审计在子进程返回后写）
+- 标准头：调原生命令（Git Bash/Python）或需干净中文输出时，脚本开头加
+  `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $PSStyle.OutputRendering='PlainText'`
+  （后者去掉报错里的 ANSI 色码）；纯 cmdlet 对象管道可不加
+- 免引号：`remote-run ps <host> -- - <<'EOF' … EOF` 从 stdin 读 scriptblock（审计仍记全文）
+- 延迟：每次 ps 都要本地 pwsh 启动 + SSH/PSRP 握手，小脚本实测中位 ~4–6s；多个只读查询
+  合并进同一 scriptblock，别拆成多次调用
 - bash↔PS 两层引号实践（引号字符本身活着上 wire，协议层不改写）：bash 单引号包裹下，PS 内嵌
   双引号勿用 `\"`（PS 反斜杠非转义符，会提前闭合），用反引号转义或双写；PS 单引号走 dance
   `''"'"''`；写完核对审计行 argv（即 wire 原文）

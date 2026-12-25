@@ -57,6 +57,7 @@ USAGE = """用法:
   remote-run ps [--allow-once] <host> -- <remote scriptblock text...>  # PSRP-over-SSH
       控制侧需 pwsh，目标侧需 sshd_config 配 powershell 子系统（-sshs）
       对象/编码/退出码在协议层序列化，不经 sshd→PS5.1 翻译层；花括号须配对
+      末参为 - 时从 stdin 读取 scriptblock（heredoc 免 bash 引号层）
   remote-run list [--json]                         # 列出主机（四列 alias/ssh/shell/role；--json 输出 hosts 数组）
   remote-run note                                  # 输出 PI_SP_ENV_NOTES 判例行"""
 
@@ -247,7 +248,10 @@ def main() -> None:
         body = rest[1:]
         if not body or body[0] != "--":
             die(2, "argv 须以 -- 分隔（后接远端 scriptblock 文本）")
-        script = " ".join(body[1:]).strip()
+        if body[1:] == ["-"]:
+            script = sys.stdin.read().strip()
+        else:
+            script = " ".join(body[1:]).strip()
         if not script:
             die(2, "ps 需要远端 scriptblock 文本")
         note = check_host(cmd, host, [script], allow_once)

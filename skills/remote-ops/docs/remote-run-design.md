@@ -19,7 +19,7 @@
 | 子命令 | 形式 | 行为 |
 | --- | --- | --- |
 | `exec [--allow-once] <host> [ssh-opts…] -- <argv…>` | ssh 透传 | 选项区（host 与 -- 之间）原样进入 ssh 选项区（-t/-p 可用）；无 -L/-R/-D 则注入 `-o ClearAllForwardings=yes`；有则拒绝+指引（指引命令含 host）；远端 argv 由远端 shell 按空格重组后重解析，本地引号不透传 |
-| `ps [--allow-once] <host> -- <scriptblock>` | PSRP-over-SSH | 本地 pwsh Invoke-Command；无 ssh 选项区/转发面；详见下方 ps 车道段 |
+| `ps [--allow-once] <host> -- <scriptblock>` | PSRP-over-SSH | 本地 pwsh Invoke-Command；无 ssh 选项区/转发面；末参为 `-` 时从 stdin 读 scriptblock；详见下方 ps 车道段 |
 | `write [--allow-once] <host> <path>` | stdin 内容 | 远端先 `cp file file.bak`（不存在则跳过）再管道写入；**仅 POSIX 远端 shell**——hosts.json 可选 `shell` 字段标记非 POSIX 主机（如 powershell），命中则 fail-closed 拒绝 |
 | `push [--allow-once] <host> <local> <remote>` | rsync 上行 | `-e "ssh -o ClearAllForwardings=yes"` 注入 |
 | `pull [--allow-once] <host> <remote> <local>` | rsync 下行 | 同上 |
@@ -33,7 +33,7 @@
 
 每次 exec/write/ps/push/pull 调用（含政策性拒绝）写一行 JSONL（`~/.pi/agent/remote-run.jsonl`；Windows：`%USERPROFILE%\.pi\agent\remote-run.jsonl`）：时间、子命令、别名、argv（与 CLI 同序）、退出码、耗时、note（allow-once）；list 与 note 子命令、用法错误不落审计；进程被外部 kill（timeout/Ctrl-C）时该行缺失——超时型探测天然不留痕。纯凭据，不做定期扫描；与 pi-simple-permission 审计并存，需要时查。
 
-ps 车道（2026-11-27）：本地 pwsh `-NoProfile -Command "Invoke-Command -HostName <host> -ScriptBlock { <text> }"`。传输仍走 ssh（复用密钥），但协议层为 PSRP——对象/编码/退出码在协议层序列化，不经 sshd→PS5.1 翻译层。无 ssh 选项区（pwsh 自管 ssh 通道，无转发面可守）。前置：控制侧 pwsh；目标侧 sshd_config 顶层 `Subsystem powershell <pwsh> -sshs`（不能落 Match 块内）。审计 cmd=ps，argv=[scriptblock 全长 verbatim]。退出码语义：scriptblock 内 exit N 与 exit $LASTEXITCODE 均透不出（实测 rc=0）——真 rc 经输出对象带回（`& script; Write-Output "EXITCODE=$LASTEXITCODE"`）或用 exec 车道尾缀形态；rc=1 唯一驱动是错误流（cmdlet 失败/throw/Write-Error）；开括号不配对 = 静默 rc=1 无诊断。
+ps 车道（2026-11-27）：本地 pwsh `-NoProfile -Command "Invoke-Command -HostName <host> -ScriptBlock { <text> }"`。传输仍走 ssh（复用密钥），但协议层为 PSRP——对象/编码/退出码在协议层序列化，不经 sshd→PS5.1 翻译层。无 ssh 选项区（pwsh 自管 ssh 通道，无转发面可守）。前置：控制侧 pwsh；目标侧 sshd_config 顶层 `Subsystem powershell <pwsh> -sshs`（不能落 Match 块内）。审计 cmd=ps，argv=[scriptblock 全长 verbatim]（stdin 形态同样记录全文）。退出码语义：scriptblock 内 exit N 与 exit $LASTEXITCODE 均透不出（实测 rc=0）——真 rc 经输出对象带回（`& script; Write-Output "EXITCODE=$LASTEXITCODE"`）或用 exec 车道尾缀形态；rc=1 唯一驱动是错误流（cmdlet 失败/throw/Write-Error）；开括号不配对 = 静默 rc=1 无诊断。
 
 ## 与 pi-simple-permission 的分界（通用协议，零耦合）
 
