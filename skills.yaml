@@ -11,7 +11,7 @@ npx:
   - source: .            # 本仓库全部 skill
     uv_skills: [media-analysis, visualize]  # 单独同步，保留本地环境和模型
   - source: mattpocock/skills
-    skills: [pr]
+    skills: [pr, diagnosing-bugs]
   - source: leaferjs/leafer-ai   # Canvas 2D 图形应用；11 MB 文档+示例，按需读取
     skills: [leaferjs]
   - source: anthropics/skills
@@ -27,6 +27,16 @@ sparse:
       - {file: SKILL.md, sed: 's#"\${CODEX_HOME:-\$HOME/\.codex}/skills"#`~/.agents/skills`#g'}
       - {file: scripts/quick_validate.py, sed: 's#allowed_properties = {"name", "description", "license", "allowed-tools", "metadata"}#allowed_properties = {"name", "description", "license", "allowed-tools", "metadata", "disable-model-invocation", "compatibility"}#'}
       - {file: agents/openai.yaml, sed: '$s#$#\npolicy:\n  allow_implicit_invocation: false#'}   # 与 Codex 系统件同名：对 Codex 隐藏
+  - source: https://github.com/cursor/plugins.git
+    path: pstack/skills/benchmark-checklist
+    name: benchmark-checklist
+    patches:             # 本地适配：删掉手动触发标记以自动触发；删掉本地不存在的 playbook 段
+      - {file: SKILL.md, sed: '/^disable-model-invocation: true$/d; /^## Other perf material/,$d'}
+  - source: https://github.com/cursor/plugins.git
+    path: pstack/skills/blast-radius
+    name: blast-radius
+    patches:             # 本地适配：删掉 3 处指向 pstack 其它 skill 的耦合（how/why、arena、unslop）；保留手动触发
+      - {file: SKILL.md, sed: '/^Companion to/,+1d; /^6\. For a big or wide change, run it as an `arena`/d; s#^Write it through `unslop`, cite real code, and strip anything private before it goes anywhere public\.#Cite real code, and strip anything private before it goes anywhere public.#'}
 
 clone:
   - source: https://github.com/microsoft/tui-test.git

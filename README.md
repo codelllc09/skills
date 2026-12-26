@@ -41,5 +41,8 @@ Windows：先装 Git for Windows（pi 原生 Windows 的 bash 工具默认用 Gi
 - pr：写 PR 描述；来自 mattpocock/skills，npx 装
 - leaferjs：Canvas 2D 图形应用（无限画布、海报/图形编辑器、分镜、小游戏）的开发指南、API 与插件索引、官方示例；来自 leaferjs/leafer-ai，npx 装
 - docx · xlsx · pptx · pdf：Word / Excel / PPT / PDF 读写；来自 anthropics/skills，npx 装
+- diagnosing-bugs：疑难 bug 与性能回归的诊断循环——先建可复跑的红灯回路，再最小化/假设/观测/修复/回归；来自 mattpocock/skills，npx 装
+- benchmark-checklist：报性能数字前的七问核查（限速器、配置公平、物理上限、错误、可复现、收益占比、工作是否真发生）；来自 cursor/plugins 的 pstack，稀疏拉取后删手动触发标记与悬空 playbook 段
+- blast-radius：改动影响半径——找出改动赖以安全的那个事实，并用真代码跑一遍证明；来自 cursor/plugins 的 pstack，稀疏拉取后删 3 处指向 pstack 其它 skill 的引用（手动触发）
 - skill-creator †：新建与体检 skill；来自 openai/codex，稀疏拉取后打 4 处本地适配
 - tui-test：终端 TUI 应用的控制与测试；来自 microsoft/tui-test，按本机 CLI 版本钉 tag 克隆
