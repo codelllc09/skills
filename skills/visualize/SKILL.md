@@ -12,10 +12,10 @@ license: MIT
 
 ## pi 宿主事实
 
-- pi 没有内联渲染面：每件产物是**单页 HTML**，在浏览器打开。`scripts/render.py` 把 fragment 与运行时（主题、设计系统、控件、微件）合成一个独立 HTML。
+- pi 没有内联渲染面：每件产物是**单页 HTML**，在浏览器打开。`scripts/render.py` 把 fragment 与运行时（主题、设计系统、控件、微件、`VizCharts` 助手）合成一个独立 HTML。
 - 没有宿主回调：下钻、详情、注解都在页面内显示；状态用 `localStorage` 持久化（运行时提供 `window.openai.widgetState` / `setWidgetState` 兼容层与 `window.visualizeState`）。
 - 用浏览器看效果：`xdg-open`（Windows 默认浏览器或 `start`）；要预览服务用 `render.py --serve`。
-- 不引外部框架：运行时 CSS/JS 已内联；图表库只用版本钉死的公共 CDN（jsDelivr / unpkg / cdnjs / esm.sh）。
+- 运行时已内联；图表助手 `VizCharts.mount` 会按需从 jsDelivr 加载钉版 ECharts 6.1.0。小数据、常规图形优先手写内联 SVG/JS，做到零外链离线可开。
 
 ## 输出契约
 
@@ -34,14 +34,15 @@ license: MIT
 
 ### 外部资源与安全
 
-- 静态资源只用版本钉死的公共 CDN：`cdn.jsdelivr.net`、`unpkg.com`、`cdnjs.cloudflare.com`、`esm.sh`、`fonts.googleapis.com`、`fonts.gstatic.com`、`fonts.bunny.net`；页脚注明依赖与版本。
+- 静态资源只用版本钉死的公共 CDN：`cdn.jsdelivr.net`、`unpkg.com`、`cdnjs.cloudflare.com`、`esm.sh`；页脚注明依赖与版本。
+- **不要引 Google Fonts 或任何远程字体**：用 runtime 的本机字体栈（Open Sans / Noto Sans CJK SC 等）。
 - 不用 `fetch`、XHR、WebSocket 或其他 API 调用；数据内联（<1 MB）。无宿主 API；本地交互状态用 `localStorage`。
-- 不用内联 `onclick=` 等把戏也可以，但优先用事件监听；脚本用 `<script type="module">`。
+- 脚本用 `<script type="module">`，用事件监听（不写内联 `onclick=`）。
 
 ### 渲染与验证
 
 - 合成：`python3 <skill-dir>/scripts/render.py <fragment.html> <out.html>`（Windows 用 `python`；同一套命令）。`--serve` 起本地预览并打开浏览器；`--check` 离线校验。
-- 验证：`render.py --check` 通过；JS 无未定义标识符；查询的元素存在；主交互能改变画面；必要时用 Playwright 截图自查（在页面里直接 `page.locator`，不再有 iframe）。没看过结果不写「已验证」。
+- 验证：`render.py --check` 通过；`python3 <skill-dir>/scripts/run.py check <out.html>` 通过（console 0 error、360px 无横向溢出、明暗两套）；JS 无未定义标识符；查询的元素存在；主交互能改变画面并截图自查（`page.locator` 直接定位，无 iframe）。没看过结果不写「已验证」。
 - 汇报：产物写成 `[文件名](file:///绝对路径)` 链接（Windows 用 `file:///C:/...`），加一句结论；用户要看图就打开。不叙述内部过程，不宣布「我用了什么 skill / 运行了什么」。
 
 ## 运行环境（PNG 导出）
@@ -51,7 +52,7 @@ license: MIT
 
 ## 设计系统
 
-优先用运行时类，不重写它们的几何与外观；需要自定义时用主题变量，不写死亮/暗色值。
+运行时的 CSS 与元件是**可选的起点与加速器，不是审美上限**。需要更精致的版式可以自由写 HTML/CSS 覆盖它；不要为了套用运行时类牺牲设计。但主题变量、可访问性与已有交互组件（`dash-*`、`Tweak`、微件）应复用，避免重复造轮子。所有自写样式同样走 `var(--...)` / `light-dark()`，不写死亮/暗色值。
 
 ### 颜色与主题
 
@@ -103,10 +104,13 @@ license: MIT
 
 ## 内容与可视化
 
-按内容读对应参考（只读命中的）：
+按内容读对应参考（**只读命中的，不要读 `assets/runtime.js` / `runtime.css` 源码**。仪表盘一般只读 `dashboards.md` + `runtime-api.md` + `charts-echarts.md` 即可，其余按需）：
 
 | 要做的东西 | 先读 |
 |---|---|
+| 仪表盘 starter（复制改数据即可） | `templates/dashboard.html` |
+| 运行时元件/CSS 类/`VizCharts` API 速查 | `references/runtime-api.md` |
+| 仪表盘布局与指标/表格 | `references/dashboards.md` |
 | 图表选型、构图、分析性表达、不确定性与联动 | `references/charts.md` |
 | ECharts 各族 option 要点与坑 | `references/charts-echarts.md` |
 | 可复制的图表配方与解析型工作样例 | `references/charts-examples.md` |
@@ -115,15 +119,22 @@ license: MIT
 | 地图（GeoJSON、投影、上色、版权） | `references/maps.md` |
 | UI mockup、变体轮播、设计控件 | `references/mockups.md` |
 | 说明插图、架构/流程、斜投影画法 | `references/technical-illustrations.md` |
-| 仪表盘布局与指标/表格 | `references/dashboards.md` |
 | 日历 widget | `references/widgets/calendar.md` |
 | 请求瀑布 widget | `references/widgets/waterfall.md` |
 | CPU 火焰图 widget | `references/widgets/flamechart.md` |
 | 错误堆栈 widget | `references/widgets/stacktrace.md` |
 
-- 独立图表先用 ECharts 6.1.0（`https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js`，页脚注明）或简单手写 SVG；同一页图表统一一种体系，颜色走主题 token。ECharts 不能解析 CSS 变量：绘制前解析成实际颜色，明暗主题变化时重绘。
+- **仪表盘默认成品清单**（没有模板时也照做）：
+  - KPI 带前期同长度比较（涨跌 + 含义色）与迷你趋势；`<dash-metric>` 或自写均可。
+  - 趋势图默认叠「前期」虚线（有意义时），直接标出峰值/最新值/转折点；可切换度量或拆分。
+  - 二维类别比较（区域×渠道）默认**并排/堆叠柱**；热图只用于 ≥3×3 且必须验证色阶能区分。
+  - 贡献/退款用瀑布图；占比环图 ≤5 片，中心放总量，另列数值与百分比。
+  - 明细表 >12 行就分页（`<dash-table>` 默认 10 行/页），列可排序，点行显示详情。
+  - 页面顶部一个 `max-width` 容器收敛宽度；窄屏 360px 重排，KPI 可两列。
+- 图表统一通过 `await VizCharts.mount(el, option)`（自动加载钉版 ECharts 6.1.0、解析主题 token、响应式与明暗重绘；页脚注明 `Charts: Apache ECharts 6.1.0`）；简单小数据优先手写内联 SVG，页面完全零外链。API 见 `runtime-api.md` 与 `charts-echarts.md`。
 - 图表必须有轴标签、单位、直接标注关键值；每张图/SVG/Canvas/微件有可用读屏的简短摘要（`role="img"` + `aria-label`/`aria-describedby`，或 `<title>`/`<desc>`，或 `.sr-only` 说明）。只有多个系列无法直接标注时才加图例；颜色配形状/文字。
 - 动画：状态切换时移动数据标记（线条/柱重采样）；不播开场动画，不用纯淡入；循环动效禁止；尊重 `prefers-reduced-motion`。
+- **交付前视觉自查**：颜色编码确实有区分度（不是全部同一颜色）；KPI 数值与原始数据一致；亮/暗与 360px 都看过；console 无错误；关键值不依赖 hover，静态截图也能读懂主结论。避免等权重 KPI 卡片墙、3D/倾斜图、装饰性渐变与发光、无必要的双轴。
 
 ### 静态图与导出（离线自包含）
 
@@ -147,5 +158,7 @@ license: MIT
 
 ## 参考
 
-- 运行时：`assets/runtime.css`（主题与组件类）、`assets/runtime.js`（tabs、tooltip、carousel、Tweak、控件与微件）；`scripts/render.py` 合成页面与校验
-- 依赖与改动：`NOTICE.md`、`CHANGELOG.local.md`；PNG 导出：`scripts/run.py`、`scripts/export_png.py`
+- 运行时：`assets/runtime.css`、`assets/runtime.js`（`VizCharts`、控件、Tweak、微件）；`references/runtime-api.md` 速查；`scripts/render.py` 合成与离线校验
+- 模板：`templates/dashboard.html`（复制后替换 `sampleRows()`）
+- 检查与导出：`scripts/run.py`（`check` / `png`）、`scripts/check_page.py`、`scripts/export_png.py`
+- 依赖与改动：`NOTICE.md`、`CHANGELOG.local.md`

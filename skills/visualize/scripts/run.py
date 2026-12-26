@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export a diagram HTML to PNG with on-demand Playwright dependencies."""
+"""Export a diagram HTML to PNG, or smoke-check a rendered page, with on-demand Playwright dependencies."""
 import argparse
 import os
 from pathlib import Path
@@ -9,6 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPORT_PNG = ROOT / "scripts" / "export_png.py"
+CHECK_PAGE = ROOT / "scripts" / "check_page.py"
 GLOBAL_SKILL_DIRS = ((".agents", "skills"), (".pi", "agent", "skills"))
 
 
@@ -54,20 +55,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true", help="forbid fetching Python dependencies")
     commands = parser.add_subparsers(dest="tool", required=True)
-    commands.add_parser("setup", help="prepare PNG export dependencies without running a browser")
+    commands.add_parser("setup", help="prepare Python dependencies without running a browser")
     png = commands.add_parser("png", help="export a diagram using Playwright and Chromium")
     png.add_argument("src")
     png.add_argument("out")
     png.add_argument("scale", nargs="?")
+    check = commands.add_parser("check", help="smoke-check a rendered HTML page (console, 360px overflow, light/dark)")
+    check.add_argument("html")
     args = parser.parse_args()
 
     python, env = prepare(args.offline)
     if args.tool == "setup":
         print(python)
         return 0
-    command = [str(EXPORT_PNG), args.src, args.out]
-    if args.scale is not None:
-        command.append(args.scale)
+    if args.tool == "check":
+        command = [str(CHECK_PAGE), args.html]
+    else:
+        command = [str(EXPORT_PNG), args.src, args.out]
+        if args.scale is not None:
+            command.append(args.scale)
     return subprocess.run([str(python), *command], env=env).returncode
 
 

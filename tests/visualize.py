@@ -23,6 +23,7 @@ class Launcher(unittest.TestCase):
     def test_commands(self):
         cases = [
             (["png", "a page.html", "out.png", "3"], [str(run.EXPORT_PNG), "a page.html", "out.png", "3"]),
+            (["check", "a page.html"], [str(run.CHECK_PAGE), "a page.html"]),
             (["setup"], None),
         ]
         for args, child in cases:

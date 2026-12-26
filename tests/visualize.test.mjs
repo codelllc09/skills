@@ -31,6 +31,10 @@ test("visualize ships the skill and license without creating an environment", {
 	assert.ok(existsSync(path.join(dest, "assets", "runtime.css")));
 	assert.ok(existsSync(path.join(dest, "assets", "runtime.js")));
 	assert.ok(existsSync(path.join(dest, "references", "widgets", "calendar.md")));
+	assert.ok(existsSync(path.join(dest, "templates", "dashboard.html")));
+	assert.ok(existsSync(path.join(dest, "references", "runtime-api.md")));
+	const template = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), path.join(dest, "templates", "dashboard.html"), "--check"], { cwd, env });
+	assert.equal(template.status, 0, template.stderr);
 
 	writeFileSync(path.join(cwd, "fragment.html"), '<div id="example"><p id="lead">plot</p></div>');
 	const checked = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "fragment.html", "--check"], { cwd, env });
@@ -40,6 +44,7 @@ test("visualize ships the skill and license without creating an environment", {
 	const page = readFileSync(path.join(cwd, "out.html"), "utf8");
 	assert.match(page, /<div id="example">/);
 	assert.match(page, /viz-carousel/);
+	assert.match(page, /VizCharts/);
 	assert.doesNotMatch(page, /<iframe\b/);
 	assert.equal(existsSync(path.join(dest, ".venv")), false);
 

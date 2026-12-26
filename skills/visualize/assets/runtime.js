@@ -441,7 +441,7 @@
       this._bounds = v && parseISO(v.start) && parseISO(v.end) ? { start: v.start, end: v.end } : null;
       if (this.isConnected) this._render();
     }
-    get value() { return this._value; }
+    get value() { return this._value ?? this._defaultRange(); }
     set value(v) {
       this._value = v && parseISO(v.start) && parseISO(v.end) ? { start: v.start, end: v.end } : null;
       if (this.isConnected) this._render();
@@ -490,7 +490,8 @@
     _render() {
       if (!this.isConnected) return;
       if (!this._bounds) { this.replaceChildren(); return; }
-      const value = this._value || this._defaultRange();
+      if (this._value == null) this._value = this._defaultRange();
+      const value = this._value;
       const presets = ["7", "14", "30", "all"];
       this.innerHTML =
         `<div class="range-presets" role="group" aria-label="Date range presets">` +
@@ -639,26 +640,77 @@
     connectedCallback() { this._render(); }
     _render() {
       if (!this.isConnected) return;
-      const { value, trendValues, trendLabel } = this.config;
+      const c = this.config;
+      const { value, unit, label, delta, deltaLabel, betterWhen = "up", trendValues, trendLabel, decimals } = c;
       this.replaceChildren();
-      const v = document.createElement("div");
+      if (label) {
+        const l = document.createElement("div");
+        l.className = "dash-metric-label";
+        l.textContent = label;
+        this.append(l);
+      }
+      const row = document.createElement("div");
+      row.className = "dash-metric-row";
+      const v = document.createElement("span");
       v.className = "dash-metric-value tabular-nums";
-      v.textContent = typeof value === "number" ? fmtNum(value) : String(value ?? "—");
-      this.append(v);
-      if (Array.isArray(trendValues) && trendValues.filter(Number.isFinite).length > 1) {
-        const pts = trendValues.map((x, i) => ({ x: i, y: Number.isFinite(x) ? x : null })).filter(p => p.y != null);
-        const min = Math.min(...pts.map(p => p.y)), max = Math.max(...pts.map(p => p.y));
-        const span = max - min || 1;
-        const W = 120, H = 30;
-        const d = pts.map((p, i) => `${i ? "L" : "M"}${(p.x / Math.max(1, trendValues.length - 1) * W).toFixed(1)} ${(H - 3 - ((p.y - min) / span) * (H - 6)).toFixed(1)}`).join(" ");
-        this.insertAdjacentHTML("beforeend",
-          `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(trendLabel || "Trend")}" preserveAspectRatio="none"><path d="${d}" fill="none" stroke="var(--viz-series-1)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`);
-        if (trendLabel) {
-          const lbl = document.createElement("span");
-          lbl.className = "text-small text-muted";
-          lbl.textContent = trendLabel;
-          this.append(lbl);
+      v.textContent = typeof value === "number"
+        ? new Intl.NumberFormat(undefined, { maximumFractionDigits: Number.isFinite(decimals) ? decimals : (c.maxDecimals ?? 2) }).format(value)
+        : String(value ?? "—");
+      row.append(v);
+      if (unit) {
+        const u = document.createElement("span");
+        u.className = "dash-metric-unit";
+        u.textContent = unit;
+        row.append(u);
+      }
+      this.append(row);
+      if (delta != null && delta !== "") {
+        const meta = document.createElement("div");
+        meta.className = "dash-metric-meta";
+        const isNum = typeof delta === "number" && Number.isFinite(delta);
+        const sign = isNum ? Math.sign(delta) : 0;
+        const tone = isNum && sign !== 0 && betterWhen !== "none"
+          ? ((sign > 0) === (betterWhen === "up") ? "is-good" : "is-bad")
+          : "is-neutral";
+        const chip = document.createElement("span");
+        chip.className = `dash-metric-delta ${tone}`;
+        const text = isNum
+          ? `${sign > 0 ? "▲" : sign < 0 ? "▼" : ""} ${sign > 0 ? "+" : ""}${(Math.abs(delta) <= 1 ? delta * 100 : delta).toFixed(1)}${c.deltaFormat === "number" ? "" : "%"}`
+          : String(delta);
+        chip.textContent = text;
+        meta.append(chip);
+        if (deltaLabel) {
+          const dl = document.createElement("span");
+          dl.className = "dash-metric-foot";
+          dl.textContent = deltaLabel;
+          meta.append(dl);
         }
+        this.append(meta);
+      }
+      const valid = Array.isArray(trendValues) ? trendValues.map(Number) : [];
+      if (valid.filter(Number.isFinite).length > 1) {
+        const min = Math.min(...valid.filter(Number.isFinite));
+        const max = Math.max(...valid.filter(Number.isFinite));
+        const span = max - min || 1;
+        const W = 160, H = 32;
+        const pt = (x, i) => `${(i / Math.max(1, valid.length - 1) * W).toFixed(1)} ${(H - 3 - ((x - min) / span) * (H - 6)).toFixed(1)}`;
+        let d = "", base = null, count = 0;
+        valid.forEach((x, i) => {
+          if (!Number.isFinite(x)) { base = null; return; }
+          d += `${base === null ? "M" : "L"}${pt(x, i)} `;
+          if (base === null) base = i;
+          count++;
+        });
+        const lastIdx = valid.findLastIndex(Number.isFinite);
+        const lastX = Number.isFinite(valid[lastIdx]) ? pt(valid[lastIdx], lastIdx).split(" ") : null;
+        const svg = `<svg class="dash-metric-spark" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(trendLabel || label || "趋势")}" preserveAspectRatio="none"><path d="${d.trim()}" fill="none" stroke="var(--viz-series-1)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>${lastX ? `<circle cx="${lastX[0]}" cy="${lastX[1]}" r="1.8" fill="var(--viz-series-1)"/>` : ""}</svg>`;
+        this.insertAdjacentHTML("beforeend", svg);
+      }
+      if (trendLabel && !deltaLabel) {
+        const foot = document.createElement("div");
+        foot.className = "dash-metric-foot";
+        foot.textContent = trendLabel;
+        this.append(foot);
       }
     }
   }
@@ -666,12 +718,26 @@
     get config() { return this._config || {}; }
     set config(v) {
       this._config = v && typeof v === "object" ? v : {};
+      if (this._config.pageSize !== 0) this._page = 0;
       this._render();
     }
-    connectedCallback() { this._render(); }
+    connectedCallback() {
+      if (!this._wired) {
+        this._wired = true;
+        this.addEventListener("click", e => {
+          const btn = e.target.closest?.("[data-table-page]");
+          if (!btn || btn.disabled) return;
+          const total = this._pageCount || 1;
+          this._page = clamp((this._page || 0) + Number(btn.dataset.tablePage), 0, total - 1);
+          this._render();
+        });
+      }
+      this._render();
+    }
     _render() {
       if (!this.isConnected) return;
-      const { columns = [], rows = [], rowKey } = this.config;
+      const { columns = [], rows = [], rowKey, pageSize: rawPageSize = 10, emptyText = "—" } = this.config;
+      const pageSize = Number(rawPageSize) > 0 ? Number(rawPageSize) : 0;
       this._sort = this._sort || { field: null, dir: 1 };
       const sorted = [...rows];
       if (this._sort.field) {
@@ -684,18 +750,25 @@
           return (typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv))) * this._sort.dir;
         });
       }
+      const pageCount = pageSize > 0 ? Math.max(1, Math.ceil(sorted.length / pageSize)) : 1;
+      this._page = clamp(this._page || 0, 0, pageCount - 1);
+      this._pageCount = pageCount;
+      const start = pageSize > 0 ? this._page * pageSize : 0;
+      const visible = pageSize > 0 ? sorted.slice(start, start + pageSize) : sorted;
       const table = document.createElement("table");
+      table.className = "table table-sm";
       const thead = document.createElement("thead");
       const tr = document.createElement("tr");
       for (const col of columns) {
         const th = document.createElement("th");
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.textContent = col.label ?? col.field + (this._sort.field === col.field ? (this._sort.dir > 0 ? " ↑" : " ↓") : "");
+        btn.textContent = col.label ?? col.field + (this._sort.field === col.field ? (this._sort.dir > 0 ? " ↑" : " ↓") : " ↕");
         btn.setAttribute("aria-sort", this._sort.field === col.field ? (this._sort.dir > 0 ? "ascending" : "descending") : "none");
         btn.addEventListener("click", () => {
           if (this._sort.field === col.field) this._sort.dir *= -1;
           else this._sort = { field: col.field, dir: 1 };
+          this._page = 0;
           this._render();
         });
         th.append(btn);
@@ -703,7 +776,7 @@
       }
       thead.append(tr);
       const tbody = document.createElement("tbody");
-      sorted.forEach(row => {
+      visible.forEach(row => {
         const r = document.createElement("tr");
         const key = rowKey != null ? String(row[rowKey]) : null;
         if (key != null) {
@@ -718,14 +791,41 @@
         for (const col of columns) {
           const td = document.createElement("td");
           const v = row[col.field];
-          td.textContent = v == null ? "" : (typeof v === "number" ? fmtNum(v, 2) : String(v));
-          if (typeof v === "number") { td.classList.add("text-end"); }
+          td.textContent = v == null ? emptyText : (col.format ? col.format(v, row) : (typeof v === "number" ? fmtNum(v, col.decimals ?? 2) : String(v)));
+          if (col.align === "end" || (col.align === undefined && typeof v === "number")) td.classList.add("text-end");
+          if (col.align === "center") td.classList.add("text-center");
+          if (col.nowrap) td.classList.add("text-nowrap");
           r.append(td);
         }
         tbody.append(r);
       });
+      if (!visible.length) {
+        const r = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = Math.max(1, columns.length);
+        td.className = "text-muted";
+        td.textContent = "没有资料";
+        r.append(td);
+        tbody.append(r);
+      }
       table.append(thead, tbody);
       this.replaceChildren(table);
+      if (pageSize > 0) {
+        const footer = document.createElement("div");
+        footer.className = "dash-table-footer";
+        const info = document.createElement("span");
+        info.textContent = this._selectedKey != null
+          ? `共 ${sorted.length} 行 · 已选中 ${this._selectedKey}`
+          : `共 ${sorted.length} 行`;
+        const pages = document.createElement("span");
+        pages.className = "dash-table-pages";
+        pages.innerHTML =
+          `<button type="button" class="btn btn-sm" data-table-page="-1"${this._page <= 0 ? " disabled" : ""} aria-label="上一页">‹</button>` +
+          `<span class="tabular-nums">${this._page + 1} / ${pageCount}</span>` +
+          `<button type="button" class="btn btn-sm" data-table-page="1"${this._page >= pageCount - 1 ? " disabled" : ""} aria-label="下一页">›</button>`;
+        footer.append(info, pages);
+        this.append(footer);
+      }
     }
   }
 
@@ -1589,6 +1689,144 @@
       scanIcons();
     }
   }
+
+  // ---------------------------------------------------------------- VizCharts (optional ECharts helper)
+  const VizCharts = (() => {
+    const ECHARTS_URL = "https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js";
+    let echartsPromise = null;
+    let probe = null;
+    const load = () => {
+      if (globalThis.echarts?.init) return Promise.resolve(globalThis.echarts);
+      if (!echartsPromise) {
+        echartsPromise = new Promise((resolve, reject) => {
+          const s = document.createElement("script");
+          s.src = ECHARTS_URL;
+          s.async = true;
+          s.onload = () => globalThis.echarts?.init ? resolve(globalThis.echarts) : reject(new Error("ECharts 6.1.0 初始化失败"));
+          s.onerror = () => { echartsPromise = null; reject(new Error("无法加载 ECharts 6.1.0（检查网络或 CSP）")); };
+          document.head.append(s);
+        });
+      }
+      return echartsPromise;
+    };
+    const resolve = token => {
+      if (!probe) {
+        probe = document.createElement("span");
+        probe.setAttribute("aria-hidden", "true");
+        probe.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none";
+        document.body.append(probe);
+      }
+      probe.style.color = `var(${token})`;
+      const value = getComputedStyle(probe).color;
+      return value && value !== `var(${token})` ? value : token;
+    };
+    const tokens = () => ({
+      background: resolve("--background"),
+      card: resolve("--card"),
+      ink: resolve("--foreground"),
+      muted: resolve("--muted-foreground"),
+      border: resolve("--border-strong"),
+      ring: resolve("--ring"),
+      series: [1, 2, 3, 4, 5, 6].map(i => resolve(`--viz-series-${i}`)),
+      font: getComputedStyle(document.body).fontFamily || "'Open Sans','Noto Sans CJK SC',system-ui,sans-serif",
+    });
+    const isObj = v => v != null && typeof v === "object" && !Array.isArray(v);
+    const merge = (base, extra) => {
+      if (extra === undefined) return base;
+      if (!isObj(base) || !isObj(extra)) return extra;
+      const out = { ...base };
+      for (const key of Object.keys(extra)) out[key] = merge(base[key], extra[key]);
+      return out;
+    };
+    const buildOption = (option, tk) => {
+      const seriesList = Array.isArray(option?.series) ? option.series : [];
+      const singlePie = seriesList.length === 1 && seriesList[0]?.type === "pie";
+      const showLegend = option?.legend?.show ?? (seriesList.length > 1 && !singlePie);
+      const axis = {
+        axisLine: { show: true, lineStyle: { color: tk.border } },
+        axisTick: { show: false },
+        axisLabel: { color: tk.muted, fontSize: 11 },
+        nameTextStyle: { color: tk.muted, fontSize: 11 },
+        splitLine: { lineStyle: { color: tk.border, type: "dashed", opacity: 0.8 } },
+        splitArea: { show: false },
+      };
+      const base = {
+        color: tk.series,
+        animationDuration: 280,
+        animationDurationUpdate: 180,
+        animationEasingUpdate: "cubicOut",
+        textStyle: { fontFamily: tk.font, color: tk.ink, fontSize: 12 },
+        tooltip: {
+          confine: true, backgroundColor: tk.card, borderColor: tk.border, borderWidth: 1,
+          textStyle: { color: tk.ink, fontSize: 12 },
+          extraCssText: "box-shadow:0 4px 14px rgb(0 0 0 / 12%);border-radius:8px;padding:8px 10px;",
+        },
+        legend: { show: showLegend, textStyle: { color: tk.muted, fontSize: 12 }, itemWidth: 9, itemHeight: 9, icon: "circle" },
+        grid: { left: 8, right: 16, top: 44, bottom: 6, containLabel: true },
+      };
+      if (option && (option.xAxis !== undefined || option.yAxis !== undefined)) {
+        base.xAxis = axis;
+        base.yAxis = axis;
+      }
+      return merge(base, option || {});
+    };
+    const controllers = new WeakMap();
+    const mount = async (el, option, opts = {}) => {
+      if (!el) throw new Error("VizCharts.mount: 找不到容器元素");
+      const echarts = await load();
+      let ctrl = controllers.get(el);
+      if (!ctrl) {
+        ctrl = { option, renderer: opts.renderer || "canvas", inst: null, ro: null, mq: null, onTheme: null, disposed: false };
+        ctrl.render = () => {
+          if (ctrl.disposed || !el.isConnected) return;
+          if (!ctrl.inst || ctrl.inst.isDisposed?.()) {
+            ctrl.inst = echarts.getInstanceByDom(el) ?? echarts.init(el, null, { renderer: ctrl.renderer });
+          }
+          ctrl.inst.setOption(buildOption(ctrl.option, tokens()), { notMerge: true });
+        };
+        ctrl.onTheme = () => ctrl.render();
+        ctrl.render();
+        if (typeof ResizeObserver !== "undefined") {
+          ctrl.ro = new ResizeObserver(() => { if (!ctrl.disposed) ctrl.inst?.resize(); });
+          ctrl.ro.observe(el);
+        }
+        if (globalThis.matchMedia) {
+          ctrl.mq = matchMedia("(prefers-color-scheme: dark)");
+          ctrl.mq.addEventListener?.("change", ctrl.onTheme);
+        }
+        controllers.set(el, ctrl);
+      } else {
+        ctrl.option = option;
+        ctrl.render();
+      }
+      return {
+        get instance() { return ctrl.inst; },
+        get element() { return el; },
+        update(next) { ctrl.option = next; if (!ctrl.disposed) ctrl.render(); return this; },
+        resize() { ctrl.inst?.resize(); return this; },
+        dispose() {
+          if (ctrl.disposed) return;
+          ctrl.disposed = true;
+          ctrl.ro?.disconnect();
+          ctrl.mq?.removeEventListener?.("change", ctrl.onTheme);
+          ctrl.inst?.dispose();
+          controllers.delete(el);
+        },
+      };
+    };
+    const fmt = {
+      number: (n, digits = 0) => Number.isFinite(n)
+        ? new Intl.NumberFormat(undefined, { maximumFractionDigits: digits }).format(n) : "—",
+      compact: n => Number.isFinite(n)
+        ? new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(n) : "—",
+      currency: (n, digits = 0) => Number.isFinite(n)
+        ? new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: digits }).format(n) : "—",
+      percent: (n, digits = 1) => Number.isFinite(n) ? (n * 100).toFixed(digits) + "%" : "—",
+      signedPercent: (n, digits = 1) => Number.isFinite(n) ? `${n > 0 ? "+" : ""}${(n * 100).toFixed(digits)}%` : "—",
+    };
+    return { load, mount, tokens, fmt, version: "6.1.0" };
+  })();
+  globalThis.VizCharts = VizCharts;
 
   // register elements
   for (const [name, cls] of [

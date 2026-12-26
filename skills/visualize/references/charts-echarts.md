@@ -2,37 +2,30 @@
 
 选型与构图见 `charts.md`；本文件把各族落到 ECharts option。ECharts 6.1.0（Apache-2.0），经 jsDelivr 引入并在页脚注明。原生族：bar boxplot candlestick chord custom effectScatter funnel gauge graph heatmap line lines map parallel pie radar sankey scatter sunburst themeRiver tree treemap——没有 histogram / waterfall / sparkline，按下面配方做。
 
-## 引入与统一接线
+## 统一接线（推荐用 VizCharts）
+
+`VizCharts` 是运行时自带的小助手：第一次 `mount` 自动从 jsDelivr 加载钉版 ECharts 6.1.0，自动用已解析的主题 token 设置字体、色板、tooltip、图例、坐标轴、网格，并监听 `ResizeObserver` 与系统明暗切换重绘。**不需要手写 `<script src>`、`getPropertyValue` 或 `ResizeObserver`。**
 
 ```html
 <footer class="text-small text-muted">Charts: Apache ECharts 6.1.0</footer>
-<div data-chart="c1" style="height:360px" role="img" aria-label="各区域订单周趋势"></div>
-<script type="application/json" data-option="c1">{ ...option... }</script>
-<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<div id="trend" style="height:360px" role="img" aria-label="各区域订单周趋势"></div>
 <script type="module">
-  const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const token = { ink: css("--foreground"), muted: css("--muted-foreground"), line: css("--border"), bg: css("--background"),
-    series: [1,2,3,4,5,6].map(i => css(`--viz-series-${i}`)) };
-  echarts.registerTheme("viz", { color: token.series,
-    textStyle: { fontFamily: '"Open Sans","Noto Sans CJK SC",system-ui,sans-serif', color: token.ink },
-    aria: { enabled: true } });
-  function mount(el) {
-    const option = JSON.parse(document.querySelector(`[data-option="${el.dataset.chart}"]`).textContent);
-    const chart = echarts.getInstanceByDom(el) ?? echarts.init(el, "viz", { renderer: "canvas" });
-    chart.setOption(option, true);
-    new ResizeObserver(() => chart.resize()).observe(el);
-    return chart;
-  }
-  for (const el of document.querySelectorAll("[data-chart]")) mount(el);
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => location.reload());
+  const chart = await VizCharts.mount(document.getElementById("trend"), {
+    tooltip: { trigger: "axis" },
+    legend: { top: 0, left: 0 },
+    xAxis: { type: "category", data: weeks },
+    yAxis: { type: "value" },
+    series: [{ name: "华东", type: "bar", data: east }, { name: "华北", type: "bar", data: north }],
+  });
+  chart.update(nextOption);   // 切换筛选/度量时整体替换 option
 </script>
 ```
 
-- option 放 `application/json` 节点；含函数的 option（formatter、symbolSize）才写进 module。
-- 主题开关变化时重新读取 token 并 `setOption`（canvas 解析不了 CSS 变量——先解析成实际颜色）；不要写死亮/暗色值。
-- 容器必须有高度；`aria` 打开或给容器 `role="img"` + `aria-label`；`tooltip.confine: true` 防裁切。
-- 同一 DOM 不重复 `init`（先 `getInstanceByDom`）；重渲染前 `dispose`；导出或高 DPI 时 `renderer: "svg"`。
-- 大量点用 canvas；动画首帧 300ms 内到位，状态切换只过渡变化属性；`prefers-reduced-motion` 时设 `animation: false`。
+- `await VizCharts.mount(el, option, { renderer: "canvas"|"svg" })` 返回 `{ update(option), resize(), dispose(), instance }`；同一容器再次 `mount` 会就地更新，不重复 `init`。
+- 默认 option 可被自己的 option 覆盖：`color`、`tooltip`、`legend`、`xAxis`/`yAxis`、`series` 等；多系列默认显示图例，单系列/Pie 默认不显示（需要就显式传 `legend: {show: true/false}`）。
+- `VizCharts.tokens()` 返回已解析的 `{ background, card, ink, muted, border, series, font }`；`VizCharts.fmt` 提供 `number/compact/currency/percent/signedPercent`。
+- 若必须手动初始化 ECharts：先 `getInstanceByDom` 防重复，`textStyle.fontFamily` 设正文字体，CSS 变量先解析成实际颜色，监听 `matchMedia("(prefers-color-scheme: dark)")` 重绘；`aria.enabled` 或容器 `role="img"` + `aria-label`；`tooltip.confine: true`；导出/高 DPI 用 `renderer: "svg"`。
+- 容器必须有高度；大量点用 canvas；动画首帧 300ms 内到位，状态切换只过渡变化属性；`prefers-reduced-motion` 时设 `animation: false`。
 
 ## 族 → option 要点
 
@@ -58,8 +51,8 @@
 
 ## 更新、联动与坑
 
-- 用 `chart.setOption(nextOption, {notMerge: true})` 或精准合并；切换度量时轴标签/单位/tooltip 一起更新。
-- 更新不要重建整个图表：全局只 `init` 一次，`setOption` 改数据与坐标域；用 `dispatchAction` 高亮。
+- 用 `chart.update(nextOption)`；切换度量时轴标签/单位/tooltip 一起更新。
+- 更新不要重建整个图表：同一容器复用实例，`setOption` 改数据与坐标域；用 `dispatchAction` 高亮。
 - 联动：`echarts.connect([...])` 共享 `dataZoom`，或一个控制器过滤后对每张图 `setOption`；每张图用同一显式颜色域。
 - 点击下钻只改本页数据/详情面板；无宿主回调。
 - 大数格式 `axisLabel.formatter` 用 k/M；轴刻度 4–8 个；`splitLine` 只留一种方向；tooltip 用 `valueFormatter` 加单位。

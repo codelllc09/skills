@@ -1,0 +1,428 @@
+<!-- 可复制的仪表盘 starter：复制此 fragment，替换 sampleRows() 为你的数据，再运行
+     python3 "<skill-dir>/scripts/render.py" dashboard.fragment.html dashboard.html
+     保留 .viz-dashboard 结构即可；配色/字体已走 runtime 主题。 -->
+<div id="sales-dashboard" class="viz-dashboard">
+  <style>
+    .viz-dashboard { max-width: 1180px; margin: 0 auto; }
+    .viz-dashboard .dash-head {
+      display: flex; align-items: flex-end; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; margin-bottom: 16px;
+    }
+    .viz-dashboard .dash-head h1 { margin: 0; font-size: 22px; }
+    .viz-dashboard .dash-head .viz-controls { margin: 0; }
+    .viz-dashboard .kpi-block { padding: 14px 16px; gap: 6px; }
+    .viz-dashboard .chart { width: 100%; }
+    .viz-dashboard .chart-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap;
+    }
+    .viz-dashboard .chart-toolbar .form-select { width: auto; }
+    .viz-dashboard .share-legend { display: grid; gap: 6px; margin-top: 4px; }
+    .viz-dashboard .share-legend-row {
+      display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto;
+      gap: 8px; align-items: center; font-size: 12px; color: var(--muted-foreground);
+    }
+    .viz-dashboard .share-legend-row .swatch {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--sw, var(--viz-series-1));
+    }
+    .viz-dashboard .share-legend-row strong { color: var(--foreground); font-weight: 500; }
+    .viz-dashboard .share-legend-row .num { color: var(--foreground); font-variant-numeric: tabular-nums; }
+    .viz-dashboard .detail-line { min-height: 20px; }
+    @media (max-width: 640px) {
+      .viz-dashboard .dash-head h1 { font-size: 19px; }
+      .viz-dashboard .dash-head { align-items: stretch; }
+    }
+  </style>
+
+  <div class="dash-head">
+    <div>
+      <h1>销售仪表板</h1>
+      <div class="text-small text-muted" id="range-caption"></div>
+    </div>
+    <div class="viz-controls">
+      <dash-date-range id="dates" default-range="30d"></dash-date-range>
+      <dash-filters id="scope"></dash-filters>
+    </div>
+  </div>
+
+  <dash-layout>
+    <dash-block span="3" class="kpi-block"><dash-metric id="kpi-revenue"></dash-metric></dash-block>
+    <dash-block span="3" class="kpi-block"><dash-metric id="kpi-orders"></dash-metric></dash-block>
+    <dash-block span="3" class="kpi-block"><dash-metric id="kpi-aov"></dash-metric></dash-block>
+    <dash-block span="3" class="kpi-block"><dash-metric id="kpi-net"></dash-metric></dash-block>
+
+    <dash-block span="8" heading="每日趋势">
+      <div class="chart-toolbar">
+        <dash-tabs id="trend-metric" aria-label="趋势度量"></dash-tabs>
+        <label class="text-small text-muted" style="display:flex;align-items:center;gap:6px">
+          拆分
+          <select class="form-select" id="trend-breakdown" aria-label="趋势拆分">
+            <option value="">不拆分</option>
+            <option value="region">区域</option>
+            <option value="channel">渠道</option>
+          </select>
+        </label>
+      </div>
+      <div id="trend-chart" class="chart" style="height:320px" role="img" aria-label="每日趋势"></div>
+    </dash-block>
+
+    <dash-block span="4" heading="营收占比">
+      <dash-tabs id="share-dim" aria-label="占比维度"></dash-tabs>
+      <div style="position:relative">
+        <div style="position:absolute;inset:0;display:grid;place-content:center;text-align:center;pointer-events:none">
+          <span class="text-small text-muted">总营收</span>
+          <strong id="share-total" class="tabular-nums" style="font-size:17px"></strong>
+        </div>
+        <div id="share-chart" class="chart" style="height:220px" role="img" aria-label="营收占比"></div>
+      </div>
+      <div id="share-legend" class="share-legend"></div>
+    </dash-block>
+
+    <dash-block span="7" heading="区域 × 渠道营收">
+      <div class="chart-toolbar">
+        <span class="text-small text-muted">单位：元</span>
+        <dash-tabs id="compare-mode" aria-label="营收比较方式"></dash-tabs>
+      </div>
+      <div id="compare-chart" class="chart" style="height:300px" role="img" aria-label="区域与渠道营收比较"></div>
+    </dash-block>
+
+    <dash-block span="5" heading="退款影响">
+      <div class="chart-toolbar">
+        <span class="text-small text-muted">总营收 → 退款 → 净营收</span>
+        <span class="text-small text-muted" id="refund-rate"></span>
+      </div>
+      <div id="refund-chart" class="chart" style="height:300px" role="img" aria-label="退款影响瀑布图"></div>
+    </dash-block>
+
+    <dash-block span="12" heading="销售明细">
+      <div id="row-detail" class="text-small text-muted detail-line">点击明细行查看单日详情</div>
+      <dash-table id="records"></dash-table>
+    </dash-block>
+  </dash-layout>
+  <footer class="text-small text-muted" style="margin-top:12px;text-align:right">Charts: Apache ECharts 6.1.0</footer>
+</div>
+
+<script type="module">
+  // 示例数据：替换为你的 CSV/JSON 解析结果（每行: date, region, channel, orders, revenue, refunds）
+  function sampleRows() {
+    const regions = [["华东", 1.0, 1.0], ["华北", 0.82, 1.05], ["华南", 0.9, 0.95], ["西南", 0.62, 0.9]];
+    const channels = [["官网", 1.0, 1.12], ["门店", 0.78, 0.92], ["电商平台", 0.92, 0.96]];
+    let seed = 42;
+    const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const rows = [];
+    const start = new Date(Date.UTC(2026, 2, 1));
+    for (let d = 0; d < 60; d++) {
+      const day = new Date(start); day.setUTCDate(start.getUTCDate() + d);
+      const date = day.toISOString().slice(0, 10);
+      const dow = day.getUTCDay();
+      const weekend = dow === 0 || dow === 6 ? 1.22 : 1;
+      const trend = 1 + 0.006 * d;
+      const season = 1 + 0.08 * Math.sin(d / 5.5);
+      for (const [region, rs, rp] of regions) {
+        for (const [channel, cs, cp] of channels) {
+          let promo = 1;
+          if (region === "华东" && channel === "官网" && date >= "2026-04-12" && date <= "2026-04-18") promo = 1.65;
+          const orders = Math.max(3, Math.round(18 * rs * cs * weekend * trend * season * promo * (0.86 + rnd() * 0.28)));
+          const price = 118 * rp * cp * (0.96 + rnd() * 0.08);
+          const revenue = Math.round(orders * price * 100) / 100;
+          let rate = 0.025 + 0.02 * rnd();
+          if (region === "华南" && channel === "电商平台") rate += 0.035;
+          const refunds = Math.round(revenue * rate * 100) / 100;
+          rows.push({ id: `${date}|${region}|${channel}`, date, region, channel, orders, revenue, refunds });
+        }
+      }
+    }
+    return rows;
+  }
+
+  const rows = sampleRows();
+  const fmtC = (n) => VizCharts.fmt.currency(n, 0);
+  const fmtC2 = (n) => VizCharts.fmt.currency(n, 2);
+  const fmtN = (n) => VizCharts.fmt.number(n, 0);
+  const fmtPct = (n) => VizCharts.fmt.percent(n, 1);
+  const sum = (arr, k) => arr.reduce((s, r) => s + r[k], 0);
+  const dates = rows.map(r => r.date).sort();
+  const bounds = { start: dates[0], end: dates[dates.length - 1] };
+  const parse = iso => new Date(iso + "T00:00:00Z").getTime();
+  const iso = t => new Date(t).toISOString().slice(0, 10);
+  const addDays = (day, n) => iso(parse(day) + n * 86400000);
+  const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 86400000) + 1;
+  const regions = [...new Set(rows.map(r => r.region))];
+  const channels = [...new Set(rows.map(r => r.channel))];
+
+  const datesEl = document.getElementById("dates");
+  datesEl.bounds = bounds;
+  const scope = document.getElementById("scope");
+  scope.items = [
+    { id: "region", label: "区域", options: regions.map(v => ({ value: v, label: v })) },
+    { id: "channel", label: "渠道", options: channels.map(v => ({ value: v, label: v })) },
+  ];
+  const trendMetric = document.getElementById("trend-metric");
+  trendMetric.items = [{ value: "revenue", label: "营收" }, { value: "orders", label: "订单" }, { value: "aov", label: "客单价" }];
+  trendMetric.value = "revenue";
+  const shareDim = document.getElementById("share-dim");
+  shareDim.items = [{ value: "channel", label: "渠道" }, { value: "region", label: "区域" }];
+  shareDim.value = "channel";
+  const compareMode = document.getElementById("compare-mode");
+  compareMode.items = [{ value: "group", label: "并排" }, { value: "stack", label: "堆叠" }];
+  compareMode.value = "group";
+  const breakdownEl = document.getElementById("trend-breakdown");
+
+  let chartTrend, chartShare, chartCompare, chartRefund;
+  const charts = {};
+
+  function currentRange() {
+    const v = datesEl.value;
+    const start = v?.start || bounds.start;
+    const end = v?.end || bounds.end;
+    const len = daysBetween(start, end);
+    let prevEnd = addDays(start, -1);
+    let prevStart = addDays(start, -len);
+    if (parse(prevStart) < parse(bounds.start)) {
+      prevStart = bounds.start;
+      prevEnd = addDays(bounds.start, len - 1);
+    }
+    return { start, end, len, prevStart, prevEnd };
+  }
+  function filterRows(start, end) {
+    const f = scope.value;
+    return rows.filter(r =>
+      r.date >= start && r.date <= end &&
+      (!f.region || r.region === f.region) &&
+      (!f.channel || r.channel === f.channel));
+  }
+
+  function renderKpis() {
+    const { start, end, prevStart, prevEnd } = currentRange();
+    const cur = filterRows(start, end);
+    const prev = filterRows(prevStart, prevEnd);
+    const metrics = (list) => {
+      const revenue = sum(list, "revenue");
+      const orders = sum(list, "orders");
+      const refunds = sum(list, "refunds");
+      return { revenue, orders, aov: orders ? revenue / orders : 0, net: revenue - refunds, refunds };
+    };
+    const a = metrics(cur), b = metrics(prev);
+    const delta = (x, y) => (y ? x / y - 1 : null);
+    const spark = (startDate, endDate, key) => {
+      const out = [];
+      for (let d = startDate; d <= endDate; d = addDays(d, 1)) {
+        const dayRows = rows.filter(r =>
+          r.date === d &&
+          (!scope.value.region || r.region === scope.value.region) &&
+          (!scope.value.channel || r.channel === scope.value.channel));
+        if (key === "aov") {
+          const o = sum(dayRows, "orders");
+          out.push(o ? sum(dayRows, "revenue") / o : null);
+        } else {
+          out.push(sum(dayRows, key));
+        }
+      }
+      return out;
+    };
+    const sparkRangeStart = addDays(end, -Math.min(29, daysBetween(start, end)) + 1);
+    const setMetric = (id, cfg) => { document.getElementById(id).config = cfg; };
+    setMetric("kpi-revenue", {
+      label: "总营收", value: a.revenue, unit: "元", maxDecimals: 2,
+      delta: delta(a.revenue, b.revenue), deltaLabel: "较前期", betterWhen: "up",
+      trendValues: spark(sparkRangeStart, end, "revenue"),
+    });
+    setMetric("kpi-orders", {
+      label: "总订单", value: a.orders, unit: "单", maxDecimals: 0,
+      delta: delta(a.orders, b.orders), deltaLabel: "较前期", betterWhen: "up",
+      trendValues: spark(sparkRangeStart, end, "orders"),
+    });
+    setMetric("kpi-aov", {
+      label: "平均客单价", value: a.aov, unit: "元", maxDecimals: 2,
+      delta: delta(a.aov, b.aov), deltaLabel: "较前期", betterWhen: "up",
+      trendValues: spark(sparkRangeStart, end, "aov"),
+    });
+    setMetric("kpi-net", {
+      label: "净营收", value: a.net, unit: "元", maxDecimals: 2,
+      delta: delta(a.net, b.net), deltaLabel: "较前期", betterWhen: "up",
+      trendValues: spark(sparkRangeStart, end, "net"),
+    });
+    document.getElementById("range-caption").textContent =
+      `${start} 至 ${end} · 共 ${daysBetween(start, end)} 天`;
+    return { cur, a, b };
+  }
+
+  async function renderTrend() {
+    const { start, end, prevStart, prevEnd, len } = currentRange();
+    const metric = trendMetric.value;
+    const keyName = metric === "revenue" ? "营收" : metric === "orders" ? "订单" : "客单价";
+    const curRows = filterRows(start, end);
+    const prevRows = filterRows(prevStart, prevEnd);
+    const breakdown = breakdownEl.value;
+    const days = [];
+    for (let d = start; d <= end; d = addDays(d, 1)) days.push(d);
+    const valOf = (list) => {
+      const rev = sum(list, "revenue"), ord = sum(list, "orders");
+      if (metric === "revenue") return rev;
+      if (metric === "orders") return ord;
+      return ord ? rev / ord : null;
+    };
+    const palette = VizCharts.tokens().series;
+    const series = [];
+    if (!breakdown) {
+      const curData = days.map(d => valOf(curRows.filter(r => r.date === d)));
+      const prevDays = [];
+      for (let i = 0; i < len; i++) prevDays.push(addDays(prevStart, i));
+      const hasPrev = prevRows.length > 0;
+      const prevData = hasPrev ? prevDays.map(d => valOf(prevRows.filter(r => r.date === d))) : [];
+      series.push({
+        name: "本期", type: "line", smooth: 0.25, showSymbol: false, symbolSize: 6,
+        lineStyle: { width: 2.4, color: palette[0] }, itemStyle: { color: palette[0] },
+        areaStyle: { opacity: 0.1, color: palette[0] }, data: curData,
+        markPoint: { symbol: "circle", symbolSize: 8, itemStyle: { color: palette[0], borderColor: "var(--card)", borderWidth: 2 }, label: { show: true, position: "top", formatter: p => metric === "orders" ? fmtN(p.value) : metric === "aov" ? fmtC(p.value) : fmtC(p.value), color: "var(--foreground)", fontSize: 11 }, data: [{ type: "max" }] },
+      });
+      if (hasPrev) {
+        series.push({
+          name: "前期", type: "line", smooth: 0.25, showSymbol: false,
+          lineStyle: { width: 1.4, type: "dashed", color: palette[5] || "#9aa4b2", opacity: 0.8 },
+          itemStyle: { color: palette[5] || "#9aa4b2" }, data: prevData, z: 1,
+        });
+      }
+    } else {
+      const groups = breakdown === "region" ? regions : channels;
+      groups.forEach((g, idx) => {
+        if (scope.value[breakdown] && scope.value[breakdown] !== g) return;
+        const data = days.map(d => valOf(curRows.filter(r => r.date === d && r[breakdown] === g)));
+        series.push({
+          name: g, type: "line", stack: "total", smooth: 0.25, showSymbol: false,
+          lineStyle: { width: 1.6, color: palette[idx % palette.length] },
+          itemStyle: { color: palette[idx % palette.length] },
+          areaStyle: { opacity: 0.18, color: palette[idx % palette.length] }, data,
+        });
+      });
+    }
+    const opt = {
+      grid: { left: 8, right: 14, top: 44, bottom: 4, containLabel: true },
+      tooltip: { trigger: "axis", valueFormatter: v => v == null ? "—" : (metric === "orders" ? fmtN(v) : fmtC2(v)) },
+      legend: { top: 0, left: 0, data: series.map(s => s.name) },
+      xAxis: { type: "category", boundaryGap: false, data: days.map(d => d.slice(5)), axisLabel: { formatter: v => v.replace("-", "/"), hideOverlap: true } },
+      yAxis: { type: "value", axisLabel: { formatter: v => metric === "orders" ? fmtN(v) : VizCharts.fmt.compact(v), fontSize: 11 } },
+      series,
+    };
+    chartTrend = await VizCharts.mount(document.getElementById("trend-chart"), opt);
+  }
+
+  async function renderShare(curRows) {
+    const dim = shareDim.value;
+    const groups = dim === "region" ? regions : channels;
+    const palette = VizCharts.tokens().series;
+    const items = groups.map((g, idx) => ({
+      name: g,
+      value: sum(curRows.filter(r => r[dim] === g), "revenue"),
+      color: palette[idx % palette.length],
+    }));
+    const total = items.reduce((s, i) => s + i.value, 0);
+    document.getElementById("share-total").textContent = fmtC(total);
+    chartShare = await VizCharts.mount(document.getElementById("share-chart"), {
+      legend: { show: false },
+      tooltip: { trigger: "item", valueFormatter: v => fmtC2(v) },
+      series: [{
+        type: "pie", radius: ["58%", "82%"], center: ["50%", "50%"],
+        avoidLabelOverlap: true, itemStyle: { borderColor: "var(--card)", borderWidth: 2 },
+        label: { show: false }, labelLine: { show: false },
+        data: items.map((i, idx) => ({ name: i.name, value: i.value, itemStyle: { color: i.color } })),
+      }],
+    });
+    document.getElementById("share-legend").innerHTML = items
+      .sort((a, b) => b.value - a.value)
+      .map(i => `<div class="share-legend-row"><span class="swatch" style="--sw:${i.color}"></span><span>${i.name}</span><span class="num">${fmtC(i.value)}</span><span class="num">${total ? (i.value / total * 100).toFixed(1) : "0.0"}%</span></div>`)
+      .join("");
+  }
+
+  async function renderCompare(curRows) {
+    const palette = VizCharts.tokens().series;
+    const mode = compareMode.value;
+    const cats = regions.filter(r => !scope.value.region || scope.value.region === r);
+    const chs = channels.filter(c => !scope.value.channel || scope.value.channel === c);
+    const series = chs.map((ch, idx) => ({
+      name: ch, type: "bar",
+      stack: mode === "stack" ? "total" : undefined,
+      barMaxWidth: 34, itemStyle: { borderRadius: mode === "stack" ? (idx === chs.length - 1 ? [5, 5, 0, 0] : 0) : [5, 5, 0, 0] },
+      emphasis: { focus: "series" },
+      data: cats.map(rg => sum(curRows.filter(r => r.region === rg && r.channel === ch), "revenue")),
+    }));
+    chartCompare = await VizCharts.mount(document.getElementById("compare-chart"), {
+      color: palette,
+      grid: { left: 8, right: 12, top: 42, bottom: 4, containLabel: true },
+      tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, valueFormatter: v => fmtC2(v) },
+      legend: { top: 0, left: 0 },
+      xAxis: { type: "category", data: cats, axisTick: { show: false } },
+      yAxis: { type: "value", axisLabel: { formatter: v => VizCharts.fmt.compact(v), fontSize: 11 } },
+      series,
+    });
+  }
+
+  async function renderRefund(curRows, a) {
+    const palette = VizCharts.tokens().series;
+    const rev = a.revenue, refund = a.refunds, net = a.net;
+    document.getElementById("refund-rate").textContent = `退款率 ${fmtPct(rev ? refund / rev : 0)}`;
+    const labels = ["总营收", "退款", "净营收"];
+    chartRefund = await VizCharts.mount(document.getElementById("refund-chart"), {
+      grid: { left: 8, right: 12, top: 42, bottom: 4, containLabel: true },
+      tooltip: {
+        trigger: "axis", axisPointer: { type: "shadow" },
+        formatter: (params) => {
+          const i = params[0]?.dataIndex ?? 0;
+          const vals = [rev, refund, net];
+          const notes = ["总营收", "退款（扣减）", "净营收"];
+          return `${labels[i]}<br>${notes[i]}：${fmtC2(vals[i])}`;
+        },
+      },
+      xAxis: { type: "category", data: labels, axisTick: { show: false } },
+      yAxis: { type: "value", axisLabel: { formatter: v => VizCharts.fmt.compact(v), fontSize: 11 } },
+      series: [
+        { type: "bar", stack: "wf", silent: true, itemStyle: { color: "transparent" }, data: [0, net, 0], barMaxWidth: 54 },
+        {
+          type: "bar", stack: "wf", barMaxWidth: 54,
+          label: { show: true, position: "top", color: "var(--foreground)", fontSize: 11, formatter: p => p.value ? fmtC(p.value) : "" },
+          data: [
+            { value: rev, itemStyle: { color: palette[0], borderRadius: [5, 5, 0, 0] } },
+            { value: refund, itemStyle: { color: "var(--red)", borderRadius: [5, 5, 0, 0] } },
+            { value: net, itemStyle: { color: palette[4] || palette[0], borderRadius: [5, 5, 0, 0] } },
+          ],
+        },
+      ],
+    });
+  }
+
+  function renderTable(curRows) {
+    const table = document.getElementById("records");
+    table.config = {
+      columns: [
+        { field: "date", label: "日期", nowrap: true },
+        { field: "region", label: "区域" },
+        { field: "channel", label: "渠道" },
+        { field: "orders", label: "订单", decimals: 0 },
+        { field: "revenue", label: "营收(元)", decimals: 2 },
+        { field: "refunds", label: "退款(元)", decimals: 2 },
+        { field: "net", label: "净营收(元)", decimals: 2 },
+      ],
+      rows: curRows.map(r => ({ ...r, net: r.revenue - r.refunds })),
+      rowKey: "id", pageSize: 10,
+    };
+  }
+
+  async function renderAll() {
+    const { cur, a } = renderKpis();
+    await Promise.all([renderTrend(), renderShare(cur), renderCompare(cur), renderRefund(cur, a)]);
+    renderTable(cur);
+  }
+
+  document.getElementById("records").addEventListener("row-select", (e) => {
+    const r = e.detail.row;
+    document.getElementById("row-detail").textContent =
+      `${r.date} · ${r.region} · ${r.channel} — 订单 ${fmtN(r.orders)} 单，营收 ${fmtC2(r.revenue)}，退款 ${fmtC2(r.refunds)}，净营收 ${fmtC2(r.revenue - r.refunds)}`;
+  });
+  datesEl.addEventListener("change", renderAll);
+  scope.addEventListener("change", renderAll);
+  trendMetric.addEventListener("change", renderTrend);
+  shareDim.addEventListener("change", () => renderShare(filterRows(currentRange().start, currentRange().end)));
+  compareMode.addEventListener("change", () => renderCompare(filterRows(currentRange().start, currentRange().end)));
+  breakdownEl.addEventListener("change", renderTrend);
+  await renderAll();
+</script>

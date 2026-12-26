@@ -3,3 +3,4 @@ CHANGELOG.local.md
 assets/*.css
 assets/*.js
 references/widgets/*.md
+templates/*.html
