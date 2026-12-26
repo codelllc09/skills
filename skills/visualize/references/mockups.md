@@ -1,0 +1,77 @@
+# UI mockup
+
+- 同一组件/屏幕有多个设计方案时读「变体轮播」，即使用户没要设计控件；不建议在页面里自动打开设计面板。
+- 有帮助时主动给几个经过选择的设计备选，不需用户先开口；用 `Tweak` 绑定有用选项。普通 mockup 交互保持本地；图表、解释器、模拟器不要加设计控件。
+- 使用对话里已有的产品/平台上下文；不要去搜项目文件来画 mockup。匹配产品的 chrome、导航、排版、颜色与内容；拿不到设计时按平台与需求推断。
+- **mockup 内部绝不用可视化运行时类/变量**（如 `--card`、`--font-size-base`、`.card`、`.btn`）；定义根作用域的产品专用颜色、字体、表面与控件。只有外层预览面可用运行时 token。
+- 让周边对话表面保持透明（或 `.viz-dotted-background` 点阵预览底）；产品窗口、卡片、菜单、弹层用不透明背景；叠层盖在产品内容上。
+- 跟随宿主亮/暗外观：产品专用颜色用 `light-dark(<light>, <dark>)`，除非要求固定主题。
+- **内嵌 mockup**：把组件、对话框、小功能或移动屏框成紧凑产品面；外层预览区/轮播根加 `.viz-dotted-background`（仅预览面，产品 UI 内不用）。
+- **整页 mockup**：桌面窗口、应用外壳或整页全宽渲染，不加额外的可视化卡片。
+- 应用级导航/选择器放应用 chrome，局部控件放组件内；单选项不显示选择器；展示真实状态，不编造仪表盘、填充卡片或超大图标。
+
+## 变体轮播
+
+- 一次只显示一个完整设计；各设计在布局与交互上要有实质不同，不只是换色；用户明确要求并排比较时才并排。
+- 用一个 `.viz-carousel` 根（带 `aria-label`），直接子级每个设计一个 `section[data-variant]`，`data-variant` 用唯一短名称；只显示第一个，其余 `hidden`。
+- 运行时生成上一/下一按钮、计数与命名选择器，切换时保留各变体 DOM 与本地状态；**不要写轮播 JS、导航标记或 CSS**。
+- 轮播放在产品样式之外；产品专用样式放各变体内。轮播底部会预留控件空间；各变体给相同响应式高度（按最高设计）避免切换跳动；窄屏增高或重排，不能裁切。
+- 名称不带数字/序号前缀（用 `Compact` 而不是 `01 · Compact`）；轮播本身已显示计数；不要在新变体可见时主动播报反馈或触发动画/音频。
+- 其他语言在根上设 `data-previous-label` / `data-next-label`；计数和名称自动更新；导航是本地交互，不持久化、不提交给模型。
+
+```html
+<div class="viz-carousel" aria-label="音乐播放器设计">
+  <section data-variant="Minimal" aria-label="极简播放器">
+    <!-- 完整可交互播放器，产品专用样式 -->
+  </section>
+  <section data-variant="Editorial" aria-label="杂志式播放器" hidden>
+    <!-- 布局与交互不同的另一设计 -->
+  </section>
+  <section data-variant="Studio" aria-label="工作室播放器" hidden>
+    <!-- 第三个设计 -->
+  </section>
+</div>
+```
+
+## 设计控件（Tweak）
+
+运行时提供 `globalThis.Tweak`，把控件绑定到对象属性，并自动生成悬浮的 Design 面板（开关、重置、预览、提交式重置都在页内完成）。不要 import 其它 Tweak 脚本，不自己造面板或回调 ID。
+
+先渲染初始状态，再用可选 helper 守卫，保证独立打开时也能用：
+
+```js
+const state = { radius: 18, accent: "#7c3aed", playing: true };
+const player = document.getElementById("music-player");
+
+function render() {
+  player.style.borderRadius = `${state.radius}px`;
+  player.style.setProperty("--player-accent", state.accent);
+  player.querySelector("button").textContent = state.playing ? "暂停" : "播放";
+}
+render();
+
+if (globalThis.Tweak) {
+  const tweak = new Tweak({ container: player, onChange: render });
+  tweak.addSlider(state, "radius", { label: "圆角", min: 0, max: 40, unit: "px" });
+  tweak.addColorPicker(state, "accent", { label: "主色", reference: "--player-accent" });
+  tweak.addToggle(state, "playing", { label: "播放中" });
+}
+```
+
+- 给每个组件一个有描述性的 `aria-label` 作为分组标题；每个独立可编辑元素各用一个 `Tweak` 实例；保持注册的元素存活，在 `onChange` 更新其样式/后代而不是替换它。
+- 变体轮播中，把 `Tweak` 绑到每个变体内部独立可编辑的组件，并用匹配的 `aria-label`；面板显示当前可见变体的控件，切换设计时保留编辑；绑在变体外的控件对所有设计生效（共享设置）。不要再加一个选择当前变体的 Tweak 下拉。
+- API：
+  - `addSlider(object, property, { min, max, step = 1, unit?, label?, reference? })` 绑定数字；`unit` 是标签里的显示单位，不进数值。
+  - `addColorPicker(object, property, { label?, reference? })` 绑定 `#rrggbb` 字符串。
+  - `addToggle(object, property, { label?, reference? })` 绑定布尔。
+  - `addSelect(object, property, { options, label?, reference? })` 绑定字符串；options 可为字符串或 `{ label, value }`。
+- helper 在调 `onChange` 前更新对象属性（重置与原预览也一样）；`onChange` 必须是本地确定性渲染函数，不做网络写入或不可逆动作；初始值就是当前 mock 状态。
+- 每个组件最多 12 个控件，每个 select 最多 12 个选项；可选 `reference` 提示标识 token 或状态属性（如 `--player-accent`、`player.radius`），只用 `_ - . / : @ $ #`。
+- 移除组件前调用 `tweak.dispose()` 清理注册。
+
+## 质量标准
+
+- 显示真实状态而不是占位灰卡；按钮、输入用原生控件 + 产品风格；输入要有可见标签；错误/加载/空态真实可辨。
+- 窄到 320px 重排；不横向溢出；文本不截断关键动作（截断时补 `title`/`data-tooltip` 说明，mockup 外部）。
+- 亮/暗两套都检查对比度与不透明表面；不用假装饰边框、渐变堆叠、发光。
+- 不伪造产品截图；要可检视的 UI 时用真实 HTML/CSS。

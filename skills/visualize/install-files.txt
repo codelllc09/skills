@@ -1,4 +1,5 @@
 NOTICE.md
 CHANGELOG.local.md
-lanes/*.md
-lanes/*.json
+assets/*.css
+assets/*.js
+references/widgets/*.md

@@ -9,7 +9,7 @@ import { bashOk, root, run } from "./helpers.mjs";
 const py = ["python3", "python"].find(cmd => run(cmd, ["-V"]).status === 0);
 const src = path.join(root, "skills", "visualize");
 
-test("visualize ships the lanes and license without creating an environment", {
+test("visualize ships the skill and license without creating an environment", {
 	skip: bashOk && py ? false : "needs Bash and Python",
 }, t => {
 	const config = parse(readFileSync(path.join(root, "skills.yaml"), "utf8"));
@@ -28,11 +28,28 @@ test("visualize ships the lanes and license without creating an environment", {
 			assert.deepEqual(readFileSync(path.join(dest, file)), readFileSync(path.join(src, file)), file);
 		}
 	}
-	writeFileSync(path.join(cwd, "fragment.html"), '<div id="example">plot</div>');
+	assert.ok(existsSync(path.join(dest, "assets", "runtime.css")));
+	assert.ok(existsSync(path.join(dest, "assets", "runtime.js")));
+	assert.ok(existsSync(path.join(dest, "references", "widgets", "calendar.md")));
+
+	writeFileSync(path.join(cwd, "fragment.html"), '<div id="example"><p id="lead">plot</p></div>');
+	const checked = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "fragment.html", "--check"], { cwd, env });
+	assert.equal(checked.status, 0, checked.stderr);
 	const html = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "fragment.html", "out.html"], { cwd, env });
 	assert.equal(html.status, 0, html.stderr);
-	assert.match(readFileSync(path.join(cwd, "out.html"), "utf8"), /<iframe\b/);
+	const page = readFileSync(path.join(cwd, "out.html"), "utf8");
+	assert.match(page, /<div id="example">/);
+	assert.match(page, /viz-carousel/);
+	assert.doesNotMatch(page, /<iframe\b/);
 	assert.equal(existsSync(path.join(dest, ".venv")), false);
+
+	writeFileSync(path.join(cwd, "bad.html"), '<!doctype html><html><body><div id="a"></div></body></html>');
+	const badDoc = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "bad.html", "--check"], { cwd, env });
+	assert.notEqual(badDoc.status, 0);
+	writeFileSync(path.join(cwd, "bad.html"), '<div id="a"><span id="a"></span><p id="missing-ref"></p></div><script>document.getElementById("nope")</script>');
+	const badRef = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "bad.html", "--check"], { cwd, env });
+	assert.notEqual(badRef.status, 0);
+	assert.match(badRef.stderr, /duplicate id|missing id/);
 
 	for (const pattern of ["../outside", ".venv/*", "vendor/**/*.py"]) {
 		writeFileSync(path.join(dest, "install-files.txt"), pattern);
@@ -43,7 +60,12 @@ test("visualize ships the lanes and license without creating an environment", {
 	}
 });
 
-test("visualize dependency groups and interpreter isolation", { skip: py ? false : "needs Python" }, () => {
+test("visualize runtime is valid JavaScript", { skip: run("node", ["-v"]).status === 0 ? false : "needs node" }, () => {
+	const result = run("node", ["--check", path.join(src, "assets", "runtime.js")]);
+	assert.equal(result.status, 0, result.stderr);
+});
+
+test("visualize launcher commands and interpreter isolation", { skip: py ? false : "needs Python" }, () => {
 	const result = run(py, ["-IB", path.join(root, "tests", "visualize.py")]);
 	assert.equal(result.status, 0, result.stderr);
 });

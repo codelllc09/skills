@@ -1,0 +1,1625 @@
+/* visualize runtime: theme widgets, tooltips, carousel, controls, Tweak, charts helpers. MIT. */
+(() => {
+  "use strict";
+
+  const series = i => `var(--viz-series-${((i - 1) % 6) + 1})`;
+  const hashColor = value => {
+    let h = 0;
+    for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    return series((h % 6) + 1);
+  };
+  const esc = value =>
+    String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmtNum = (n, digits = 0) =>
+    Number.isFinite(n) ? new Intl.NumberFormat(undefined, { maximumFractionDigits: digits }).format(n) : "—";
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+  // ---------------------------------------------------------------- state shim
+  const stateKey = "visualize:" + location.pathname + location.search;
+  let memoryState = null;
+  const loadState = () => {
+    try {
+      const raw = localStorage.getItem(stateKey);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return memoryState;
+    }
+  };
+  const saveState = value => {
+    memoryState = value;
+    try {
+      if (value == null) localStorage.removeItem(stateKey);
+      else localStorage.setItem(stateKey, JSON.stringify(value));
+    } catch {
+      /* opaque origin or storage disabled: keep in memory */
+    }
+  };
+  if (!globalThis.openai) {
+    const initial = loadState();
+    globalThis.openai = {
+      widgetState: initial,
+      setWidgetState(next) {
+        this.widgetState = next;
+        saveState(next);
+        document.dispatchEvent(new CustomEvent("openai:set_globals", {
+          detail: { globals: { widgetState: next } },
+        }));
+        return Promise.resolve();
+      },
+      sendFollowUpMessage() {
+        return Promise.resolve();
+      },
+    };
+  }
+  /** Read persisted state for a fragment; returns null when absent. */
+  globalThis.visualizeState = {
+    get: () => globalThis.openai?.widgetState ?? null,
+    set(next) {
+      saveState(next);
+      if (globalThis.openai) globalThis.openai.widgetState = next;
+      return Promise.resolve();
+    },
+  };
+
+  // ---------------------------------------------------------------- icons
+  const ICON_SRC = "https://cdn.jsdelivr.net/npm/lucide@1.17.0/dist/umd/lucide.min.js";
+  let iconLoading = null;
+  const loadIcons = () => {
+    if (globalThis.lucide) return Promise.resolve(globalThis.lucide);
+    if (!iconLoading) {
+      iconLoading = new Promise(resolve => {
+        const s = document.createElement("script");
+        s.src = ICON_SRC;
+        s.async = true;
+        s.onload = () => {
+          globalThis.lucide?.createIcons({ attrs: { width: 16, height: 16 } });
+          resolve(globalThis.lucide);
+        };
+        s.onerror = () => resolve(null);
+        document.head.append(s);
+      });
+    }
+    return iconLoading;
+  };
+  globalThis.vizRefreshIcons = () => {
+    if (globalThis.lucide) {
+      globalThis.lucide.createIcons({ attrs: { width: 16, height: 16 } });
+      return Promise.resolve(globalThis.lucide);
+    }
+    return loadIcons();
+  };
+  const scanIcons = () => {
+    if (document.querySelector("[data-lucide]")) loadIcons();
+  };
+
+  // ---------------------------------------------------------------- tooltips
+  const tooltipPlacement = new Set(["top", "right", "bottom", "left"]);
+  let tooltipEl = null;
+  let activeTip = null;
+  let pinnedTip = null;
+  const tipId = "viz-tooltip-" + Math.random().toString(36).slice(2);
+  const getTip = () => {
+    if (!tooltipEl) {
+      tooltipEl = document.createElement("div");
+      tooltipEl.className = "tooltip";
+      tooltipEl.id = tipId;
+      tooltipEl.setAttribute("role", "tooltip");
+      document.body.append(tooltipEl);
+    }
+    return tooltipEl;
+  };
+  const setDescribed = (trigger, on) => {
+    const ids = new Set((trigger.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
+    if (on) ids.add(tipId);
+    else ids.delete(tipId);
+    if (ids.size) trigger.setAttribute("aria-describedby", [...ids].join(" "));
+    else trigger.removeAttribute("aria-describedby");
+  };
+  const placeTip = trigger => {
+    const tip = getTip();
+    const content = (trigger.getAttribute("data-tooltip") || "").trim();
+    if (!content) return;
+    tip.textContent = content;
+    tip.hidden = false;
+    const r = trigger.getBoundingClientRect();
+    const t = tip.getBoundingClientRect();
+    let place = trigger.getAttribute("data-tooltip-placement") || "top";
+    if (!tooltipPlacement.has(place)) place = "top";
+    const gap = 6;
+    let x, y;
+    if (place === "top") { x = r.left + r.width / 2 - t.width / 2; y = r.top - t.height - gap; }
+    else if (place === "bottom") { x = r.left + r.width / 2 - t.width / 2; y = r.bottom + gap; }
+    else if (place === "left") { x = r.left - t.width - gap; y = r.top + r.height / 2 - t.height / 2; }
+    else { x = r.right + gap; y = r.top + r.height / 2 - t.height / 2; }
+    x = clamp(x, 8, window.innerWidth - t.width - 8);
+    y = clamp(y, 8, window.innerHeight - t.height - 8);
+    tip.style.left = x + "px";
+    tip.style.top = y + "px";
+  };
+  const showTip = trigger => {
+    if (!trigger || activeTip === trigger) return;
+    hideTip();
+    if (!(trigger.getAttribute("data-tooltip") || "").trim()) return;
+    activeTip = trigger;
+    setDescribed(trigger, true);
+    placeTip(trigger);
+  };
+  const hideTip = () => {
+    if (!activeTip) return;
+    setDescribed(activeTip, false);
+    activeTip = null;
+    if (tooltipEl) tooltipEl.hidden = true;
+  };
+  const tipTrigger = target =>
+    target instanceof Element ? target.closest("[data-tooltip]") : null;
+  document.addEventListener("pointerover", e => {
+    if (e.pointerType === "touch") return;
+    const trigger = tipTrigger(e.target);
+    if (trigger) showTip(trigger);
+  });
+  document.addEventListener("pointerout", e => {
+    if (pinnedTip) return;
+    const trigger = tipTrigger(e.target);
+    if (trigger && !trigger.contains(e.relatedTarget)) hideTip();
+  });
+  document.addEventListener("focusin", e => {
+    const trigger = tipTrigger(e.target);
+    if (trigger) showTip(trigger);
+  });
+  document.addEventListener("focusout", () => { if (!pinnedTip) hideTip(); });
+  document.addEventListener("click", e => {
+    const trigger = tipTrigger(e.target);
+    if (trigger) {
+      if (pinnedTip === trigger) { pinnedTip = null; hideTip(); }
+      else { pinnedTip = trigger; showTip(trigger); }
+    } else if (pinnedTip) { pinnedTip = null; hideTip(); }
+  });
+  window.addEventListener("scroll", () => hideTip(), true);
+  window.addEventListener("resize", () => hideTip());
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && activeTip) { pinnedTip = null; hideTip(); }
+  });
+
+  // ---------------------------------------------------------------- tabs
+  const tabDisabled = ":disabled,[aria-disabled='true']";
+  const selectTab = tab => {
+    const list = tab.closest("[role='tablist']");
+    if (!list) return;
+    const panelId = tab.getAttribute("aria-controls");
+    for (const candidate of list.querySelectorAll("[role='tab']")) {
+      const active = candidate === tab;
+      candidate.classList.toggle("active", active);
+      candidate.setAttribute("aria-selected", String(active));
+      const id = candidate.getAttribute("aria-controls");
+      const panel = id && document.getElementById(id);
+      if (panel) {
+        panel.hidden = id !== panelId;
+        if (!panel.hidden && candidate.id) panel.setAttribute("aria-labelledby", candidate.id);
+      }
+    }
+  };
+  const tabFromEvent = e => {
+    if (e.defaultPrevented) return;
+    const tab = e.target instanceof Element ? e.target.closest(".nav[role='tablist'] [role='tab']") : null;
+    if (!tab || tab.matches(tabDisabled)) return;
+    if (e.type === "click") { selectTab(tab); return; }
+    const tabs = [...tab.closest("[role='tablist']").querySelectorAll("[role='tab']")].filter(t => !t.matches(tabDisabled));
+    const current = tabs.indexOf(tab);
+    let next;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (current + 1) % tabs.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (current + tabs.length - 1) % tabs.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = tabs.length - 1;
+    else return;
+    e.preventDefault();
+    tabs[next].focus();
+    selectTab(tabs[next]);
+  };
+  document.addEventListener("click", tabFromEvent);
+  document.addEventListener("keydown", tabFromEvent);
+  const initTabs = () => {
+    for (const list of document.querySelectorAll(".nav[role='tablist']")) {
+      const selected = list.querySelector("[role='tab'][aria-selected='true']") ||
+        list.querySelector("[role='tab'].active") || list.querySelector("[role='tab']");
+      if (selected) selectTab(selected);
+    }
+  };
+
+  // ---------------------------------------------------------------- carousel
+  const chevron = (dir) =>
+    `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="${dir < 0 ? "M10 3.5 5.5 8l4.5 4.5" : "M6 3.5 10.5 8 6 12.5"}" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const initCarousel = root => {
+    if (root.dataset.vizCarouselReady) return;
+    const panels = [...root.querySelectorAll(":scope > [data-variant]")];
+    if (!panels.length) return;
+    root.dataset.vizCarouselReady = "1";
+    root.setAttribute("role", "group");
+    panels.forEach((panel, i) => {
+      panel.hidden = i !== 0;
+      panel.setAttribute("role", "group");
+      if (!panel.hasAttribute("aria-label")) panel.setAttribute("aria-label", panel.dataset.variant || `Variant ${i + 1}`);
+    });
+    root.dataset.activeVariant = panels[0].dataset.variant || "";
+    if (panels.length === 1) return;
+    const controls = document.createElement("div");
+    controls.className = "viz-carousel-controls";
+    controls.innerHTML =
+      `<button type="button" class="viz-carousel-prev" aria-label="${esc(root.dataset.previousLabel || "Previous variant")}">${chevron(-1)}</button>` +
+      `<span class="viz-carousel-count tabular-nums"></span>` +
+      `<select class="viz-carousel-select" aria-label="${esc(root.getAttribute("aria-label") || "Variants")}"></select>` +
+      `<button type="button" class="viz-carousel-next" aria-label="${esc(root.dataset.nextLabel || "Next variant")}">${chevron(1)}</button>`;
+    const prev = controls.querySelector(".viz-carousel-prev");
+    const next = controls.querySelector(".viz-carousel-next");
+    const count = controls.querySelector(".viz-carousel-count");
+    const select = controls.querySelector(".viz-carousel-select");
+    panels.forEach((panel, i) => {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = panel.dataset.variant || `Variant ${i + 1}`;
+      select.append(opt);
+    });
+    const status = document.createElement("span");
+    status.className = "sr-only";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    let active = 0;
+    const show = index => {
+      active = (index + panels.length) % panels.length;
+      panels.forEach((panel, i) => { panel.hidden = i !== active; });
+      root.dataset.activeVariant = panels[active].dataset.variant || "";
+      count.textContent = `${active + 1} / ${panels.length}`;
+      select.value = String(active);
+      status.textContent = `${active + 1} / ${panels.length}: ${panels[active].dataset.variant || ""}`;
+    };
+    prev.addEventListener("click", () => show(active - 1));
+    next.addEventListener("click", () => show(active + 1));
+    select.addEventListener("change", () => show(Number(select.value)));
+    root.append(controls, status);
+    show(0);
+  };
+
+  // ---------------------------------------------------------------- Tweak
+  const tweakGroups = new Set();
+  let tweakRoot = null;
+  let tweakPanelOpen = false;
+  const renderTweaks = () => {
+    if (!tweakGroups.size) {
+      tweakRoot?.remove();
+      tweakRoot = null;
+      return;
+    }
+    if (!tweakRoot) {
+      tweakRoot = document.createElement("div");
+      tweakRoot.className = "viz-tweaks-root";
+      tweakRoot.innerHTML =
+        `<div class="viz-tweaks-panel" hidden></div>` +
+        `<button type="button" class="btn btn-sm viz-tweaks-toggle" aria-expanded="false">Design</button>`;
+      document.body.append(tweakRoot);
+      const toggle = tweakRoot.querySelector(".viz-tweaks-toggle");
+      toggle.addEventListener("click", () => {
+        tweakPanelOpen = !tweakPanelOpen;
+        toggle.setAttribute("aria-expanded", String(tweakPanelOpen));
+        renderTweaks();
+      });
+    }
+    const panel = tweakRoot.querySelector(".viz-tweaks-panel");
+    panel.hidden = !tweakPanelOpen;
+    if (!tweakPanelOpen) return;
+    panel.replaceChildren();
+    for (const group of tweakGroups) {
+      if (!group.container?.isConnected) continue;
+      const section = document.createElement("div");
+      section.className = "viz-tweaks-group";
+      const hd = document.createElement("h4");
+      hd.textContent = group.container.getAttribute("aria-label") || group.container.id || "Mockup";
+      section.append(hd);
+      for (const binding of group.bindings) {
+        const row = document.createElement("label");
+        row.className = "viz-tweak";
+        const name = document.createElement("span");
+        name.textContent = binding.label;
+        row.append(name);
+        const fire = () => {
+          try { group.onChange?.(); } catch (e) { console.error(e); }
+          if (binding.type !== "range") return;
+        };
+        if (binding.type === "range") {
+          const input = document.createElement("input");
+          input.type = "range";
+          input.min = binding.min;
+          input.max = binding.max;
+          input.step = binding.step;
+          input.value = binding.object[binding.property];
+          const out = document.createElement("output");
+          out.textContent = `${input.value}${binding.unit || ""}`;
+          input.addEventListener("input", () => {
+            binding.object[binding.property] = input.valueAsNumber;
+            out.textContent = `${input.value}${binding.unit || ""}`;
+            fire();
+          });
+          row.append(out, input);
+          input.style.gridColumn = "1 / -1";
+        } else if (binding.type === "color") {
+          const input = document.createElement("input");
+          input.type = "color";
+          input.value = /^#[0-9a-f]{6}$/i.test(binding.object[binding.property]) ? binding.object[binding.property] : "#000000";
+          input.addEventListener("input", () => { binding.object[binding.property] = input.value; fire(); });
+          row.append(input);
+        } else if (binding.type === "toggle") {
+          const input = document.createElement("input");
+          input.type = "checkbox";
+          input.checked = Boolean(binding.object[binding.property]);
+          input.addEventListener("change", () => { binding.object[binding.property] = input.checked; fire(); });
+          row.append(input);
+        } else if (binding.type === "select") {
+          const select = document.createElement("select");
+          select.className = "form-select";
+          for (const option of binding.options) {
+            const o = document.createElement("option");
+            const value = typeof option === "object" ? option.value : option;
+            o.value = value;
+            o.textContent = typeof option === "object" ? (option.label ?? value) : option;
+            select.append(o);
+          }
+          select.value = binding.object[binding.property];
+          select.addEventListener("change", () => { binding.object[binding.property] = select.value; fire(); });
+          row.append(select);
+        }
+        section.append(row);
+      }
+      panel.append(section);
+    }
+    const actions = document.createElement("div");
+    actions.className = "viz-tweaks-actions";
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "btn btn-sm";
+    reset.textContent = "Reset";
+    reset.addEventListener("click", () => {
+      for (const group of tweakGroups) {
+        for (const b of group.bindings) b.object[b.property] = b.initial;
+        try { group.onChange?.(); } catch (e) { console.error(e); }
+      }
+      renderTweaks();
+    });
+    actions.append(reset);
+    panel.append(actions);
+  };
+  class Tweak {
+    constructor({ container, onChange } = {}) {
+      this.container = container;
+      this.onChange = onChange;
+      this.bindings = [];
+      this.supported = true;
+      this.disposed = false;
+      tweakGroups.add(this);
+    }
+    _add(type, object, property, options = {}) {
+      if (this.bindings.length >= 12) throw new RangeError("Tweak supports at most 12 controls per component");
+      const binding = { type, object, property, initial: object[property], ...options };
+      this.bindings.push(binding);
+      renderTweaks();
+      return this;
+    }
+    addSlider(object, property, options = {}) {
+      return this._add("range", object, property, {
+        min: options.min ?? 0, max: options.max ?? 100, step: options.step ?? 1,
+        unit: options.unit ?? "", label: options.label ?? property,
+      });
+    }
+    addColorPicker(object, property, options = {}) {
+      return this._add("color", object, property, { label: options.label ?? property });
+    }
+    addToggle(object, property, options = {}) {
+      return this._add("toggle", object, property, { label: options.label ?? property });
+    }
+    addSelect(object, property, options = {}) {
+      return this._add("select", object, property, { options: options.options || [], label: options.label ?? property });
+    }
+    dispose() {
+      this.disposed = true;
+      tweakGroups.delete(this);
+      renderTweaks();
+    }
+  }
+  globalThis.Tweak = Tweak;
+
+  // ---------------------------------------------------------------- dash-date-range
+  const DAY = 86400000;
+  const parseISO = s => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ""));
+    return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : null;
+  };
+  const isoOf = t => new Date(t).toISOString().slice(0, 10);
+  const addDays = (s, n) => isoOf(parseISO(s) + n * DAY);
+  const rangeDays = (start, end) => Math.max(1, Math.round((parseISO(end) - parseISO(start)) / DAY) + 1);
+  class DashDateRange extends HTMLElement {
+    connectedCallback() { this._connect?.(); }
+    disconnectedCallback() { this._disconnect?.(); }
+    get bounds() { return this._bounds || null; }
+    set bounds(v) {
+      this._bounds = v && parseISO(v.start) && parseISO(v.end) ? { start: v.start, end: v.end } : null;
+      if (this.isConnected) this._render();
+    }
+    get value() { return this._value; }
+    set value(v) {
+      this._value = v && parseISO(v.start) && parseISO(v.end) ? { start: v.start, end: v.end } : null;
+      if (this.isConnected) this._render();
+    }
+    _defaultRange() {
+      if (!this._bounds) return null;
+      const raw = (this.getAttribute("default-range") || "14d").trim().toLowerCase();
+      if (raw === "all" || raw === "max") return { ...this._bounds };
+      const m = /^(\d+)\s*d$/.exec(raw);
+      const n = m ? Math.max(1, Number(m[1])) : 14;
+      const start = addDays(this._bounds.end, -(n - 1));
+      return { start: parseISO(start) < parseISO(this._bounds.start) ? this._bounds.start : start, end: this._bounds.end };
+    }
+    _connect() {
+      if (this._wired) return;
+      this._wired = true;
+      if (this._value === undefined) this._value = this._defaultRange();
+      this.addEventListener("click", e => {
+        const preset = e.target.closest?.("[data-preset]");
+        if (!preset || !this._bounds) return;
+        const raw = preset.dataset.preset;
+        if (raw === "all") this._value = { ...this._bounds };
+        else {
+          const n = Number(raw);
+          const start = addDays(this._bounds.end, -(n - 1));
+          this._value = { start: parseISO(start) < parseISO(this._bounds.start) ? this._bounds.start : start, end: this._bounds.end };
+        }
+        this._render();
+        this.dispatchEvent(new CustomEvent("change", { detail: { value: this._value }, bubbles: true }));
+      });
+      this.addEventListener("click", e => {
+        const apply = e.target.closest?.("[data-apply]");
+        if (!apply || !this._bounds) return;
+        const startEl = this.querySelector("[data-start]");
+        const endEl = this.querySelector("[data-end]");
+        let start = parseISO(startEl?.value), end = parseISO(endEl?.value);
+        if (start == null || end == null) return;
+        if (start > end) [start, end] = [end, start];
+        const bs = parseISO(this._bounds.start), be = parseISO(this._bounds.end);
+        this._value = { start: isoOf(clamp(start, bs, be)), end: isoOf(clamp(end, bs, be)) };
+        this._render();
+        this.dispatchEvent(new CustomEvent("change", { detail: { value: this._value }, bubbles: true }));
+      });
+      this._render();
+    }
+    _render() {
+      if (!this.isConnected) return;
+      if (!this._bounds) { this.replaceChildren(); return; }
+      const value = this._value || this._defaultRange();
+      const presets = ["7", "14", "30", "all"];
+      this.innerHTML =
+        `<div class="range-presets" role="group" aria-label="Date range presets">` +
+        presets.map(p => {
+          const label = p === "all" ? "全部" : `${p} 天`;
+          const active = p !== "all" && value && rangeDays(value.start, value.end) === Number(p) && value.end === this._bounds.end;
+          return `<button type="button" class="btn btn-sm${active ? " btn-primary" : ""}" data-preset="${p}" aria-pressed="${active}">${label}</button>`;
+        }).join("") +
+        `</div>` +
+        `<label>开始<input class="form-control" type="date" data-start min="${esc(this._bounds.start)}" max="${esc(this._bounds.end)}" value="${esc(value?.start || this._bounds.start)}"></label>` +
+        `<label>结束<input class="form-control" type="date" data-end min="${esc(this._bounds.start)}" max="${esc(this._bounds.end)}" value="${esc(value?.end || this._bounds.end)}"></label>` +
+        `<button type="button" class="btn btn-sm" data-apply>应用</button>`;
+    }
+  }
+
+  // ---------------------------------------------------------------- dash-filters
+  class DashFilters extends HTMLElement {
+    connectedCallback() {
+      if (this._wired) return;
+      this._wired = true;
+      if (this._value === undefined) this._value = {};
+      this.addEventListener("change", e => {
+        const select = e.target.closest?.("select[data-filter]");
+        if (!select) return;
+        const id = select.dataset.filter;
+        const next = { ...this._value };
+        if (select.value === "") delete next[id];
+        else next[id] = select.value;
+        this._value = next;
+        this.dispatchEvent(new CustomEvent("change", { detail: { value: next }, bubbles: true }));
+      });
+      this._render();
+    }
+    get items() { return this._items || []; }
+    set items(v) { this._items = Array.isArray(v) ? v : []; this._render(); }
+    get value() { return this._value || {}; }
+    set value(v) { this._value = v && typeof v === "object" ? { ...v } : {}; this._render(); }
+    _render() {
+      if (!this.isConnected) return;
+      this.replaceChildren();
+      for (const item of this.items) {
+        const label = document.createElement("label");
+        label.textContent = item.label || item.id;
+        const select = document.createElement("select");
+        select.className = "form-select";
+        select.dataset.filter = item.id;
+        const all = document.createElement("option");
+        all.value = "";
+        all.textContent = "全部";
+        select.append(all);
+        for (const opt of item.options || []) {
+          const o = document.createElement("option");
+          const value = typeof opt === "object" ? opt.value : opt;
+          o.value = value;
+          o.textContent = typeof opt === "object" ? (opt.label ?? value) : opt;
+          select.append(o);
+        }
+        select.value = this._value?.[item.id] ?? "";
+        label.append(select);
+        this.append(label);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- dash-tabs
+  class DashTabs extends HTMLElement {
+    connectedCallback() {
+      if (this._wired) return;
+      this._wired = true;
+      this.addEventListener("click", e => {
+        const btn = e.target.closest?.("button[role='tab']");
+        if (!btn || btn.disabled) return;
+        this._select(btn.dataset.value, true);
+      });
+      this.addEventListener("keydown", e => {
+        const btn = e.target.closest?.("button[role='tab']");
+        if (!btn) return;
+        const buttons = [...this.querySelectorAll("button[role='tab']:not(:disabled)")];
+        const i = buttons.indexOf(btn);
+        let next;
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (i + 1) % buttons.length;
+        else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (i + buttons.length - 1) % buttons.length;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = buttons.length - 1;
+        else return;
+        e.preventDefault();
+        buttons[next].focus();
+        this._select(buttons[next].dataset.value, true);
+      });
+      this._render();
+    }
+    get items() { return this._items || []; }
+    set items(v) { this._items = Array.isArray(v) ? v : []; this._render(); }
+    get value() { return this._value; }
+    set value(v) { this._value = v; this._render(); }
+    _select(value, emit) {
+      if (this._value === value) return;
+      this._value = value;
+      this._render();
+      if (emit) this.dispatchEvent(new CustomEvent("change", { detail: { value }, bubbles: true }));
+    }
+    _render() {
+      if (!this.isConnected) return;
+      this.setAttribute("role", "tablist");
+      if (!this.hasAttribute("aria-label")) this.setAttribute("aria-label", "Views");
+      const items = this.items;
+      if (!items.length) return;
+      if (!items.some(item => item.value === this._value)) this._value = items[0].value;
+      this.innerHTML = items.map(item =>
+        `<button type="button" role="tab" data-value="${esc(item.value)}" aria-selected="${item.value === this._value}"${item.value === this._value ? ' class="active"' : ""} tabindex="${item.value === this._value ? 0 : -1}">${esc(item.label ?? item.value)}</button>`
+      ).join("");
+    }
+  }
+
+  // ---------------------------------------------------------------- dash-layout/block/metric/table
+  class DashBlock extends HTMLElement {
+    static get observedAttributes() { return ["heading", "span"]; }
+    connectedCallback() { this._sync(); }
+    attributeChangedCallback() { if (this.isConnected) this._sync(); }
+    _sync() {
+      const span = Number(this.getAttribute("span") || 12);
+      this.style.setProperty("--dash-span", String(Number.isFinite(span) && span > 0 ? span : 12));
+      const heading = this.getAttribute("heading");
+      let header = this.querySelector(":scope > .dash-block-header");
+      if (heading) {
+        if (!header) {
+          header = document.createElement("div");
+          header.className = "dash-block-header";
+          const h = document.createElement("h2");
+          header.append(h);
+          this.prepend(header);
+        }
+        const h = header.querySelector("h2");
+        if (h && h.textContent !== heading) h.textContent = heading;
+      } else if (header) {
+        header.remove();
+      }
+    }
+  }
+  class DashMetric extends HTMLElement {
+    get config() { return this._config || {}; }
+    set config(v) {
+      this._config = v && typeof v === "object" ? v : {};
+      this._render();
+    }
+    connectedCallback() { this._render(); }
+    _render() {
+      if (!this.isConnected) return;
+      const { value, trendValues, trendLabel } = this.config;
+      this.replaceChildren();
+      const v = document.createElement("div");
+      v.className = "dash-metric-value tabular-nums";
+      v.textContent = typeof value === "number" ? fmtNum(value) : String(value ?? "—");
+      this.append(v);
+      if (Array.isArray(trendValues) && trendValues.filter(Number.isFinite).length > 1) {
+        const pts = trendValues.map((x, i) => ({ x: i, y: Number.isFinite(x) ? x : null })).filter(p => p.y != null);
+        const min = Math.min(...pts.map(p => p.y)), max = Math.max(...pts.map(p => p.y));
+        const span = max - min || 1;
+        const W = 120, H = 30;
+        const d = pts.map((p, i) => `${i ? "L" : "M"}${(p.x / Math.max(1, trendValues.length - 1) * W).toFixed(1)} ${(H - 3 - ((p.y - min) / span) * (H - 6)).toFixed(1)}`).join(" ");
+        this.insertAdjacentHTML("beforeend",
+          `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(trendLabel || "Trend")}" preserveAspectRatio="none"><path d="${d}" fill="none" stroke="var(--viz-series-1)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`);
+        if (trendLabel) {
+          const lbl = document.createElement("span");
+          lbl.className = "text-small text-muted";
+          lbl.textContent = trendLabel;
+          this.append(lbl);
+        }
+      }
+    }
+  }
+  class DashTable extends HTMLElement {
+    get config() { return this._config || {}; }
+    set config(v) {
+      this._config = v && typeof v === "object" ? v : {};
+      this._render();
+    }
+    connectedCallback() { this._render(); }
+    _render() {
+      if (!this.isConnected) return;
+      const { columns = [], rows = [], rowKey } = this.config;
+      this._sort = this._sort || { field: null, dir: 1 };
+      const sorted = [...rows];
+      if (this._sort.field) {
+        const f = this._sort.field;
+        sorted.sort((a, b) => {
+          const av = a[f], bv = b[f];
+          if (av == null && bv == null) return 0;
+          if (av == null) return 1;
+          if (bv == null) return -1;
+          return (typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv))) * this._sort.dir;
+        });
+      }
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const tr = document.createElement("tr");
+      for (const col of columns) {
+        const th = document.createElement("th");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = col.label ?? col.field + (this._sort.field === col.field ? (this._sort.dir > 0 ? " ↑" : " ↓") : "");
+        btn.setAttribute("aria-sort", this._sort.field === col.field ? (this._sort.dir > 0 ? "ascending" : "descending") : "none");
+        btn.addEventListener("click", () => {
+          if (this._sort.field === col.field) this._sort.dir *= -1;
+          else this._sort = { field: col.field, dir: 1 };
+          this._render();
+        });
+        th.append(btn);
+        tr.append(th);
+      }
+      thead.append(tr);
+      const tbody = document.createElement("tbody");
+      sorted.forEach(row => {
+        const r = document.createElement("tr");
+        const key = rowKey != null ? String(row[rowKey]) : null;
+        if (key != null) {
+          r.dataset.rowKey = key;
+          if (key === this._selectedKey) r.setAttribute("aria-selected", "true");
+          r.addEventListener("click", () => {
+            this._selectedKey = key;
+            this._render();
+            this.dispatchEvent(new CustomEvent("row-select", { detail: { row, key: row[rowKey] }, bubbles: true }));
+          });
+        }
+        for (const col of columns) {
+          const td = document.createElement("td");
+          const v = row[col.field];
+          td.textContent = v == null ? "" : (typeof v === "number" ? fmtNum(v, 2) : String(v));
+          if (typeof v === "number") { td.classList.add("text-end"); }
+          r.append(td);
+        }
+        tbody.append(r);
+      });
+      table.append(thead, tbody);
+      this.replaceChildren(table);
+    }
+  }
+
+  // ---------------------------------------------------------------- calendar
+  const toneVar = tone => {
+    const map = { blue: "--blue", green: "--green", red: "--red", orange: "--orange", purple: "--purple", yellow: "--yellow" };
+    return `var(${map[tone] || "--blue"})`;
+  };
+  const parseHM = s => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || ""));
+    if (!m) return null;
+    const h = +m[1], mi = +m[2];
+    if (h === 24 && mi === 0) return 1440;
+    if (h > 23 || mi > 59) return null;
+    return h * 60 + mi;
+  };
+  const localDate = iso => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+    if (!m) return null;
+    const d = new Date(+m[1], +m[2] - 1, +m[3]);
+    return d.getMonth() === +m[2] - 1 && d.getDate() === +m[3] ? d : null;
+  };
+  const localISO = d =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const shiftDate = (iso, mode, delta) => {
+    const d = localDate(iso);
+    if (!d) return iso;
+    if (mode === "month") d.setMonth(d.getMonth() + delta);
+    else d.setDate(d.getDate() + delta * (mode === "week" ? 7 : 1));
+    return localISO(d);
+  };
+  class VizCalendar extends HTMLElement {
+    static get observedAttributes() { return ["date", "view", "start", "end", "time-zone", "now", "lang", "interactive", "empty-label", "events"]; }
+    connectedCallback() {
+      if (!this._wired) {
+        this._wired = true;
+        this._anchor = this.getAttribute("date") || localISO(new Date());
+        this.addEventListener("click", e => {
+          const nav = e.target.closest?.("[data-nav]");
+          if (nav) {
+            const mode = this.getAttribute("view") || "day";
+            if (nav.dataset.today) this._anchor = localISO(new Date());
+            else this._anchor = shiftDate(this._anchor, mode, Number(nav.dataset.nav) || 0);
+            this._render();
+            return;
+          }
+          const ev = e.target.closest?.(".cal-event, .cal-month-event");
+          if (ev && this.hasAttribute("interactive")) {
+            const idx = Number(ev.dataset.index);
+            for (const old of this.querySelectorAll("[aria-selected='true']")) old.setAttribute("aria-selected", "false");
+            ev.setAttribute("aria-selected", "true");
+            const evt = (this._eventsOn || []).find(item => item._index === idx) || this.events?.[idx];
+            if (evt) this.dispatchEvent(new CustomEvent("eventselect", { detail: { event: evt, index: idx }, bubbles: true }));
+          }
+        });
+      }
+      if (this.getAttribute("events") && this._events === undefined) {
+        try { this._events = JSON.parse(this.getAttribute("events")); } catch { this._events = []; }
+      }
+      if (this._config) this._applyConfig();
+      this._render();
+    }
+    attributeChangedCallback(name) {
+      if (!this.isConnected) return;
+      if (name === "date") { this._anchor = this.getAttribute("date") || localISO(new Date()); }
+      if (name === "events") {
+        try { this._events = JSON.parse(this.getAttribute("events") || "[]"); } catch { this._events = []; }
+      }
+      this._render();
+    }
+    get events() { return this._events ?? []; }
+    set events(v) { this._events = Array.isArray(v) ? v : []; this._render(); }
+    get config() { return this._config || {}; }
+    set config(v) { this._config = v && typeof v === "object" ? { ...v } : {}; this._applyConfig(); this._render(); }
+    _applyConfig() {
+      const c = this._config || {};
+      const map = {
+        date: "date", view: "view", start: "start", end: "end", now: "now",
+        timeZone: "time-zone", lang: "lang", emptyLabel: "empty-label",
+      };
+      for (const [key, attr] of Object.entries(map)) {
+        if (c[key] == null) this.removeAttribute(attr);
+        else this.setAttribute(attr, key === "interactive" ? "" : String(c[key]));
+      }
+      if ("interactive" in c) this.toggleAttribute("interactive", Boolean(c.interactive));
+      if ("events" in c) this._events = c.events;
+    }
+    _validEvents() {
+      const anchor = this._anchor;
+      const list = Array.isArray(this._events) ? this._events : [];
+      const out = [];
+      list.slice(0, 200).forEach((evt, index) => {
+        const start = parseHM(evt.start), end = parseHM(evt.end);
+        if (!evt || typeof evt.title !== "string" || start == null || end == null || end <= start) return;
+        out.push({ ...evt, date: evt.date || anchor, _start: start, _end: end, _index: index });
+      });
+      out.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+      return out;
+    }
+    _render() {
+      if (!this.isConnected) return;
+      const view = this.getAttribute("view") || "day";
+      const start = parseHM(this.getAttribute("start") || "09:00");
+      const endAttr = this.getAttribute("end") || "17:00";
+      const endRaw = parseHM(endAttr);
+      let startMin = start == null ? 540 : start;
+      let endMin = endRaw == null ? 1020 : endRaw;
+      if (endMin <= startMin) endMin = Math.min(1440, startMin + 60);
+      const lang = this.getAttribute("lang") || (typeof navigator !== "undefined" && navigator.language) || "en";
+      const events = this._validEvents();
+      this._eventsOn = events;
+      const anchor = this._anchor;
+      const today = localISO(new Date());
+      const dayFmt = new Intl.DateTimeFormat(lang, { weekday: "short", month: "short", day: "numeric" });
+      const monthFmt = new Intl.DateTimeFormat(lang, { year: "numeric", month: "long" });
+      const timeFmt = new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit" });
+      const hmToDate = hm => {
+        const [h, m] = hm.split(":").map(Number);
+        return timeFmt.format(new Date(2026, 0, 1, h % 24, m));
+      };
+      const tip = evt =>
+        `${evt.title}\n${evt.start}–${evt.end}${evt.detail ? "\n" + evt.detail : ""}${evt.date ? "\n" + evt.date : ""}`;
+      const eventEl = evt => {
+        const el = document.createElement("div");
+        el.className = "cal-event";
+        el.dataset.index = String(evt._index);
+        el.style.setProperty("--ev-tone", toneVar(evt.tone));
+        el.setAttribute("data-tooltip", tip(evt));
+        el.innerHTML = `<span>${esc(evt.title)}</span>` + (evt.video ? ' <span aria-label="video call">▣</span>' : "");
+        return el;
+      };
+      const emptyLabel = this.getAttribute("empty-label");
+      const root = document.createElement("div");
+      root.className = "viz-calendar-surface";
+      const head = document.createElement("div");
+      head.className = "viz-widget-head";
+      const title = document.createElement("h3");
+      const aDate = localDate(anchor) || new Date();
+      let heading = dayFmt.format(aDate);
+      if (view === "month") heading = monthFmt.format(aDate);
+      if (view === "week") heading = `${monthFmt.format(aDate)} · ${dayFmt.format(aDate)}`;
+      title.textContent = heading;
+      const nav = document.createElement("div");
+      nav.className = "cal-nav";
+      nav.innerHTML =
+        `<button type="button" class="btn btn-sm" data-nav="-1" aria-label="Previous">‹</button>` +
+        `<button type="button" class="btn btn-sm" data-nav="0" data-today="${esc(today)}">今天</button>` +
+        `<button type="button" class="btn btn-sm" data-nav="1" aria-label="Next">›</button>`;
+      head.append(title, nav);
+      root.append(head);
+      const tz = this.getAttribute("time-zone");
+      if (tz) {
+        const sub = document.createElement("div");
+        sub.className = "text-small text-muted";
+        sub.textContent = tz;
+        root.append(sub);
+      }
+      if (view === "month") {
+        const first = new Date(aDate.getFullYear(), aDate.getMonth(), 1);
+        let weekStart = 1;
+        try { weekStart = new Intl.Locale(lang)?.weekInfo?.firstDay ?? 1; } catch { /* default Monday */ }
+        const firstDay = ((first.getDay() + 6) % 7) + 1;
+        const offset = (firstDay - weekStart + 7) % 7;
+        const gridStart = new Date(first); gridStart.setDate(1 - offset);
+        const weekFmt = new Intl.DateTimeFormat(lang, { weekday: "short" });
+        const grid = document.createElement("div");
+        grid.className = "cal-month";
+        for (let i = 0; i < 7; i++) {
+          const d = new Date(gridStart); d.setDate(gridStart.getDate() + i);
+          const h = document.createElement("div");
+          h.className = "cal-month-head";
+          h.textContent = weekFmt.format(d);
+          grid.append(h);
+        }
+        let cells = 0;
+        for (let n = 0; n < 42; n++) {
+          const d = new Date(gridStart); d.setDate(gridStart.getDate() + n);
+          if (d.getMonth() !== aDate.getMonth() && n >= 7 && cells % 7 === 0) break;
+          const iso = localISO(d);
+          const cell = document.createElement("div");
+          cell.className = "cal-month-cell" + (d.getMonth() !== aDate.getMonth() ? " is-outside" : "");
+          cell.innerHTML = `<span class="tabular-nums">${d.getDate()}</span>`;
+          for (const evt of events.filter(e => e.date === iso)) {
+            const chip = document.createElement("div");
+            chip.className = "cal-month-event";
+            chip.style.setProperty("--ev-tone", toneVar(evt.tone));
+            chip.textContent = evt.title + (evt.video ? " ▣" : "");
+            chip.dataset.index = String(evt._index);
+            chip.setAttribute("data-tooltip", tip(evt));
+            chip.style.cursor = this.hasAttribute("interactive") ? "pointer" : "default";
+            cell.append(chip);
+          }
+          grid.append(cell);
+          cells++;
+        }
+        root.append(grid);
+        if (!events.length && emptyLabel) {
+          const p = document.createElement("div"); p.className = "cal-empty"; p.textContent = emptyLabel; root.append(p);
+        }
+        this.replaceChildren(root);
+        return;
+      }
+      const currentHour = (() => {
+        const now = this.getAttribute("now");
+        const m = now ? parseHM(now) : null;
+        return m == null ? null : m;
+      })();
+      const hourCount = Math.ceil(endMin / 60) - Math.floor(startMin / 60);
+      const dayHeight = Math.max(160, hourCount * 44);
+      const makeColumn = (iso) => {
+        const col = document.createElement("div");
+        col.style.position = "relative";
+        col.style.minHeight = dayHeight + "px";
+        col.style.height = dayHeight + "px";
+        col.style.background = "repeating-linear-gradient(to bottom, var(--border) 0, var(--border) 1px, transparent 1px, transparent 44px)";
+        const dayEvents = events.filter(e => e.date === iso && e._end > startMin && e._start < endMin);
+        for (const evt of dayEvents) {
+          const top = ((Math.max(evt._start, startMin) - startMin) / (endMin - startMin)) * 100;
+          const height = ((Math.min(evt._end, endMin) - Math.max(evt._start, startMin)) / (endMin - startMin)) * 100;
+          const el = eventEl(evt);
+          el.style.top = top + "%";
+          el.style.height = `max(${height}%, 18px)`;
+          el.style.right = "4px";
+          col.append(el);
+        }
+        const live = this.getAttribute("now");
+        if (iso === anchor && currentHour != null && currentHour >= startMin && currentHour <= endMin) {
+          const line = document.createElement("div");
+          line.style.cssText = `position:absolute;left:0;right:0;top:${((currentHour - startMin) / (endMin - startMin)) * 100}%;height:1px;background:var(--destructive);pointer-events:none`;
+          col.append(line);
+        }
+        return col;
+      };
+      if (view === "day") {
+        const wrap = document.createElement("div");
+        wrap.className = "cal-hours";
+        const labels = document.createElement("div");
+        labels.style.display = "grid";
+        labels.style.gridTemplateRows = `repeat(${hourCount}, 44px)`;
+        for (let h = Math.floor(startMin / 60); h < Math.ceil(endMin / 60); h++) {
+          const lab = document.createElement("div");
+          lab.className = "cal-hour-label";
+          lab.textContent = hmToDate(`${String(h).padStart(2, "0")}:00`);
+          labels.append(lab);
+        }
+        wrap.append(labels, makeColumn(anchor));
+        root.append(wrap);
+      } else {
+        const weekStartDay = (() => {
+          try { return new Intl.Locale(lang)?.weekInfo?.firstDay ?? 1; } catch { return 1; }
+        })();
+        const base = localDate(anchor) || new Date();
+        const dayOfWeek = base.getDay() || 7;
+        const back = (dayOfWeek - weekStartDay + 7) % 7;
+        const weekDays = [];
+        for (let i = 0; i < 7; i++) {
+          const d = new Date(base); d.setDate(base.getDate() - back + i);
+          weekDays.push(d);
+        }
+        const weekFmt = new Intl.DateTimeFormat(lang, { weekday: "short", day: "numeric" });
+        const grid = document.createElement("div");
+        grid.className = "cal-week";
+        const corner = document.createElement("div");
+        grid.append(corner);
+        for (const d of weekDays) {
+          const h = document.createElement("div");
+          h.className = "cal-week-head";
+          h.textContent = weekFmt.format(d);
+          grid.append(h);
+        }
+        const labels = document.createElement("div");
+        labels.style.display = "grid";
+        labels.style.gridTemplateRows = `repeat(${hourCount}, 44px)`;
+        for (let h = Math.floor(startMin / 60); h < Math.ceil(endMin / 60); h++) {
+          const lab = document.createElement("div");
+          lab.className = "cal-hour-label";
+          lab.textContent = hmToDate(`${String(h).padStart(2, "0")}:00`);
+          labels.append(lab);
+        }
+        grid.append(labels);
+        for (const d of weekDays) grid.append(makeColumn(localISO(d)));
+        root.append(grid);
+      }
+      const visibleCount = events.filter(e => {
+        if (view === "month") return true;
+        if (view === "week") {
+          const base = localDate(anchor); const back = ((base.getDay() || 7) - 1);
+          const first = new Date(base); first.setDate(base.getDate() - back);
+          const last = new Date(first); last.setDate(first.getDate() + 6);
+          return e.date >= localISO(first) && e.date <= localISO(last);
+        }
+        return e.date === anchor;
+      }).length;
+      if (!visibleCount && emptyLabel) {
+        const p = document.createElement("div"); p.className = "cal-empty"; p.textContent = emptyLabel; root.append(p);
+      }
+      this.replaceChildren(root);
+      scanIcons();
+    }
+  }
+
+  // ---------------------------------------------------------------- request waterfall
+  class VizWaterfall extends HTMLElement {
+    connectedCallback() { if (!this._wired) { this._wired = true; this._bind(); } if (this._spans) this._render(); }
+    _bind() {
+      this.addEventListener("click", e => {
+        const row = e.target.closest?.(".wf-row");
+        if (row && this._rows) {
+          this._state.selection = row.dataset.id || null;
+          this._selected = this._state.selection;
+          this._emit();
+          this._render();
+        }
+      });
+      this.addEventListener("input", e => {
+        if (e.target.matches?.("[data-wf-search]")) {
+          this._state.search = e.target.value;
+          this._render({ keepFocus: true });
+        } else if (e.target.matches?.("[data-wf-zoom]")) {
+          this._state.zoom = e.target.value;
+          this._state.viewStart = clamp(Number(this.querySelector("[data-wf-pan]")?.value || 0), 0, 1);
+          this._emit();
+          this._render({ keepFocus: true });
+        } else if (e.target.matches?.("[data-wf-pan]")) {
+          this._state.viewStart = Number(e.target.value);
+          this._render({ keepFocus: true });
+        }
+      });
+      this.addEventListener("change", e => {
+        if (e.target.matches?.("[data-wf-sort]")) { this._state.sort = e.target.value; this._render(); }
+        if (e.target.matches?.("[data-wf-mode]")) { this._state.mode = e.target.value; this._render(); }
+      });
+    }
+    get spans() { return this._spans || []; }
+    set spans(v) { this._spans = Array.isArray(v) ? v : []; this._render(); }
+    get durationMs() { return this._duration; }
+    set durationMs(v) { this._duration = v; this._render(); }
+    get criticalPath() { return this._criticalPath || []; }
+    set criticalPath(v) { this._criticalPath = Array.isArray(v) ? v : []; this._render(); }
+    get viewState() { return this._state; }
+    set viewState(v) {
+      this._state = { selection: null, search: "", sort: "start", mode: "total", zoom: "1", viewStart: 0, ...(v || {}) };
+      this._render();
+    }
+    get ready() { return Promise.resolve(); }
+    _fail(message) {
+      this._error = message;
+      this.innerHTML = `<div class="viz-widget-surface"><div class="viz-widget-error" role="alert">${esc(message)}</div></div>`;
+      this.dispatchEvent(new CustomEvent("viz-error", { detail: { message }, bubbles: true }));
+    }
+    _validate() {
+      const spans = this._spans || [];
+      if (!Array.isArray(spans) || spans.length > 20000) return "Invalid spans: expected at most 20000 entries";
+      const ids = new Set();
+      for (const s of spans) {
+        if (!s || typeof s.id !== "string" || !s.id || ids.has(s.id)) return "Invalid spans: each span needs a unique string id";
+        ids.add(s.id);
+        if (typeof s.name !== "string" || !s.name) return "Invalid spans: each span needs a name";
+        if (!Number.isFinite(s.startMs) || s.startMs < 0 || !Number.isFinite(s.durationMs) || s.durationMs < 0) return "Invalid spans: startMs and durationMs must be nonnegative";
+      }
+      for (const s of spans) {
+        if (s.parentId != null && !ids.has(s.parentId)) return "Invalid spans: unknown parentId " + s.parentId;
+        let p = s.parentId, seen = new Set();
+        while (p != null) {
+          if (seen.has(p)) return "Invalid spans: parent cycle";
+          seen.add(p);
+          p = spans.find(x => x.id === p)?.parentId ?? null;
+        }
+      }
+      let maxEnd = 0;
+      for (const s of spans) maxEnd = Math.max(maxEnd, s.startMs + s.durationMs);
+      if (this._duration != null && (!Number.isFinite(this._duration) || this._duration <= 0 || this._duration < maxEnd)) {
+        return "Invalid durationMs: must be positive and cover every span";
+      }
+      return null;
+    }
+    _selfMs(span) {
+      const children = (this._spans || []).filter(s => s.parentId === span.id);
+      if (!children.length) return span.durationMs;
+      const intervals = children.map(c => [Math.max(span.startMs, c.startMs), Math.min(span.startMs + span.durationMs, c.startMs + c.durationMs)])
+        .filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
+      let covered = 0, curS = null, curE = null;
+      for (const [a, b] of intervals) {
+        if (curS == null) { curS = a; curE = b; }
+        else if (a <= curE) curE = Math.max(curE, b);
+        else { covered += curE - curS; curS = a; curE = b; }
+      }
+      if (curS != null) covered += curE - curS;
+      return Math.max(0, span.durationMs - covered);
+    }
+    _emit() {
+      this.dispatchEvent(new CustomEvent("viz-state-change", {
+        detail: { state: this._state, selection: this._selectionInfo() },
+        bubbles: true,
+      }));
+    }
+    _selectionInfo() {
+      const s = (this._spans || []).find(x => x.id === this._state.selection);
+      return s ? { spanId: s.id, name: s.name, startMs: s.startMs, durationMs: s.durationMs, endMs: s.startMs + s.durationMs } : null;
+    }
+    _render(opts = {}) {
+      if (!this.isConnected) return;
+      if (!this._state) this._state = { selection: null, search: "", sort: "start", mode: "total", zoom: "1", viewStart: 0 };
+      const error = this._validate();
+      if (error) { this._fail(error); return; }
+      this._error = null;
+      const spans = this._spans || [];
+      const byId = new Map(spans.map(s => [s.id, s]));
+      const total = this._duration ?? spans.reduce((m, s) => Math.max(m, s.startMs + s.durationMs), 0);
+      if (!spans.length) { this.innerHTML = `<div class="viz-widget-surface"><div class="cal-empty">No spans</div></div>`; return; }
+      const depthOf = s => { let d = 0, p = s.parentId; while (p != null) { d++; p = byId.get(p)?.parentId ?? null; } return d; };
+      const rows = spans.map(s => ({ ...s, _depth: depthOf(s), _self: this._selfMs(s) }));
+      if (this._state.sort === "duration") rows.sort((a, b) => b.durationMs - a.durationMs);
+      else if (this._state.sort === "name") rows.sort((a, b) => a.name.localeCompare(b.name));
+      else rows.sort((a, b) => a.startMs - b.startMs || a.durationMs - b.durationMs);
+      this._rows = rows;
+      const zoom = Number(this._state.zoom) || 1;
+      const spanWidth = total / zoom;
+      const viewStart = clamp((this._state.viewStart || 0) * Math.max(0, total - spanWidth), 0, Math.max(0, total - spanWidth));
+      const viewEnd = viewStart + spanWidth;
+      const query = (this._state.search || "").toLowerCase().trim();
+      const critical = new Set(this._criticalPath || []);
+      const root = document.createElement("div");
+      root.className = "viz-widget-surface";
+      const head = document.createElement("div");
+      head.className = "viz-widget-head";
+      const h3 = document.createElement("h3");
+      h3.textContent = this.getAttribute("title") || "Request waterfall";
+      head.append(h3);
+      const desc = this.getAttribute("description");
+      if (desc) { const d = document.createElement("span"); d.className = "text-small text-muted"; d.textContent = desc; head.append(d); }
+      root.append(head);
+      const toolbar = document.createElement("div");
+      toolbar.className = "viz-widget-toolbar";
+      toolbar.innerHTML =
+        `<input class="form-control" style="max-width:160px" type="search" data-wf-search placeholder="Search spans" aria-label="Search spans" value="${esc(this._state.search || "")}">` +
+        `<select class="form-select" style="width:auto" data-wf-mode aria-label="Time mode"><option value="total"${this._state.mode === "total" ? " selected" : ""}>Total time</option><option value="self"${this._state.mode === "self" ? " selected" : ""}>Direct time</option></select>` +
+        `<select class="form-select" style="width:auto" data-wf-sort aria-label="Sort"><option value="start"${this._state.sort === "start" ? " selected" : ""}>Start order</option><option value="duration"${this._state.sort === "duration" ? " selected" : ""}>Duration</option><option value="name"${this._state.sort === "name" ? " selected" : ""}>Name</option></select>` +
+        `<select class="form-select" style="width:auto" data-wf-zoom aria-label="Zoom"><option value="1"${zoom === 1 ? " selected" : ""}>1×</option><option value="2"${zoom === 2 ? " selected" : ""}>2×</option><option value="4"${zoom === 4 ? " selected" : ""}>4×</option></select>` +
+        (zoom > 1 ? `<input type="range" data-wf-pan min="0" max="1" step="0.01" value="${(total > spanWidth ? viewStart / (total - spanWidth) : 0).toFixed(2)}" aria-label="Pan time range" style="width:120px">` : "");
+      root.append(toolbar);
+      const list = document.createElement("div");
+      list.className = "wf-rows";
+      let visible = 0;
+      for (const s of rows) {
+        const match = !query || s.name.toLowerCase().includes(query) || (s.service || "").toLowerCase().includes(query);
+        if (!match) continue;
+        visible++;
+        const row = document.createElement("div");
+        row.className = "wf-row";
+        row.dataset.id = s.id;
+        row.setAttribute("aria-selected", String(this._state.selection === s.id));
+        row.style.setProperty("--depth", String(s._depth));
+        const left = clamp((s.startMs - viewStart) / spanWidth * 100, 0, 100);
+        const width = clamp((this._state.mode === "self" ? (s._self / Math.max(1, s.durationMs)) * s.durationMs : s.durationMs) / spanWidth * 100, 0.4, 100 - left);
+        const color = s.status === "error" ? "var(--red)" : s.status === "warning" ? "var(--orange)" : hashColor(s.service || s.name);
+        row.innerHTML =
+          `<div class="wf-name" style="--depth:${s._depth}" title="${esc(s.name)}">${esc(s.name)}${s.service ? `<small>${esc(s.service)}</small>` : ""}</div>` +
+          `<div class="wf-track"><div class="wf-bar${critical.has(s.id) ? " is-critical" : ""}" style="left:${left}%;width:${width}%;--wf-color:${color}" title=""></div></div>`;
+        row.setAttribute("data-tooltip", `${s.name}${s.service ? " · " + s.service : ""}\n${fmtNum(s.startMs, 2)} ms → ${fmtNum(s.startMs + s.durationMs, 2)} ms (${fmtNum(s.durationMs, 2)} ms)${s.status ? "\n" + s.status : ""}${s.attributes ? "\n" + Object.entries(s.attributes).map(([k, v]) => `${k}: ${v}`).join(", ") : ""}`);
+        list.append(row);
+      }
+      root.append(list);
+      const axis = document.createElement("div");
+      axis.className = "wf-axis tabular-nums";
+      axis.innerHTML = `<span>0 ms</span><span>${fmtNum(viewEnd, 1)} ms</span>`;
+      root.append(axis);
+      const selected = byId.get(this._state.selection);
+      const detail = document.createElement("div");
+      detail.className = "viz-widget-detail";
+      if (selected) {
+        const attrs = selected.attributes ? Object.entries(selected.attributes).map(([k, v]) => `${esc(k)}=${esc(v)}`).join(" ") : "";
+        detail.innerHTML = `<strong>${esc(selected.name)}</strong><span>${esc(selected.service || "")}</span><span>start ${fmtNum(selected.startMs, 2)} ms · duration ${fmtNum(selected.durationMs, 2)} ms · self ${fmtNum(this._selfMs(selected), 2)} ms</span>${attrs ? `<span>${attrs}</span>` : ""}`;
+      } else {
+        detail.innerHTML = `<span>${visible} span${visible === 1 ? "" : "s"} · total ${fmtNum(total, 2)} ms</span>`;
+      }
+      root.append(detail);
+      this.replaceChildren(root);
+      if (opts.keepFocus) {
+        const active = document.activeElement;
+        const sel = active?.getAttribute?.("data-wf-search") ? "[data-wf-search]" : active?.getAttribute?.("data-wf-pan") ? "[data-wf-pan]" : null;
+        if (sel) {
+          const el = this.querySelector(sel);
+          el?.focus();
+          if (el?.setSelectionRange && sel === "[data-wf-search]") el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }
+      scanIcons();
+    }
+  }
+
+  // ---------------------------------------------------------------- flame chart
+  class VizFlameChart extends HTMLElement {
+    connectedCallback() { if (!this._wired) { this._wired = true; this._bind(); } if (this._frames) this._render(); }
+    _bind() {
+      this.addEventListener("click", e => {
+        const bar = e.target.closest?.(".fl-bar");
+        if (bar && this._calls) {
+          const call = this._calls.find(c => String(c.id) === bar.dataset.id);
+          if (call) {
+            this._state.selection = call.id;
+            const full = this._fullSpan;
+            if (this._state.zoomEnd - this._state.zoomStart < full) {
+              /* keep existing zoom */
+            }
+            this._emit();
+            this._render();
+          }
+          return;
+        }
+        if (e.target.closest?.(".fl-overview")) { this._overviewPan(e); return; }
+        const action = e.target.closest?.("[data-fl-action]");
+        if (!action) return;
+        const full = this._fullSpan;
+        if (action.dataset.flAction === "reset") {
+          this._state.zoomStart = 0; this._state.zoomEnd = full;
+        } else if (action.dataset.flAction === "zoom") {
+          const c = this._calls.find(x => x.id === this._state.selection);
+          if (c) {
+            const pad = Math.max(c.durationMs * 0.08, full * 0.01);
+            this._state.zoomStart = clamp(c.startMs - pad, 0, full);
+            this._state.zoomEnd = clamp(c.startMs + c.durationMs + pad, 0, full);
+          }
+        }
+        this._emit();
+        this._render();
+      });
+      this.addEventListener("input", e => {
+        if (e.target.matches?.("[data-fl-search]")) {
+          this._state.search = e.target.value;
+          this._render({ keepSearchFocus: true });
+        }
+      });
+    }
+    _overviewPan(e) {
+      const ov = this.querySelector(".fl-overview");
+      if (!ov || !this._fullSpan) return;
+      const r = ov.getBoundingClientRect();
+      const frac = clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1);
+      const span = this._state.zoomEnd - this._state.zoomStart;
+      const full = this._fullSpan;
+      const start = clamp(frac * full - span / 2, 0, Math.max(0, full - span));
+      this._state.zoomStart = start;
+      this._state.zoomEnd = start + span;
+      this._emit();
+      this._render();
+    }
+    get frames() { return this._frames || []; }
+    set frames(v) { this._frames = Array.isArray(v) ? v : []; this._render(); }
+    get samples() { return this._samples || []; }
+    set samples(v) { this._samples = Array.isArray(v) ? v : []; this._render(); }
+    get viewState() { return this._state; }
+    set viewState(v) {
+      const full = this._fullSpan || 1;
+      this._state = { search: "", zoomStart: 0, zoomEnd: full, selection: null, ...(v || {}) };
+      if (!this._state.zoomEnd) this._state.zoomEnd = full;
+      this._render();
+    }
+    get ready() { return Promise.resolve(); }
+    _selectionInfo() {
+      const c = this._calls?.find(x => x.id === this._state?.selection);
+      if (!c) return null;
+      const f = this._frameById?.get(c.frameId);
+      return { callId: c.id, frameId: c.frameId, name: f?.name || c.frameId, startMs: c.startMs, durationMs: c.durationMs, selfMs: c.selfMs };
+    }
+    _emit() {
+      this.dispatchEvent(new CustomEvent("viz-state-change", { detail: { state: this._state, selection: this._selectionInfo() }, bubbles: true }));
+    }
+    _fail(message) {
+      this.innerHTML = `<div class="viz-widget-surface"><div class="viz-widget-error" role="alert">${esc(message)}</div></div>`;
+      this.dispatchEvent(new CustomEvent("viz-error", { detail: { message }, bubbles: true }));
+    }
+    _build() {
+      const frames = this._frames || [], samples = this._samples || [];
+      if (frames.length > 20000 || samples.length > 20000) return { error: "Invalid input: too many frames or samples" };
+      const frameById = new Map();
+      for (const f of frames) {
+        if (!f || typeof f.id !== "string" || !f.id || frameById.has(f.id)) return { error: "Invalid frames: each frame needs a unique string id" };
+        if (typeof f.name !== "string" || !f.name) return { error: "Invalid frames: each frame needs a name" };
+        frameById.set(f.id, f);
+      }
+      let totalStack = 0;
+      for (const s of samples.slice(0, 20000)) {
+        if (!s || !Array.isArray(s.stack) || !(typeof s.durationMs === "number" && s.durationMs > 0 && Number.isFinite(s.durationMs))) {
+          return { error: "Invalid samples: each sample needs a stack array and positive durationMs" };
+        }
+        if (s.stack.length > 128) return { error: "Invalid samples: stack depth exceeds 128" };
+        totalStack += s.stack.length;
+        if (totalStack > 100000) return { error: "Invalid samples: too many stack entries" };
+        for (const id of s.stack) if (!frameById.has(id)) return { error: "Invalid samples: unknown frame id " + id };
+      }
+      const calls = [];
+      let open = [];
+      let t = 0;
+      const closeTo = (depth, endT) => {
+        while (open.length > depth) {
+          const c = open.pop();
+          c.durationMs = endT - c.startMs;
+          calls.push(c);
+        }
+      };
+      for (const s of samples) {
+        const stack = s.stack;
+        let common = 0;
+        while (common < open.length && common < stack.length && open[common].frameId === stack[common]) common++;
+        closeTo(common, t);
+        for (let d = open.length; d < stack.length; d++) {
+          open.push({ id: calls.length + "_" + d + "_" + t, frameId: stack[d], startMs: t, durationMs: 0, selfMs: 0, depth: d });
+        }
+        if (open.length) open[open.length - 1].selfMs += s.durationMs;
+        t += s.durationMs;
+      }
+      closeTo(0, t);
+      calls.sort((a, b) => a.startMs - b.startMs || a.depth - b.depth);
+      return { frameById, calls, total: t };
+    }
+    _render(opts = {}) {
+      if (!this.isConnected) return;
+      if (!this._state) this._state = { search: "", zoomStart: 0, zoomEnd: 0, selection: null };
+      const built = this._build();
+      if (built.error) { this._fail(built.error); return; }
+      const { frameById, calls, total } = built;
+      this._frameById = frameById;
+      this._calls = calls;
+      const previousFull = this._lastFullSpan;
+      this._fullSpan = Math.max(1, total);
+      if (!this._state.zoomEnd || previousFull == null || Math.abs(previousFull - this._fullSpan) > 0.001) {
+        this._state.zoomStart = 0;
+        this._state.zoomEnd = this._fullSpan;
+      }
+      this._lastFullSpan = this._fullSpan;
+      const full = this._fullSpan;
+      const zStart = clamp(this._state.zoomStart || 0, 0, full);
+      const zEnd = clamp(this._state.zoomEnd || full, zStart + 0.0001, full);
+      const zSpan = zEnd - zStart;
+      const colors = new Map();
+      const colorFor = f => {
+        const key = f.category || f.name;
+        if (!colors.has(key)) colors.set(key, hashColor(key));
+        return colors.get(key);
+      };
+      const query = (this._state.search || "").toLowerCase().trim();
+      const root = document.createElement("div");
+      root.className = "viz-widget-surface";
+      const head = document.createElement("div");
+      head.className = "viz-widget-head";
+      const h3 = document.createElement("h3");
+      h3.textContent = this.getAttribute("title") || "CPU flame chart";
+      head.append(h3);
+      const sub = this.getAttribute("thread-name") || this.getAttribute("description");
+      if (sub) { const s = document.createElement("span"); s.className = "text-small text-muted"; s.textContent = sub; head.append(s); }
+      root.append(head);
+      const toolbar = document.createElement("div");
+      toolbar.className = "viz-widget-toolbar";
+      toolbar.innerHTML =
+        `<input class="form-control" style="max-width:160px" type="search" data-fl-search placeholder="Search frames" aria-label="Search frames" value="${esc(this._state.search || "")}">` +
+        `<button type="button" class="btn btn-sm" data-fl-action="zoom">聚焦所选</button>` +
+        `<button type="button" class="btn btn-sm" data-fl-action="reset">重置缩放</button>` +
+        `<span class="text-small text-muted tabular-nums">${fmtNum(zStart, 1)}–${fmtNum(zEnd, 1)} ms / ${fmtNum(full, 1)} ms</span>`;
+      root.append(toolbar);
+      const maxDepth = calls.reduce((m, c) => Math.max(m, c.depth), 0);
+      const scroll = document.createElement("div");
+      scroll.className = "fl-scroll";
+      const canvas = document.createElement("div");
+      canvas.className = "fl-canvas";
+      canvas.style.minWidth = "100%";
+      const minWidth = Math.max(480, (maxDepth + 1) * 80);
+      canvas.style.width = minWidth + "px";
+      const rows = [];
+      for (const c of calls) {
+        if (c.startMs + c.durationMs <= zStart || c.startMs >= zEnd) continue;
+        const f = frameById.get(c.frameId);
+        const s = clamp((c.startMs - zStart) / zSpan * 100, 0, 100);
+        const e = clamp((c.startMs + c.durationMs - zStart) / zSpan * 100, 0, 100);
+        const w = Math.max(0.15, e - s);
+        const hit = query && f.name.toLowerCase().includes(query);
+        const dim = query && !hit;
+        if (!rows[c.depth]) rows[c.depth] = [];
+        rows[c.depth].push({ c, f, left: s, width: w, hit, dim });
+      }
+      for (let d = 0; d <= maxDepth; d++) {
+        const row = document.createElement("div");
+        row.className = "fl-row";
+        for (const item of rows[d] || []) {
+          const bar = document.createElement("div");
+          bar.className = "fl-bar" + (item.hit ? " is-hit" : "") + (item.dim ? " is-dim" : "");
+          bar.dataset.id = String(item.c.id);
+          bar.style.left = item.left + "%";
+          bar.style.width = item.width + "%";
+          bar.style.setProperty("--fl-color", colorFor(item.f));
+          bar.setAttribute("aria-selected", String(this._state.selection === item.c.id));
+          bar.textContent = item.f.name;
+          bar.setAttribute("data-tooltip", `${item.f.name}${item.f.category ? " · " + item.f.category : ""}\n${fmtNum(item.c.startMs, 2)}–${fmtNum(item.c.startMs + item.c.durationMs, 2)} ms · inclusive ${fmtNum(item.c.durationMs, 2)} ms · self ${fmtNum(item.c.selfMs, 2)} ms`);
+          row.append(bar);
+        }
+        canvas.append(row);
+      }
+      scroll.append(canvas);
+      root.append(scroll);
+      const overview = document.createElement("div");
+      overview.className = "fl-overview";
+      overview.setAttribute("role", "slider");
+      overview.setAttribute("aria-label", "Timeline overview");
+      overview.style.cssText = "position:relative;height:14px;border-radius:7px;background:var(--muted);cursor:pointer;overflow:hidden";
+      const vx = clamp(zStart / full, 0, 1), vw = clamp(zSpan / full, 0.02, 1);
+      overview.innerHTML = `<div style="position:absolute;top:0;bottom:0;left:${vx * 100}%;width:${vw * 100}%;background:color-mix(in srgb,var(--foreground) 25%,transparent)"></div>`;
+      root.append(overview);
+      const table = document.createElement("table");
+      table.className = "table table-sm";
+      const byFrame = new Map();
+      for (const c of calls) {
+        const item = byFrame.get(c.frameId) || { inclusive: 0, self: 0, count: 0 };
+        item.inclusive += c.durationMs; item.self += c.selfMs; item.count++;
+        byFrame.set(c.frameId, item);
+      }
+      const entries = [...byFrame.entries()].sort((a, b) => b[1].inclusive - a[1].inclusive);
+      table.innerHTML = `<thead><tr><th>Function</th><th class="text-end">Inclusive (ms)</th><th class="text-end">Self (ms)</th><th class="text-end">Calls</th></tr></thead><tbody>` +
+        entries.map(([id, v]) => `<tr><td>${esc(frameById.get(id)?.name || id)}</td><td class="text-end tabular-nums">${fmtNum(v.inclusive, 2)}</td><td class="text-end tabular-nums">${fmtNum(v.self, 2)}</td><td class="text-end tabular-nums">${v.count}</td></tr>`).join("") +
+        `</tbody>`;
+      root.append(table);
+      const sel = this._selectionInfo();
+      const detail = document.createElement("div");
+      detail.className = "viz-widget-detail";
+      detail.innerHTML = sel
+        ? `<strong>${esc(sel.name)}</strong><span>${fmtNum(sel.startMs, 2)}–${fmtNum(sel.startMs + sel.durationMs, 2)} ms · inclusive ${fmtNum(sel.durationMs, 2)} ms · self ${fmtNum(sel.selfMs, 2)} ms</span>`
+        : `<span>${calls.length} calls · ${fmtNum(full, 1)} ms total</span>`;
+      root.append(detail);
+      this.replaceChildren(root);
+      if (opts.keepSearchFocus) {
+        const input = this.querySelector("[data-fl-search]");
+        input?.focus();
+        input?.setSelectionRange(input.value.length, input.value.length);
+      }
+      scanIcons();
+    }
+  }
+
+  // ---------------------------------------------------------------- stack trace
+  class VizStackTrace extends HTMLElement {
+    connectedCallback() { if (!this._wired) { this._wired = true; this._bind(); } this._render(); }
+    _bind() {
+      this.addEventListener("click", e => {
+        const head = e.target.closest?.(".st-frame-head");
+        if (!head) return;
+        const key = head.closest(".st-frame")?.dataset.key;
+        if (key == null) return;
+        this._state.selection = this._state.selection === key ? null : key;
+        this._emit();
+        this._render();
+      });
+    }
+    get error() { return this._error; }
+    set error(v) { this._error = v; this._render(); }
+    get frames() { return this._frames || []; }
+    set frames(v) { this._frames = Array.isArray(v) ? v : []; this._render(); }
+    get causes() { return this._causes || []; }
+    set causes(v) { this._causes = Array.isArray(v) ? v : []; this._render(); }
+    get viewState() { return this._state || {}; }
+    set viewState(v) { this._state = { selection: null, ...(v || {}) }; this._render(); }
+    get ready() { return Promise.resolve(); }
+    _selectionInfo() {
+      const key = this._state?.selection;
+      if (!key) return null;
+      let frames = this._frames || [];
+      const m = /^cause(\d+):(\d+)$/.exec(key);
+      if (m) frames = this._causes?.[Number(m[1])]?.frames || [];
+      const idx = Number(key.split(":").pop());
+      const f = frames[idx];
+      if (!f) return null;
+      return { frameId: key, name: f.name, file: f.file, line: f.line, column: f.column };
+    }
+    _emit() {
+      this.dispatchEvent(new CustomEvent("viz-state-change", { detail: { state: this._state, selection: this._selectionInfo() }, bubbles: true }));
+    }
+    _fail(message) {
+      this.innerHTML = `<div class="viz-widget-surface"><div class="viz-widget-error" role="alert">${esc(message)}</div></div>`;
+      this.dispatchEvent(new CustomEvent("viz-error", { detail: { message }, bubbles: true }));
+    }
+    _errorLine(err) {
+      if (!err) return "";
+      const name = err.name || "Error", message = err.message || "";
+      return `<div class="st-error"><strong>${esc(name)}</strong>: ${esc(message)}</div>`;
+    }
+    _renderFrames(err, frames, keyPrefix) {
+      if (!frames || !frames.length) {
+        const raw = typeof err?.stack === "string" ? err.stack : "";
+        if (!raw) return "";
+        return `<pre class="st-raw">${esc(raw)}</pre>`;
+      }
+      let out = "";
+      let i = 0;
+      while (i < frames.length) {
+        const f = frames[i];
+        if (!f || typeof f.name !== "string") { i++; continue; }
+        if (f.async) out += `<div class="st-async">↳ async boundary</div>`;
+        if (f.kind === "runtime") {
+          let j = i;
+          while (j < frames.length && frames[j].kind === "runtime") j++;
+          const groupFrames = frames.slice(i, j);
+          out += `<details class="st-group"${this._state.expandedGroups?.includes?.(keyPrefix + ":" + i) ? " open" : ""}><summary>${groupFrames.length} runtime frame${groupFrames.length === 1 ? "" : "s"}</summary>`;
+          for (let k = i; k < j; k++) out += this._renderFrame(frames[k], k, keyPrefix);
+          out += `</details>`;
+          i = j;
+          continue;
+        }
+        out += this._renderFrame(f, i, keyPrefix);
+        i++;
+      }
+      return out;
+    }
+    _renderFrame(f, index, keyPrefix) {
+      const key = `${keyPrefix}:${index}`;
+      const selected = this._state.selection === key;
+      const loc = [f.file, f.line != null ? String(f.line) : null, f.column != null ? String(f.column) : null].filter(Boolean).join(":");
+      let src = "";
+      if (f.source && Array.isArray(f.source.lines)) {
+        const start = f.source.startLine ?? 1;
+        src = `<pre class="st-source">` + f.source.lines.map((line, k) => {
+          const lineNo = start + k;
+          return `<span class="st-line"${f.line === lineNo ? " data-current" : ""}>${String(lineNo).padStart(4, " ")} | ${esc(line)}</span>`;
+        }).join("\n") + `</pre>`;
+      }
+      return `<div class="st-frame" data-key="${esc(key)}" aria-selected="${selected}">` +
+        `<button type="button" class="st-frame-head" aria-expanded="${selected}">` +
+        `<span class="st-frame-name">${esc(f.name)}</span>` +
+        (loc ? `<span class="st-frame-loc">${esc(loc)}</span>` : "") +
+        `</button>${selected ? src : ""}</div>`;
+    }
+    _render() {
+      if (!this.isConnected) return;
+      if (!this._state) this._state = { selection: null, expandedGroups: [] };
+      let err = this._error;
+      if (err instanceof Error) err = { name: err.name, message: err.message, stack: err.stack };
+      const frames = this._frames || [];
+      const causes = this._causes || [];
+      if (frames.length > 2000) { this._fail("Invalid frames: too many frames"); return; }
+      for (const f of frames) {
+        if (!f || typeof f.name !== "string") { this._fail("Invalid frames: each frame needs a name"); return; }
+        if (f.source && Array.isArray(f.source.lines) && f.source.lines.length > 500) { this._fail("Invalid frame source: too many lines"); return; }
+      }
+      const root = document.createElement("div");
+      root.className = "viz-widget-surface";
+      const head = document.createElement("div");
+      head.className = "viz-widget-head";
+      const h3 = document.createElement("h3");
+      h3.textContent = this.getAttribute("title") || "Error stack trace";
+      head.append(h3);
+      const desc = this.getAttribute("description");
+      if (desc) { const s = document.createElement("span"); s.className = "text-small text-muted"; s.textContent = desc; head.append(s); }
+      root.append(head);
+      if (err) root.insertAdjacentHTML("beforeend", this._errorLine(err));
+      root.insertAdjacentHTML("beforeend", this._renderFrames(err, frames, "main"));
+      for (const [ci, cause] of causes.entries()) {
+        const c = cause instanceof Error ? { name: cause.name, message: cause.message, stack: cause.stack } : cause || {};
+        const sec = document.createElement("div");
+        sec.className = "st-cause";
+        sec.innerHTML = `<h4>Caused by</h4>` + this._errorLine(c) + this._renderFrames(c, c.frames || [], "cause" + ci);
+        root.append(sec);
+      }
+      this.replaceChildren(root);
+      scanIcons();
+    }
+  }
+
+  // register elements
+  for (const [name, cls] of [
+    ["dash-date-range", DashDateRange], ["dash-filters", DashFilters], ["dash-tabs", DashTabs],
+    ["dash-block", DashBlock], ["dash-metric", DashMetric], ["dash-table", DashTable],
+    ["viz-calendar", VizCalendar], ["viz-waterfall", VizWaterfall],
+    ["viz-flame-chart", VizFlameChart], ["viz-stack-trace", VizStackTrace],
+  ]) {
+    if (!customElements.get(name)) customElements.define(name, cls);
+  }
+
+  // ---------------------------------------------------------------- boot
+  const boot = () => {
+    initTabs();
+    for (const root of document.querySelectorAll(".viz-carousel")) initCarousel(root);
+    scanIcons();
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
+  else boot();
+
+  const observer = new MutationObserver(mutations => {
+    for (const m of mutations) {
+      if (m.type === "childList") {
+        for (const node of m.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.matches?.(".viz-carousel")) initCarousel(node);
+          if (node.querySelector?.(".viz-carousel")) node.querySelectorAll(".viz-carousel").forEach(initCarousel);
+          if (node.matches?.("[data-lucide]") || node.querySelector?.("[data-lucide]")) { scanIcons(); break; }
+        }
+      }
+    }
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+})();

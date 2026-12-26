@@ -1,0 +1,42 @@
+# 仪表盘（独立页）
+
+pi 没有 Codex 的 Dashboard Page 宿主；用单页 HTML 里的运行时布局部件搭一个可筛选、可排序、可联动的工作台。
+
+## 布局部件
+
+- `<dash-layout>`：12 列网格（窄屏 6 列）。
+- `<dash-block id="sales" heading="月度销售" span="6">`：块容器，`span` 为该块占的 12 列比例（默认 12）；`variant="prose"` 做文字块；带头部的块把操作放 `slot="header-actions"` 内容里，由你自己放进块头。
+- `<dash-metric id="orders">`：KPI 数值 + 可选趋势 sparkline。设置 `.config = { value, trendValues, trendLabel }`；缺失周期用 `null`；每个对比从同一过滤后历史计算。
+- `<dash-table id="records">`：可排序表。`.config = { columns: [{field,label}], rows, rowKey }`；点击列头排序；点行（`rowKey`）派发 `row-select` 事件 `detail.row`，选中行带 `aria-selected`；过滤后整体替换 `rows`，若当前选中行不在新结果里由你清空详情。
+
+```html
+<dash-layout id="grid">
+  <dash-block span="12" heading="">
+    <div class="viz-controls">
+      <dash-date-range id="dates" default-range="30d"></dash-date-range>
+      <dash-filters id="scope"></dash-filters>
+    </div>
+  </dash-block>
+  <dash-block id="kpi" span="4" heading="周订单">
+    <dash-metric id="orders"></dash-metric>
+  </dash-block>
+  <dash-block id="trend" span="8" heading="趋势">
+    <div id="chart" style="height:280px" role="img" aria-label="周订单趋势"></div>
+  </dash-block>
+  <dash-block id="detail" span="12" heading="记录"></dash-block>
+</dash-layout>
+<script type="module">
+  // 1. 读 dates.value / scope.value 过滤原始行
+  // 2. 更新 #orders.config、图表 setOption、#records.config
+  // 3. 监听 scope/date 的 change 与 records 的 row-select
+</script>
+```
+
+- 筛选器放在顶部一个块内的 `.viz-controls`；图表宿主用独立空 `<div id>`，`setOption`/`replaceChildren` 前不要让控件或图例挂在会被清空的容器里。
+- 保持块 `id` 稳定；改布局只改 `span`/顺序；`row` 属性可加但当前按 DOM 顺序排。
+- 指标卡只用能解释当前行为的指标（≤3 个）；用 `trendValues` 给微小趋势，不编造状态卡或次级事实网格填充空白；缺失周期保持 `null`。
+- 表格数字列 `number?` 自动右对齐；`rowKey` 用于选择与详情；表格可作为图的精确值附表，但不要重复图里已清楚的每个数字。
+- 联动：日期/筛选变更时重算图、指标、表格；表格行选中时高亮图上对应项或更新详情块；筛选后检查各块口径一致（同一天/同一分组）。
+- 状态：筛选、选中、排序、块显示选择可用 `window.visualizeState` 保存（≤16 KiB）；恢复时先校验数据里还存在这些选项。
+- 已有 Codex 风格的 Dashboard import/`dashboard.js` 代码不能在本页运行；把布局与图表用上面的部件 + ECharts 重写。
+- 窄屏：块自动堆叠为整宽；控件换行；图表高度不变、标签省略次要项；表格用 `overflow-x: auto` 或减少列。

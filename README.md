@@ -16,7 +16,7 @@ bash install.sh --sync-uv-skill skills/media-analysis "$HOME/.agents/skills/medi
 bash install.sh --sync-uv-skill skills/visualize "$HOME/.agents/skills/visualize"
 ```
 
-离线使用前，在已安装的 `visualize` 目录运行 `python3 scripts/run.py setup figure stats parquet png`，可删减组名。Chromium 和字体另备，见 [导出说明](skills/visualize/lanes/static-diagram.md#校验与导出)。
+离线使用前，在已安装的 `visualize` 目录运行 `python3 scripts/run.py setup`。Chromium 和字体另备，见 [SKILL.md](skills/visualize/SKILL.md)。
 
 `uv_skills` 可用 [install-files.txt](skills/visualize/install-files.txt) 补充发布文件，每行一个相对路径，仅文件名支持通配符。
 
@@ -31,7 +31,7 @@ Windows：先装 Git for Windows（pi 原生 Windows 的 bash 工具默认用 Gi
 - remote-ops：远程设备清单与 ssh/rsync/scp 操作；主机清单在本机，不入库
 - git-guard：仓库守护——push 隐私门禁 hook、历史清洗、防灾加固、npm 发版
 - isolated-test †：隔离验证四档（L1 临时 HOME / L2 bwrap / L3 容器 / L4 VM）——选档、断言、报告
-- visualize †：可视化总入口——结构图（Mermaid / 手绘 SVG）、数据图（matplotlib）、交互 HTML（ECharts）
+- visualize †：可视化与交互工具——单页 HTML（图表、地图、mockup、说明插图、仪表盘、日历/瀑布/火焰图/堆栈等 widget、静态 SVG 图），按需导出 PNG
 - media-analysis †：分析本地文件或网络链接中的音视频，支持字幕提取、长音频转写、区分说话人、分段浏览、稳像与跟踪、音画对齐。[使用说明](skills/media-analysis/SKILL.md)
 
 ## 推荐的第三方 skill

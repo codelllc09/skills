@@ -13,3 +13,4 @@
 - 2026-11-09 自 Codex 1.0.89 导入上游件并做 pi 宿主适配；2026-11-26 与 diagram-design 合并为三车道路由。
 - 2026-11-29 上游专有件移除：交互车道的指南、图表说明、渲染脚本改为中文自写，本 skill 可公开。
 - 2026-12-16 移除 vendor/diagram-design（5.8MB）：静态图车道改为自写精简指南，PNG 导出改为自带脚本。
+- 2026-12-27 移除 Mermaid、matplotlib 数据图车道及依赖（只保留 PNG 导出所需的 Playwright）；随后对齐 Codex visualize 1.1.1 的能力：参考其设计系统、图表/地图/mockup/插图/仪表盘/控件/状态与微件覆盖面，自写 `assets/runtime.css`、`assets/runtime.js` 及中文指南，未复制其专有文字、脚本或资产。
