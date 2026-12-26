@@ -11,3 +11,4 @@
 | 2026-12-27 | — | SKILL.md、lanes/（删除）、scripts/run.py、pyproject.toml、uv.lock、install-files.txt、NOTICE.md、tests/visualize.py | 收敛为单车道（HTML + 内联 SVG）；移除 Mermaid 与 matplotlib 数据图及对应依赖 |
 | 2026-12-27 | Codex visualize 1.1.1（能力参考） | assets/runtime.css、assets/runtime.js、scripts/render.py、references/*、SKILL.md、install-files.txt、NOTICE.md、tests/visualize.* | 对齐 Codex visualize 1.1.1 能力：自写运行时（主题/组件/控件/Tweak/轮播/仪表盘/日历/请求瀑布/火焰图/错误堆栈）、ECharts 配方与参考指南；render.py 直接输出含运行时的独立 HTML，支持 --check |
 | 2026-12-27 | — | assets/runtime.css、assets/runtime.js、templates/dashboard.html、references/runtime-api.md、references/dashboards.md、references/charts-echarts.md、SKILL.md、scripts/check_page.py、scripts/run.py、tests/visualize.* | 质量改进：提升 runtime 基线（卡片/KPI/表格分页）、新增 VizCharts 主题助手与 dashboard starter、加 runtime API 速查和浏览器检查命令 |
+| 2026-12-27 | — | SKILL.md、references/charts.md | 参考同类 skill 增补：标题/副标题规则、数据量门槛、配色策略与带符号/瀑布色规、主视图主导与反模式自查 |
