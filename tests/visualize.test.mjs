@@ -35,6 +35,10 @@ test("visualize ships the skill and license without creating an environment", {
 	assert.ok(existsSync(path.join(dest, "references", "runtime-api.md")));
 	const template = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), path.join(dest, "templates", "dashboard.html"), "--check"], { cwd, env });
 	assert.equal(template.status, 0, template.stderr);
+	writeFileSync(path.join(cwd, "data.csv"), "date,region,channel,orders,revenue,refunds\n2026-01-01,East,Web,2,100.5,2.1\n");
+	const made = run(py, ["-ISB", path.join(dest, "scripts", "make_dashboard.py"), "data.csv", "made.fragment.html"], { cwd, env });
+	assert.equal(made.status, 0, made.stderr);
+	assert.match(readFileSync(path.join(cwd, "made.fragment.html"), "utf8"), /2026-01-01,East,Web,2,100\.5,2\.1/);
 
 	writeFileSync(path.join(cwd, "fragment.html"), '<div id="example"><p id="lead">plot</p></div>');
 	const checked = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "fragment.html", "--check"], { cwd, env });

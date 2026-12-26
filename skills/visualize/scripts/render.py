@@ -79,6 +79,9 @@ class FragmentCheck(HTMLParser):
                 "attrs": attributes,
                 "source": "",
                 "inert": self.inert > 0,
+                "js": (attributes.get("type") or "").strip().lower() in (
+                    "", "module", "text/javascript", "application/javascript", "text/ecmascript",
+                ),
             }
             self.scripts.append(script)
         if tag not in VOID_TAGS:
@@ -146,7 +149,7 @@ def check_fragment(source: str) -> tuple[list[str], list[str]]:
     if node:
         with tempfile.TemporaryDirectory(prefix="viz-check-") as tmp:
             for i, script in enumerate(parser.scripts):
-                if script["inert"]:
+                if script["inert"] or not script.get("js", True):
                     continue
                 src = script["attrs"].get("src")
                 if src or not script["source"].strip():

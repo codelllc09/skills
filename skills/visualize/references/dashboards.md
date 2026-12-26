@@ -2,7 +2,7 @@
 
 pi 没有 Codex 的 Dashboard Page 宿主；用单页 HTML 里的运行时布局部件搭一个可筛选、可排序、可联动的工作台。
 
-**最快起步**：复制 `templates/dashboard.html` 为 `dashboard.fragment.html`，只改 `sampleRows()` 与文案，再 `render.py` 合成；它已经包含 KPI+sparkline、前期对照、峰值标注、区域×渠道合并/堆叠柱、占比环、退款瀑布、分页可排序明细与行详情。API 速查见 `runtime-api.md`（不用读 `runtime.js` 源码）。
+**最快起步**：`python3 "<skill-dir>/scripts/make_dashboard.py" orders.csv dashboard.fragment.html` 一条命令把 CSV 注入模板，再 `render.py` 合成；模板已包含 KPI+sparkline、前期对照、峰值标注、区域×渠道合并/堆叠柱、占比环、退款瀑布、分页可排序明细与行详情。表头不同时才改 `parseRows` 映射；API 速查见 `runtime-api.md`（不用读 `runtime.js` 源码）。
 
 ## 布局部件
 
