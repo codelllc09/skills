@@ -29,19 +29,18 @@ Git Bash/Python 等原生命令时，PowerShell 仍按控制台码页解码其�
 - 开括号不配对 = 静默 rc=1 零诊断（未触远端）；闭括号不配对 = ParserError 可见但暴露包装命令；
   嵌套配对、多行 scriptblock 均正常
 - scriptblock 实用上限 ≈127KB（本地 execve 单参 MAX_ARG_STRLEN；超限 bash 层
-  `Argument list too long` rc126，无审计无网络）——大脚本走 push 脚本 `& D:/project-a/x.ps1`；
-  审计行全长记录 scriptblock，超大块会膨胀审计卷
-- 外部 timeout/Ctrl-C：远端即刻取消、无孤儿，部分副作用保留；本地无审计行（审计在子进程返回后写）
+  `Argument list too long`）——大脚本走 push 脚本 `& D:/project-a/x.ps1`
+- 超时或中断后可能有部分副作用。先只读核实，勿自动重试。
 - 标准头：调原生命令（Git Bash/Python）或需干净中文输出时，脚本开头加
   `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $PSStyle.OutputRendering='PlainText'`
   （后者去掉报错里的 ANSI 色码）；纯 cmdlet 对象管道可不加
-- 免引号：`remote-run ps <host> -- - <<'EOF' … EOF` 从 stdin 读 scriptblock（审计仍记全文）
+- 免引号：`remote-run ps <host> -- - <<'EOF' … EOF` 从 stdin 读 scriptblock
 - 延迟：每次 ps 都要本地 pwsh 启动 + SSH/PSRP 握手，小脚本实测中位 ~4–6s；多个只读查询
   合并进同一 scriptblock，别拆成多次调用
 - bash↔PS 两层引号实践（引号字符本身活着上 wire，协议层不改写）：bash 单引号包裹下，PS 内嵌
   双引号勿用 `\"`（PS 反斜杠非转义符，会提前闭合），用反引号转义或双写；PS 单引号走 dance
-  `''"'"''`；写完核对审计行 argv（即 wire 原文）
-- 并发安全：多 ps 同时发起实测正常，审计按 ts 区分
+  `''"'"''`
+- 并发安全：多 ps 同时发起实测正常，审计按 `request_id` 区分
 - 回传对象带 PSComputerName/RunspaceId 反序列化附加属性，比对时忽略即可
 - 选型：探测/深操作/管道分析用 ps；文件传输用 push/pull；rc 敏感的短命令用兼容层尾缀形态
 
@@ -99,5 +98,4 @@ job.ps1 把逻辑包进 main 函数、末行 `main *> D:\project-a\job.log`（�
 
 ### 审计
 
-~/.pi/agent/remote-run.jsonl（Windows：%USERPROFILE%\.pi\agent\remote-run.jsonl；每次 exec/write/ps/push/pull 含政策性拒绝写一行；list 与 note、用法错误不落；
-pull 行 argv 与 CLI 同序）
+脚本内容不入审计，见[结果与审计](remote-run-design.md#结果与审计)。

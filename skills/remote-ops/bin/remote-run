@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-"""remote-run — ssh/rsync/PSRP 收口包装。机制层，设计见 docs/remote-run-design.md。
+"""remote-run — ssh/rsync/PSRP 收口包装。见 docs/remote-run-design.md。
 
-职责（仅三件）：校验别名在册、注入 ClearAllForwardings、落审计 JSONL。
-argv 零改写：remote argv（-- 之后）与 ssh 选项区（host 与 -- 之间）原样透传，
-wrapper flag（--allow-once）只在自己的区域被消化。转发检测是拒绝的依据，
-不是改写的依据。
-
-退出码：0 成功；2 用法错/不支持（含 write 对非 POSIX 远端 shell 的政策性拒绝）；3 不在册；4 需人工转发；其余 = 远端命令
-退出码透传（注意 2/3/4 与远端 rc 的命名空间重叠，以审计行的 cmd/argv 区分）。
-用法错误（用法/形状类 exit 2）不落审计：那是 agent 手抖，不是政策事件；
-一切政策性拒绝（不在册 3、转发 4、非 POSIX write 拒 2）必落审计；9 = write 远端备份失败。
+仅解析 host 前的 wrapper 参数。ssh 选项与远端 argv 透传，审计不保存原文。
+默认继承终端。--json 捕获有界输出，--timeout 只限制本地客户端，不重试。
 """
+import codecs
+import errno
+import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
 
 if sys.platform == "win32":
@@ -29,10 +30,10 @@ if sys.platform == "win32":
             except Exception:
                 pass
 
-SKILL_DIR = Path(__file__).resolve().parent.parent
 REMOTE_JSON = Path(os.environ.get("REMOTE_JSON", Path.home() / ".config" / "remote-ops" / "hosts.json"))
 AUDIT = Path(os.environ.get("REMOTE_AUDIT", Path.home() / ".pi/agent/remote-run.jsonl"))
 SSH_BIN = os.environ.get("REMOTE_SSH_BIN", "ssh")
+SCP_BIN = os.environ.get("REMOTE_SCP_BIN", "scp")
 RSYNC_BIN = os.environ.get("REMOTE_RSYNC_BIN", "rsync")
 PWSH_BIN = os.environ.get("REMOTE_PWSH_BIN", "pwsh")
 CLEAR = ["-o", "ClearAllForwardings=yes"]
@@ -47,6 +48,7 @@ FWD_RE = re.compile(r"^-[A-Za-z]*[LRD](?![A-Za-z])")
 TUNNEL_RE = re.compile(r"^-[A-Za-z]*[JWw]")
 
 USAGE = """用法:
+  exec/write/push/pull/ps/probe 在 host 前可加 --json（有界结果）和 --timeout 秒（超时 rc124，勿重试）
   remote-run exec [--allow-once] <host> [ssh-opts...] -- <remote argv...>  # ssh 透传
       ssh-opts 位于 host 与 -- 之间，原样进入 ssh 选项区（如 -t -p 2222）
   remote-run write [--allow-once] <host> <path>    # stdin 写入，先备份（仅 POSIX 远端 shell）
@@ -58,161 +60,754 @@ USAGE = """用法:
       控制侧需 pwsh，目标侧需 sshd_config 配 powershell 子系统（-sshs）
       对象/编码/退出码在协议层序列化，不经 sshd→PS5.1 翻译层；花括号须配对
       末参为 - 时从 stdin 读取 scriptblock（heredoc 免 bash 引号层）
+  remote-run probe [--json] [--timeout 秒] <host>  # 仅读一个在册目标，默认 30 秒
+  remote-run doctor [--json] [--compare <remote-ops 目录>]  # 本地自检，不联网
   remote-run list [--json]                         # 列出主机（四列 alias/ssh/shell/role；--json 输出 hosts 数组）
   remote-run note                                  # 输出 PI_SP_ENV_NOTES 判例行"""
 
 
-def die(code: int, msg: str) -> None:
-    print(f"remote-run: {msg}", file=sys.stderr)
-    sys.exit(code)
+POSIX_SHELLS = (None, "posix", "sh", "bash", "dash", "ksh", "zsh")
+ACTIONS = ("exec", "write", "ps", "push", "pull", "probe")
+STREAM_LIMIT = 64 * 1024
+RESULT_LIMIT = 256 * 1024
 
 
-def hosts_data() -> list:
+class Failure(Exception):
+    def __init__(self, rc, code, message):
+        super().__init__(message)
+        self.rc = rc
+        self.code = code
+
+
+class Sample:
+    """各流只保留固定大小的首尾。即使超限也继续排空管道。"""
+
+    def __init__(self):
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.total = 0
+
+    def drain(self, pipe):
+        half = STREAM_LIMIT // 2
+        with pipe:
+            while chunk := pipe.read1(32768):
+                self.total += len(chunk)
+                split = min(len(chunk), half - len(self.head))
+                self.head.extend(chunk[:split])
+                self.tail.extend(chunk[split:])
+                del self.tail[:-half]
+
+    def result(self, limit):
+        truncated = self.total > limit
+        data = self.head + self.tail
+        if not truncated:
+            text = data.decode("utf-8", "replace")
+        else:
+            # 留出分隔符的空间。UTF-8 切口跳过半个字符，流内非法字节照常替换。
+            half = (limit - 5) // 2
+            head = codecs.getincrementaldecoder("utf-8")("replace").decode(data[:half], final=False)
+            tail = re.sub(rb"^[\x80-\xbf]{1,3}", b"", data[-half:]).decode("utf-8", "replace")
+            text = head + "\n…\n" + tail
+        return {"text": text, "bytes": self.total, "truncated": truncated}
+
+
+class Request:
+    def __init__(self, cmd):
+        self.cmd = cmd
+        self.host = None
+        self.alias = None
+        self.request_id = uuid.uuid4().hex
+        self.json = False
+        self.timeout = None
+        self.allow_once = False
+        self.scp = False
+        self.note = None
+        self.started = None
+        self.content = None
+        self.entry = None
+        self.probe = None
+        self.stdout = Sample()
+        self.stderr = Sample()
+
+    def parse(self, args):
+        """只消费连续的 wrapper 选项。先识别 --json，再报告参数错误。"""
+        timeouts = []
+        invalid = False
+        i = 0
+        while i < len(args) and args[i].startswith("--"):
+            arg = args[i]
+            i += 1
+            if arg == "--json":
+                self.json = True
+            elif arg == "--allow-once":
+                self.allow_once = True
+            elif arg == "--scp":
+                self.scp = True
+            elif arg == "--timeout" and i < len(args) and not args[i].startswith("--"):
+                timeouts.append(args[i])
+                i += 1
+            elif arg.startswith("--timeout="):
+                timeouts.append(arg.split("=", 1)[1])
+            else:
+                invalid = True
+        if invalid:
+            raise Failure(2, "usage", "未知选项或缺少参数，请检查 host 前的选项")
+        if self.cmd == "probe" and self.allow_once:
+            raise Failure(2, "usage", "probe 仅支持在册主机")
+        if self.scp and self.cmd not in ("push", "pull"):
+            raise Failure(2, "usage", "--scp 仅适用于 push/pull")
+        if timeouts:
+            try:
+                timeout = float(timeouts[0])
+            except ValueError:
+                timeout = 0
+            # 兼容 Windows WaitForSingleObject 的毫秒范围。
+            if len(timeouts) != 1 or not 0 < timeout <= 4294967:
+                raise Failure(2, "usage", "--timeout 需要一个正秒数（最多 4294967 秒）")
+            self.timeout = timeout
+        if i == len(args):
+            raise Failure(2, "usage", f"{self.cmd} 需要 <host>")
+        self.host = args[i]
+        return args[i + 1:]
+
+    def refuse(self, rc, reason, message):
+        self.note = "refused:" + reason
+        raise Failure(rc, "policy_refused", message)
+
+    def check_host(self):
+        """精确命中别名或 SSH 名。所有通道统一派到 ssh，只记录经核实的 alias。"""
+        hosts = hosts_data()
+        self.alias = "[redacted]"
+        matches = [h for h in hosts if self.host in (h.get("alias"), h.get("ssh"))]
+        if not matches:
+            host = host_part(self.host)
+            if any(host == host_part(name) for h in hosts for name in host_names(h)):
+                self.refuse(3, "unregistered", "已知主机须使用清单中的准确名称")
+            if not self.allow_once:
+                self.refuse(3, "unregistered", "主机未登记，请检查 hosts.json。")
+            if not valid_target(self.host):
+                raise Failure(2, "usage", "请使用有效 SSH Host 别名，端口或 IPv6 地址交由用户配置")
+            self.note = "allow-once"
+            if not self.json:
+                print("remote-run: 主机不在 hosts.json，--allow-once 放行本次", file=sys.stderr)
+            return self.host
+
+        entry = matches[0]
+        names = host_names(entry)
+        if any(other is not entry and names & host_names(other) for other in hosts):
+            raise Failure(2, "config_error", "目标不唯一，请先用 doctor 检查清单")
+        if not entry.get("ssh"):
+            self.refuse(3, "unregistered", "本机或未登记 SSH 的条目不支持远程操作")
+        if not valid_target(entry["ssh"]):
+            raise Failure(2, "config_error", "清单的 SSH 别名无效，端口或 IPv6 地址交由用户配置")
+        alias = entry.get("alias")
+        if alias and re.fullmatch(r"[\w.-]{1,255}", alias) and not re.fullmatch(r"[0-9.]+", alias):
+            self.alias = alias
+        if self.cmd == "write" and entry.get("shell") not in POSIX_SHELLS:
+            self.refuse(2, "nonposix-shell", "非 POSIX 远端无法保证备份，请改用 exec 手动写。")
+        self.entry = entry
+        return entry["ssh"]
+
+    def finish(self, rc, error=None):
+        ms = int((time.monotonic() - self.started) * 1000) if self.started is not None else 0
+        # 显式白名单。任意 shell 文本、脚本、路径、SSH 参数、诊断和输出均可能含凭据。
+        meta = {"request_id": self.request_id, "cmd": self.cmd, "host": self.alias,
+                "rc": rc, "ms": ms, "note": self.note, "timeout_s": self.timeout}
+        if self.started is not None or (error and error.code == "policy_refused"):
+            audit(meta, error.code if error else None)
+        if self.json:
+            result = dict(meta, schema_version=1, ok=rc == 0, error=None)
+            if error:
+                result["error"] = {"code": error.code, "message": str(error)[:1024], "retryable": False}
+            # JSON 转义可能使结果膨胀，按最终序列化字节数收紧首尾预算。
+            # 每个原始字节最多转义成 6 字节，16 KiB × 2 留足元数据空间。
+            if self.cmd == "probe":
+                result["probe"] = self.probe
+            for limit in (STREAM_LIMIT, STREAM_LIMIT // 2, STREAM_LIMIT // 4):
+                if self.cmd != "probe":
+                    result.update(stdout=self.stdout.result(limit), stderr=self.stderr.result(limit))
+                data = json.dumps(result, separators=(",", ":")).encode("ascii") + b"\n"
+                if len(data) <= RESULT_LIMIT:
+                    break
+            sys.stdout.buffer.write(data)
+        elif self.probe is not None:
+            print_probe(self.probe)
+        elif error and (self.cmd == "probe" or self.started is None or error.code in ("launch_error", "outcome_unknown")):
+            context = f"outcome_unknown ({self.request_id}): " if error.code == "outcome_unknown" else ""
+            print(f"remote-run: {context}{error}", file=sys.stderr)
+        return rc
+
+
+def open_audit(path, flags):
+    # 预检避免打开设备文件。再检查实际文件描述符，拒绝跟随链接或阻塞在 FIFO。
+    if AUDIT.is_symlink() or (AUDIT.exists() and not AUDIT.is_file()):
+        raise OSError("审计目标不是普通文件")
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("审计目标不是普通文件")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def audit(meta, error_code):
+    record = dict(meta, ts=time.strftime("%Y-%m-%dT%H:%M:%S"), error_code=error_code)
+    try:
+        AUDIT.parent.mkdir(parents=True, exist_ok=True)
+        with open(AUDIT, "a", encoding="utf-8", opener=open_audit) as f:
+            f.write(json.dumps(record) + "\n")
+    except OSError:
+        print("remote-run: 审计写入失败（结果保留），请运行 doctor", file=sys.stderr)
+
+
+def hosts_data():
     try:
         data = json.loads(REMOTE_JSON.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        die(2, f"清单不存在: {REMOTE_JSON}")
-    except UnicodeDecodeError as e:
-        die(2, f"清单编码不是 UTF-8: {e}")
-    except json.JSONDecodeError as e:
-        die(2, f"清单损坏: {e}")
-    if not isinstance(data, dict) or not isinstance(data.get("hosts"), list) \
-            or not all(isinstance(h, dict) for h in data["hosts"]):
-        die(2, "清单形状不对：应为 {\"hosts\": [ {…}, … ]}")
+    except UnicodeDecodeError:
+        raise Failure(2, "config_error", "清单编码不是 UTF-8")
+    except (OSError, ValueError) as e:
+        raise Failure(2, "config_error", f"清单读取失败: {e}")
+    if not isinstance(data, dict) or not isinstance(data.get("hosts"), list) or not all(
+        isinstance(h, dict) and all(isinstance(h.get(k), (str, type(None))) for k in ("alias", "ssh"))
+        for h in data["hosts"]
+    ):
+        raise Failure(2, "config_error", '清单形状不对：应为 {"hosts": [ {…}, … ]}')
     return data["hosts"]
 
 
-def registered_hosts() -> set:
-    """可远程操作的主机名集合。ssh 为 null 的是本机条目（如 local），不入在册：
-    exec/write/ps/push/pull 一律 rc3，与 note 的 MANDATE 豁免对称（T5-tc3 F6）。"""
-    out = set()
-    for h in hosts_data():
-        if not h.get("ssh"):
-            continue
-        for key in ("alias", "ssh"):
-            if h.get(key):
-                out.add(h[key])
-    return out
+def valid_target(name):
+    # scp/rsync 用冒号分隔主机和路径。所有通道都使用 SSH Host 别名。
+    return bool(name and not name.startswith("-") and re.fullmatch(r"[\w.@%+-]+", name))
 
 
-def audit(cmd: str, host: str, argv: list, rc: int, ms: int, note=None, ssh_opts=None) -> None:
-    line = json.dumps(
-        {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "cmd": cmd, "host": host,
-         "argv": argv, "rc": rc, "ms": ms, "note": note,
-         "ssh_opts": ssh_opts if ssh_opts is not None else []},
-        ensure_ascii=False,
-    )
-    try:
-        AUDIT.parent.mkdir(parents=True, exist_ok=True)
-        with AUDIT.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except OSError as e:
-        print(f"remote-run: 审计写入失败（结果保留）: {e}", file=sys.stderr)
+def host_names(entry):
+    return {name.casefold() for name in (entry.get("alias"), entry.get("ssh")) if name}
 
 
-def refuse(cmd: str, host: str, argv: list, code: int, note: str, msg: str, ssh_opts=None) -> None:
-    """拒绝也留痕：审计行先落，再退出。"""
-    audit(cmd, host, argv, code, 0, note, ssh_opts)
-    die(code, msg)
+def host_part(name):
+    # 只用于拒绝已知目标的变体，不据此选主机、改账号或放行。
+    return name.rsplit("@", 1)[-1].rstrip(".").casefold()
 
 
-def check_host(cmd: str, host: str, argv: list, allow_once: bool) -> "str | None":
-    """在册返回 None；不在册时审计并退出（allow-once 除外，返回 note）。"""
-    if host in registered_hosts():
-        return None
-    if allow_once:
-        print(f"remote-run: {host} 不在 hosts.json，--allow-once 放行本次", file=sys.stderr)
-        return "allow-once"
-    refuse(cmd, host, argv, 3, "refused:unregistered",
-           f"主机 {host} 未登记。在 hosts.json 加条目（模板 hosts.example.json），"
-           f"或 --allow-once 放行本次。")
+def registered_hosts(hosts):
+    # ssh 为 null 的本机条目不入在册。
+    return {name for h in hosts if h.get("ssh") for name in (h.get("alias"), h["ssh"]) if name}
 
 
-def run(argv: list) -> "tuple[int, int]":
-    t0 = time.monotonic()
-    p = subprocess.run(argv)
-    return p.returncode, int((time.monotonic() - t0) * 1000)
+# 目标侧只需 sh 和常见 Unix 工具。目录锁保护并行 write，暂存与目标同一文件系统。
+WRITE_SCRIPT = r"""
+export LC_ALL=C
+umask 077
+fail() { printf 'remote-run: %s\n' "$2" >&2; exit "$1"; }
+metadata() {
+    stat -c '%u:%g:%a:%h' "$1" 2>/dev/null || stat -f '%u:%g:%Lp:%l' "$1"
+}
+digest() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum < "$1"
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 < "$1"
+    else
+        return 1
+    fi
+}
+cd -P "$1" || fail 10 'cannot enter target directory'
+dst="./$2"
+bak="$dst.bak"
+txn="./.$2.remote-run.lock"
+mkdir "$txn" || fail 11 'cannot acquire write lock'
+trap 'rm -f "$txn/new" "$txn/old"; rmdir "$txn"' 0
+trap 'exit 12' HUP INT TERM
+chmod 700 "$txn" || exit 10
+[ ! -L "$dst" ] || fail 10 'symlink refused'
+[ ! -L "$bak" ] && { [ ! -e "$bak" ] || [ -f "$bak" ]; } || fail 9 'unsafe backup'
+if [ -e "$dst" ]; then
+    [ -f "$dst" ] && [ -w "$dst" ] && [ ! -u "$dst" ] && [ ! -g "$dst" ] ||
+        fail 10 'unsafe or unwritable target'
+    meta=$(metadata "$dst") || exit 10
+    case "$meta" in *:1) ;; *) fail 10 'hard links refused' ;; esac
+    cp -p "$dst" "$txn/new" || exit 10
+else
+    meta=
+fi
+cat > "$txn/new" || fail 12 'staging failed'
+if [ -n "$meta" ]; then
+    actual=$(metadata "$txn/new") && [ "$actual" = "$meta" ] ||
+        fail 10 'cannot preserve permissions'
+else
+    chmod 600 "$txn/new" || exit 10
+fi
+sum=$(digest "$txn/new") || fail 12 'SHA-256 unavailable'
+[ "${sum%% *}" = "$3" ] || fail 12 'incomplete or corrupt input'
+if [ -n "$meta" ]; then
+    [ ! -L "$dst" ] && [ -f "$dst" ] || exit 10
+    cmp -s "$dst" "$txn/new"
+    case $? in 0) exit 0 ;; 1) ;; *) fail 12 'comparison failed' ;; esac
+    cp -p "$dst" "$txn/old" || exit 9
+    saved=$(metadata "$txn/old") && [ "$saved" = "$meta" ] || exit 9
+    mv -f "$txn/old" "$bak" || exit 9
+else
+    [ ! -L "$dst" ] && [ ! -e "$dst" ] || exit 10
+fi
+mv -f "$txn/new" "$dst" || fail 13 'replacement failed'
+""".strip()
 
 
-def main() -> None:
-    args = sys.argv[1:]
-    if not args:
-        print(USAGE, file=sys.stderr)
-        sys.exit(2)
+WRITE_ERRORS = {
+    9: ("backup_failed", "远端备份失败，已阻止写入"),
+    10: ("unsafe_target", "路径、文件类型或权限不适合原子替换"),
+    11: ("write_locked", "无法取得写入锁，请检查目录权限或并发操作"),
+    12: ("integrity_error", "暂存或 SHA-256 校验失败"),
+    13: ("replace_failed", "远端原子替换失败"),
+}
 
-    cmd = args[0]
-    rest = args[1:]
-    # wrapper flag 只在子命令与 <host> 之间被消化（当前仅 --allow-once）；
-    # host 后的 ssh 选项区、-- 之后的 remote argv 中的同名 token 原样透传，
-    # 不会误触发放行（review P1：越界扫描曾让远程参数意外绕过在册校验）
-    allow_once = False
-    use_scp = False
-    while rest and rest[0] in ("--allow-once", "--scp"):
-        if rest[0] == "--allow-once":
-            allow_once = True
+
+def atomic_write(req, host, path):
+    directory, name = posixpath.split(path)
+    if not path.startswith("/") or name in ("", ".", ".."):
+        raise Failure(2, "usage", "write 需要字面绝对文件路径")
+    # 先收齐 stdin 再派发。摘要校验可识别 SSH 断流导致的提前 EOF。
+    req.content = sys.stdin.buffer.read()
+    digest = hashlib.sha256(req.content).hexdigest()
+    command = shlex.join(["sh", "-c", WRITE_SCRIPT, "remote-run", directory, name, digest])
+    return [SSH_BIN, *CLEAR, "-T", host, command]
+
+
+# 两种通道只返回固定字段。忽略清单中的路径、备注和命令，避免执行清单文本。
+POSIX_PROBE = r"""
+export LC_ALL=C
+printf 'remote-run-probe-v1\n'
+printf 'os=%s\n' "$(uname -s)"
+printf 'release=%s\n' "$(uname -r)"
+printf 'cpu=%s\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null)"
+if [ -r /proc/meminfo ]; then
+    ram=$(awk '$1=="MemTotal:" { printf "%.0f", $2*1024; exit }' /proc/meminfo)
+else
+    ram=$(sysctl -n hw.memsize 2>/dev/null || sysctl -n hw.physmem 2>/dev/null)
+fi
+printf 'ram=%s\n' "$ram"
+printf 'disk=%s\n' "$(df -Pk / | awk 'NR==2 && $4 ~ /^[0-9]+$/ { printf "%.0f", $4*1024 }')"
+printf 'shell=%s\n' "${SHELL##*/}"
+for tool in rsync pwsh; do
+    if command -v "$tool" >/dev/null 2>&1; then available=yes; else available=no; fi
+    printf '%s=%s\n' "$tool" "$available"
+done
+printf 'end-probe\n'
+""".strip()
+
+WINDOWS_PROBE = r"""
+$ErrorActionPreference='Stop'
+$system=Get-CimInstance -ClassName Win32_OperatingSystem
+$drive=Get-PSDrive -Name ($env:SystemDrive.TrimEnd(':'))
+'remote-run-probe-v1'
+'os=Windows'
+'release=' + $system.Version
+'cpu=' + [Environment]::ProcessorCount
+'ram=' + ([long]$system.TotalVisibleMemorySize * 1024)
+'disk=' + $drive.Free
+'shell=powershell'
+if (Get-Command rsync -CommandType Application -ErrorAction SilentlyContinue) { 'rsync=yes' } else { 'rsync=no' }
+'pwsh=yes'
+'end-probe'
+""".strip()
+
+
+def probe_command(req, entry):
+    target = entry["ssh"]
+    if req.timeout is None:
+        req.timeout = 30
+    if entry.get("shell") == "powershell":
+        pwsh = shutil.which(PWSH_BIN)
+        if not pwsh:
+            raise Failure(2, "launch_error", "PowerShell 探测需要本地 pwsh")
+        # target 仅允许 valid_target 的字符。传入 PSRP 的 SSH 选项也禁止转发和交互。
+        script = ("$ErrorActionPreference='Stop'; "
+                  f"Invoke-Command -HostName '{target}' "
+                  "-Options @{ClearAllForwardings='yes';BatchMode='yes';"
+                  "StrictHostKeyChecking='yes';UpdateHostKeys='no'} -ScriptBlock { "
+                  + WINDOWS_PROBE + " }")
+        return [pwsh, "-NoProfile", "-NonInteractive", "-Command", script]
+    if entry.get("shell") not in POSIX_SHELLS:
+        raise Failure(2, "config_error", "不支持此远端 shell")
+    return [SSH_BIN, *CLEAR, "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "UpdateHostKeys=no", target, shlex.join(["sh", "-c", POSIX_PROBE])]
+
+
+def parse_probe(sample):
+    invalid = Failure(1, "probe_error", "探测结果不完整或格式不符，请检查目标 shell 与探测依赖")
+    if sample.total > 2048:
+        raise invalid
+    lines = sample.result(STREAM_LIMIT)["text"].splitlines()
+    if not lines or lines[0] != "remote-run-probe-v1" or lines[-1] != "end-probe":
+        raise invalid
+    facts = {}
+    for line in lines[1:-1]:
+        key, sep, value = line.partition("=")
+        if not sep or key in facts:
+            raise invalid
+        if key in ("cpu", "ram", "disk"):
+            if value and not re.fullmatch(r"[0-9]{1,20}", value):
+                raise invalid
+            facts[key] = int(value) if value else None
+        elif key in ("rsync", "pwsh"):
+            if value not in ("yes", "no"):
+                raise invalid
+            facts[key] = value == "yes"
+        elif key in ("os", "release", "shell"):
+            if not re.fullmatch(r"[a-zA-Z0-9_.+~-]{0,160}", value):
+                raise invalid
+            facts[key] = value or None
         else:
-            use_scp = True
-        rest = rest[1:]
-    if use_scp and cmd not in ("push", "pull"):
-        die(2, "--scp 仅适用于 push/pull")
-    if allow_once and cmd not in ("exec", "write", "push", "pull", "ps"):
-        die(2, "--allow-once 仅适用于 exec/write/push/pull/ps")
+            raise invalid
+    if set(facts) != {"os", "release", "cpu", "ram", "disk", "shell", "rsync", "pwsh"} or not facts["os"]:
+        raise invalid
+    return facts
+
+
+def compare_fact(key, actual, saved):
+    if actual is None:
+        return "unavailable"
+    if saved is None or saved == "":
+        return "unlisted"
+    # 清单允许自然语言快照。仅比较单位及含义明确的值。
+    value = str(saved).strip().casefold()
+    if key in ("ram", "disk"):
+        units = {"": 1, "b": 1, "kib": 1024, "mib": 1024**2, "gib": 1024**3, "tib": 1024**4}
+        match = re.fullmatch(r"([0-9]{1,20})\s*([kmgt]ib|b)?", value)
+        if not match:
+            return "incomparable"
+        expected = int(match[1]) * units[match[2] or ""]
+    elif key == "cpu":
+        if not re.fullmatch(r"[0-9]{1,10}", value):
+            return "incomparable"
+        expected = int(value)
+    elif key in ("rsync", "pwsh"):
+        flags = {"true": True, "yes": True, "false": False, "no": False}
+        if value not in flags:
+            return "incomparable"
+        expected = flags[value]
+    else:
+        actual = actual.casefold()
+        expected = value
+        if key == "shell" and value == "posix" and actual in POSIX_SHELLS:
+            return "match"
+        if key == "os" and value not in ("linux", "darwin", "windows", "freebsd", "openbsd", "netbsd"):
+            return "match" if actual == value else "incomparable"
+    return "match" if actual == expected else "different"
+
+
+def probe_report(entry, sample):
+    facts = parse_probe(sample)
+    comparison = {key: compare_fact(key, value, entry.get(key)) for key, value in facts.items()}
+    return {"facts": facts, "comparison": comparison}
+
+
+def print_probe(report):
+    for key, value in report["facts"].items():
+        if value is None:
+            value = "-"
+        elif key in ("ram", "disk"):
+            value = f"{value / 1024**3:.2f} GiB"
+        print(f"{key}\t{value}\t{report['comparison'][key]}")
+
+
+def prepare(req, args):
+    """先校验参数和政策，再读取写入内容或启动客户端。"""
+    cmd = req.cmd
+    if cmd == "probe":
+        if args:
+            raise Failure(2, "usage", "probe 只接受一个在册主机")
+        req.check_host()
+        return probe_command(req, req.entry)
 
     if cmd == "exec":
-        host = rest[0] if rest else die(2, "exec 需要 <host>")
-        rest = rest[1:]
-        if "--" not in rest:
-            die(2, "argv 须以 -- 分隔（ssh 选项放 host 与 -- 之间）")
-        i = rest.index("--")
-        ssh_opts, remote = rest[:i], rest[i + 1:]
-        note = check_host(cmd, host, remote, allow_once)
-        # 转发/隧道检测（三类见上方注释）；-o 的值 token（含 Forward 字样）
-        # 一并扫：glued 与分离形态都覆盖，误报面 ≈ 0（仅 ssh 选项区）
-        fwd_hit = [a for a in ssh_opts
-                   if FWD_RE.match(a) or TUNNEL_RE.match(a) or "forward" in a.lower()]
-        if fwd_hit:
-            refuse(cmd, host, remote, 4, "refused:forwarding",
-                   f"ssh 选项区含转发/隧道类参数（{', '.join(fwd_hit)}）：需人工确认，"
-                   f"请在终端手动执行：\n  {' '.join([SSH_BIN, *ssh_opts, host, *remote])}",
-                   ssh_opts)
-        full = [SSH_BIN, *CLEAR, *ssh_opts, host, *remote]
-        rc, ms = run(full)
-        audit(cmd, host, remote, rc, ms, note, ssh_opts)
-        sys.exit(rc)
+        if "--" not in args:
+            raise Failure(2, "usage", "argv 须以 -- 分隔（ssh 选项放 host 与 -- 之间）")
+        i = args.index("--")
+        opts, remote = args[:i], args[i + 1:]
+        host = req.check_host()
+        if any(FWD_RE.match(a) or TUNNEL_RE.match(a) or "forward" in a.lower() for a in opts):
+            req.refuse(4, "forwarding", "转发或隧道需人工确认，请在终端手动执行。参数与命令已隐藏。")
+        return [SSH_BIN, *CLEAR, *opts, host, *remote]
 
-    elif cmd == "write":
-        if len(rest) != 2:
-            die(2, "write 需要 <host> <path>，内容走 stdin")
-        host, path = rest
-        # 远程命令是 POSIX sh 语法；非 POSIX 远端 shell（如 PowerShell）会让
-        # "先备份"静默失效 —— fail-closed 拒绝（hosts.json 可选 shell 字段标记）。
-        for h in hosts_data():
-            if host in (h.get("alias"), h.get("ssh")) \
-                    and h.get("shell") not in (None, "posix", "sh", "bash", "dash", "ksh", "zsh"):
-                refuse(cmd, host, [path], 2, "refused:nonposix-shell",
-                       f"{host} 的远端 shell 非 POSIX（hosts.json shell={h.get('shell')}），"
-                       f"write 的备份语义无法保证。请改用 exec 手动写。")
-        note = check_host(cmd, host, [path], allow_once)
-        content = sys.stdin.buffer.read()
-        q = shlex.quote
-        # 备份失败（权限/只读文件系统等）阻断写入而非静默吞掉——"先备份"是契约；
-        # 文件不存在则跳过备份（新文件无源可备）。exit 9 区分备份失败。
-        remote_cmd = (f"if [ -e {q(path)} ]; then cp -p -- {q(path)} {q(path + '.bak')} "
-                      f"|| {{ echo 'remote-run: backup failed' >&2; exit 9; }}; fi; "
-                      f"cat > {q(path)}")
-        full = [SSH_BIN, *CLEAR, host, remote_cmd]
-        rc, ms = 0, 0
-        t0 = time.monotonic()
-        p = subprocess.run(full, input=content)
-        rc, ms = p.returncode, int((time.monotonic() - t0) * 1000)
-        audit(cmd, host, [path], rc, ms, note)
-        sys.exit(rc)
+    if cmd == "ps":
+        pwsh = shutil.which(PWSH_BIN)
+        if not pwsh:
+            raise Failure(2, "launch_error", "控制侧 pwsh 不可用，需 PowerShell 7+")
+        if not args or args[0] != "--":
+            raise Failure(2, "usage", "argv 须以 -- 分隔（后接远端 scriptblock 文本）")
+        script = (sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:])).strip()
+        if "\x00" in script:
+            raise Failure(2, "input_error", "脚本包含 NUL，请检查输入编码，使用 UTF-8 文本")
+        if not script:
+            raise Failure(2, "usage", "ps 需要远端 scriptblock 文本")
+        host = req.check_host()
+        inner = f"Invoke-Command -HostName '{host}' -ScriptBlock {{ {script} }}"
+        return [pwsh, "-NoProfile", "-Command", inner]
 
-    elif cmd == "list":
-        if rest not in ([], ["--json"]):
-            die(2, "list 不接受参数（仅 --json）")
+    if cmd == "write":
+        if len(args) != 1:
+            raise Failure(2, "usage", "write 需要 <host> <path>，内容走 stdin")
+        host = req.check_host()
+        return atomic_write(req, host, args[0])
+
+    if len(args) != 2:
+        usage = "<host> <local> <remote>" if cmd == "push" else "<host> <remote> <local>"
+        raise Failure(2, "usage", f"{cmd} 需要 {usage}")
+    if any(arg in ("--scp", "--allow-once", "--json", "--timeout")
+           or arg.startswith("--timeout=") for arg in args):
+        raise Failure(2, "usage", "wrapper 选项只能放 host 前")
+    host = req.check_host()
+    a, b = args
+    src, dst = (a, f"{host}:{b}") if cmd == "push" else (f"{host}:{a}", b)
+    if req.scp:
+        req.cmd += "-scp"
+        return [SCP_BIN, *CLEAR, "-r", src, dst]
+    return [RSYNC_BIN, "-a", "-s", "-e", " ".join([SSH_BIN, *CLEAR]), src, dst]
+
+
+def stop_client(proc, group):
+    # ssh 的辅助进程、rsync/pwsh 拉起的 ssh 也可能持有输出管道。
+    if group:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    elif os.name == "nt" and os.environ.get("SystemRoot") and proc.poll() is None:
+        try:
+            taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
+            subprocess.run([str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    proc.kill()
+    proc.wait()
+
+
+def send_input(pipe, content):
+    # 与 communicate(input=...) 同样允许客户端先关闭 stdin（如远端备份失败）。
+    try:
+        with pipe:
+            pipe.write(content)
+    except OSError as e:
+        if not (isinstance(e, BrokenPipeError) or (os.name == "nt" and e.errno == errno.EINVAL)):
+            raise
+
+
+def execute(req, argv):
+    content = req.content
+    capture = subprocess.PIPE if req.json or req.cmd == "probe" else None
+    stdin = subprocess.PIPE if content is not None else None
+    if req.cmd == "probe":
+        stdin = subprocess.DEVNULL
+    group = os.name == "posix" and (req.timeout is not None or capture is not None)
+    req.started = time.monotonic()
+    try:
+        proc = subprocess.Popen(argv, stdin=stdin,
+                                stdout=capture, stderr=capture, start_new_session=group)
+    except (OSError, ValueError) as e:
+        reason = e.strerror if isinstance(e, OSError) else "参数无效"
+        raise Failure(2, "launch_error", f"无法启动本地客户端: {reason}")
+
+    def remaining():
+        if req.timeout is not None:
+            return max(0, req.timeout - (time.monotonic() - req.started))
+
+    def terminated(signum, frame):
+        raise KeyboardInterrupt(signum)
+
+    io_errors = []
+
+    def pump(func, *args):
+        try:
+            func(*args)
+        except OSError as error:
+            io_errors.append(error)
+
+    threads = []
+    previous = signal.signal(signal.SIGTERM, terminated)
+    try:
+        if capture is not None:
+            for sample, pipe in ((req.stdout, proc.stdout), (req.stderr, proc.stderr)):
+                threads.append(threading.Thread(target=pump, args=(sample.drain, pipe), daemon=True))
+        if content is not None:
+            threads.append(threading.Thread(target=pump, args=(send_input, proc.stdin, content), daemon=True))
+        for thread in threads:
+            thread.start()
+        rc = proc.wait(timeout=remaining())
+        for thread in threads:
+            thread.join(remaining())
+            if thread.is_alive():
+                raise subprocess.TimeoutExpired(argv, req.timeout)
+        if io_errors:
+            raise io_errors[0]
+    except (subprocess.TimeoutExpired, KeyboardInterrupt, OSError, RuntimeError) as e:
+        stop_client(proc, group)
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(0.5)
+        if isinstance(e, subprocess.TimeoutExpired):
+            rc, reason = 124, "超时"
+        elif isinstance(e, KeyboardInterrupt):
+            rc, reason = 128 + (e.args[0] if e.args else 2), "中断"
+        else:
+            rc, reason = 1, "管道异常"
+        raise Failure(rc, "outcome_unknown", f"本地{reason}，远端结果未知，请只读核实，勿自动重试")
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    if rc < 0:
+        raise Failure(128 - rc, "outcome_unknown", "客户端被信号终止，请只读核实，勿自动重试")
+    if rc:
+        if req.cmd.startswith(("push", "pull")):
+            raise Failure(rc, "transfer_error", "传输失败，可能已部分完成")
+        if req.cmd == "ps" or (req.cmd == "probe" and req.entry.get("shell") == "powershell"):
+            raise Failure(rc, "powershell_error", "PowerShell 返回非零状态")
+        if rc == 255:
+            raise Failure(rc, "transport_error", "SSH 连接异常或远端返回 255，请核实远端状态")
+        if req.cmd == "write" and rc in WRITE_ERRORS:
+            raise Failure(rc, *WRITE_ERRORS[rc])
+        if req.cmd == "probe":
+            raise Failure(rc, "probe_error", "远端探测失败")
+        raise Failure(rc, "remote_exit", f"远端命令退出码 {rc}")
+
+
+def inventory_issues(hosts):
+    seen = set()
+    problems = []
+    for index, entry in enumerate(hosts, 1):
+        alias, ssh = entry.get("alias"), entry.get("ssh")
+        if not alias or "ssh" not in entry or ssh == "":
+            problems.append(f"#{index} 缺少 alias 或 ssh（本机用 null）")
+        names = host_names(entry)
+        if any(not valid_target(name) for name in names):
+            problems.append(f"#{index} 主机名无效")
+        if seen & names:
+            problems.append(f"#{index} alias/ssh 与其他条目重复")
+        seen.update(names)
+        if entry.get("shell") not in (*POSIX_SHELLS, "powershell"):
+            problems.append(f"#{index} shell 不支持")
+    return problems
+
+
+def audit_writable():
+    """无副作用预检。文件未创建时检查最近已存在的父目录。"""
+    if AUDIT.is_symlink():
+        return False
+    if AUDIT.exists():
+        return AUDIT.is_file() and os.access(AUDIT, os.W_OK)
+    parent = AUDIT.parent
+    while not parent.exists() and parent != parent.parent:
+        if parent.is_symlink():
+            return False
+        parent = parent.parent
+    return parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)
+
+
+def skill_entry(path):
+    # PATH 的启动链接通常在 ~/.local/bin；技能自己的 bin 内也可能只链接脚本。
+    if path.parent.name == "bin" and (path.parent.parent / "SKILL.md").is_file():
+        return path.absolute()
+    return path.resolve()
+
+
+def installation_status(compare):
+    """仅比较固定的发行文件，不执行 PATH 里的副本，不枚举用户目录。"""
+    here = skill_entry(Path(__file__))
+    if compare:
+        other = Path(compare) / "bin" / "remote-run"
+    else:
+        binary = shutil.which("remote-run")
+        if not binary:
+            return "warning", "PATH 未找到 remote-run，无法比较"
+        other = skill_entry(Path(binary))
+        if other.suffix.lower() == ".cmd":
+            other = other.with_name("remote-run")
+    if not other.is_file():
+        return "error", "找不到对照副本的 bin/remote-run"
+    if other.absolute() == here.absolute():
+        return "ok", "使用当前副本"
+    pairs = [(here, other)]
+    if other.parent.name == "bin":
+        for name in ("SKILL.md", "bin/remote-run.cmd", "docs/remote-run-design.md", "docs/powershell-hosts.md"):
+            pairs.append((here.parent.parent / name, other.parent.parent / name))
+    changed = []
+    for left, right in pairs:
+        if not left.is_file() or not right.is_file() or not same_text(left, right):
+            changed.append(left.name)
+    if changed:
+        return "error", "副本不同或文件缺失：" + ", ".join(changed)
+    return "ok", "副本内容一致"
+
+
+def same_text(left, right):
+    def read(path):
+        with path.open("rb") as stream:
+            return stream.read(1024 * 1024 + 1).replace(b"\r\n", b"\n")
+    return max(left.stat().st_size, right.stat().st_size) <= 1024 * 1024 and read(left) == read(right)
+
+
+def doctor(req, args):
+    req.json = "--json" in args
+    rest = [arg for arg in args if arg != "--json"]
+    if rest and (len(rest) != 2 or rest[0] != "--compare" or not rest[1]):
+        raise Failure(2, "usage", "doctor [--json] [--compare <remote-ops 目录>]")
+    checks = {}
+
+    def check(name, status, message):
+        checks[name] = {"status": status, "message": message}
+
+    check("python", "ok", sys.version.split()[0])
+    hosts = []
+    try:
         hosts = hosts_data()
-        if rest:
+        problems = inventory_issues(hosts)
+        if problems:
+            check("inventory", "error", "；".join(problems[:6]))
+        else:
+            check("inventory", "ok" if hosts else "warning", f"{len(hosts)} 个条目")
+    except Failure:
+        check("inventory", "error", "无法读取清单或 JSON 结构无效")
+    tools = {"ssh": SSH_BIN, "scp": SCP_BIN, "rsync": RSYNC_BIN, "pwsh": PWSH_BIN,
+             "iconv": "iconv", "tr": "tr"}
+    required = {"ssh"}
+    if any(h.get("shell") == "powershell" and h.get("ssh") for h in hosts):
+        required.add("pwsh")
+    for name, program in tools.items():
+        if shutil.which(program):
+            check(name, "ok", "可用")
+        else:
+            check(name, "error" if name in required else "warning", "未找到")
+    if not shutil.which(SCP_BIN) and not shutil.which(RSYNC_BIN):
+        check("transfer", "error", "缺少 scp 和 rsync")
+    try:
+        writable = audit_writable()
+    except OSError:
+        writable = False
+    check("audit", "ok" if writable else "error", "预计可写" if writable else "无法安全写入")
+    try:
+        check("installation", *installation_status(rest[1] if rest else None))
+    except (OSError, RuntimeError):
+        check("installation", "error", "无法比较副本")
+    ok = all(c["status"] != "error" for c in checks.values())
+    if req.json:
+        print(json.dumps({"schema_version": 1, "cmd": "doctor", "ok": ok, "rc": int(not ok),
+                          "checks": checks}))
+    else:
+        for name, item in checks.items():
+            print(f"{item['status']:7} {name:14} {item['message']}")
+    return int(not ok)
+
+
+def local(cmd, args):
+    if cmd == "list":
+        if args not in ([], ["--json"]):
+            raise Failure(2, "usage", "list 不接受参数（仅 --json）")
+        hosts = hosts_data()
+        if args:
             print(json.dumps(hosts, ensure_ascii=False, indent=2))
         elif not hosts:
             print("remote-run: hosts.json 无条目", file=sys.stderr)
@@ -222,77 +817,42 @@ def main() -> None:
                 parts = [str(h.get("alias") or "-"), str(ssh) if ssh else "(本机)",
                          str(h.get("shell") or "posix"), str(h.get("role") or "-")]
                 print("\t".join(parts))
-        sys.exit(0)
-
     elif cmd == "note":
-        hosts = sorted({v for h in hosts_data()
-                        if h.get("ssh")  # null-ssh entries (local machine) are exempt anyway
-                        for v in (h.get("alias"), h.get("ssh")) if v})
+        if args:
+            raise Failure(2, "usage", "note 不接受参数")
+        hosts = sorted(registered_hosts(hosts_data()))
         print(f"MANDATE remote-ops: bare ssh/scp/rsync to [{', '.join(hosts)}] "
               f"goes through `remote-run exec <host> -- ...` "
               f"(registry check, forward-collision guard, audit)")
         print("Exempt: git over ssh, ssh-keygen/add/agent, localhost, "
               "ssh -O, raw IPs, unregistered hosts")
-        sys.exit(0)
-
-    elif cmd == "ps":
-        # PSRP-over-SSH 车道：本地 pwsh 经 Invoke-Command -HostName 执行远端
-        # scriptblock。对象/编码/退出码在协议层序列化，绕开 sshd→PS5.1 翻译层。
-        # 无 ssh 选项区（pwsh 自己拉起 ssh，无转发面可守）；scriptblock 花括号
-        # 须配对（嵌套允许，PS 代码本态即如此）。
-        pwsh = shutil.which(PWSH_BIN)
-        if not pwsh:
-            die(2, f"控制侧 pwsh 不可用（{PWSH_BIN}）：本车道需控制侧 PowerShell 7+，"
-                   f"且目标侧 sshd_config 配 powershell 子系统")
-        host = rest[0] if rest else die(2, "ps 需要 <host>")
-        body = rest[1:]
-        if not body or body[0] != "--":
-            die(2, "argv 须以 -- 分隔（后接远端 scriptblock 文本）")
-        if body[1:] == ["-"]:
-            script = sys.stdin.read().strip()
-        else:
-            script = " ".join(body[1:]).strip()
-        if not script:
-            die(2, "ps 需要远端 scriptblock 文本")
-        note = check_host(cmd, host, [script], allow_once)
-        inner = f"Invoke-Command -HostName {host} -ScriptBlock {{ {script} }}"
-        rc, ms = run([pwsh, "-NoProfile", "-Command", inner])
-        audit(cmd, host, [script], rc, ms, note)
-        sys.exit(rc)
-
-    elif cmd in ("push", "pull"):
-        if len(rest) != 3:
-            usage = "<host> <local> <remote>" if cmd == "push" else "<host> <remote> <local>"
-            die(2, f"{cmd} 需要 {usage}")
-        host, a, b = rest
-        # wrapper flag（--scp/--allow-once）只认 host 前的位置；落进位置槽说明
-        # 用户写错位置（如 pull host-b --scp x），静默当路径会无声丢失通道意图
-        # 且审计行看似合法（T4-F16），用法错拒绝不落审计
-        stray = [t for t in (host, a, b) if t in ("--scp", "--allow-once")]
-        if stray:
-            die(2, f"{cmd} 的 {' '.join(stray)} 只能放 host 前（wrapper 区），误入位置槽")
-        if cmd == "push":
-            local, remote = a, b
-            src, dst = local, f"{host}:{remote}"
-        else:
-            remote, local = a, b
-            src, dst = f"{host}:{remote}", local
-        note = check_host(cmd, host, [a, b], allow_once)
-        if use_scp:
-            full = [os.environ.get("REMOTE_SCP_BIN", "scp"), *CLEAR, "-r", src, dst]
-            aud = f"{cmd}-scp"
-        else:
-            full = [RSYNC_BIN, "-a", "-s", "-e", " ".join([SSH_BIN, *CLEAR]), src, dst]
-            aud = cmd
-        rc, ms = run(full)
-        audit(aud, host, [a, b], rc, ms, note)
-        sys.exit(rc)
-
     else:
-        print(f"remote-run: 未知子命令: {cmd}", file=sys.stderr)
-        print(USAGE, file=sys.stderr)
-        sys.exit(2)
+        raise Failure(2, "usage", f"未知子命令: {cmd}\n{USAGE}" if cmd else USAGE)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    args = sys.argv[2:]
+    req = Request(cmd)
+    try:
+        if cmd == "doctor":
+            return doctor(req, args)
+        if cmd not in ACTIONS:
+            local(cmd, args)
+            return 0
+        rest = req.parse(args)
+        argv = prepare(req, rest)
+        execute(req, argv)
+        if cmd == "probe":
+            req.probe = probe_report(req.entry, req.stdout)
+    except Failure as error:
+        return req.finish(error.rc, error)
+    except (OSError, UnicodeError) as e:
+        if req.started is not None:
+            return req.finish(1, Failure(1, "outcome_unknown", "客户端异常，请只读核实，勿自动重试"))
+        return req.finish(2, Failure(2, "input_error", f"读取输入失败: {type(e).__name__}"))
+    return req.finish(0)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

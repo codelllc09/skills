@@ -3,7 +3,7 @@
 
 覆盖 review 发现的接缝缺陷的回归：
 - --allow-once 越界剥离与逃生门绕过（P1）
-- exit-4 指引命令丢 host（P1）
+- exit-4 指引不得回显敏感参数（P1）
 - 拒绝路径不落审计（P1）
 - write 的 POSIX 备份语义与非 POSIX 主机（P1）
 - ssh 选项区不可达（P2）与 FWD_RE 误报面（P2）
@@ -21,13 +21,32 @@ FAKE_SSH = Path(__file__).resolve().parent / "fake-ssh.sh"
 FAKE_SSH_PY = Path(__file__).resolve().parent / "fake_ssh.py"
 
 
+def command(argv):
+    if os.name != "nt":
+        return [sys.executable, str(BIN), *argv]
+    # Windows 没有 shebang。仅把替身改为用 Python 启动，避免 cmd.exe 改写引号和多行脚本。
+    launcher = """
+import runpy, subprocess, sys
+popen = subprocess.Popen
+def launch(args, **kwargs):
+    if args[0] == sys.executable:
+        args = [sys.executable, fake, *args[1:]]
+    return popen(args, **kwargs)
+subprocess.Popen = launch
+fake = sys.argv.pop(1)
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    return [sys.executable, "-c", launcher, str(FAKE_SSH_PY), str(BIN), *argv]
+
+
 def call(argv, env_extra=None, stdin=None):
     env = dict(os.environ)
     env.update(env_extra or {})
-    kwargs = dict(capture_output=True, text=True, env=env, input=stdin)
+    kwargs = dict(capture_output=True, text=True, env=env, input=stdin, timeout=15)
     if os.name == "nt":
         kwargs.update(encoding="utf-8", errors="replace")
-    return subprocess.run([sys.executable, str(BIN), *argv], **kwargs)
+    return subprocess.run(command(argv), **kwargs)
 
 
 class Base(unittest.TestCase):
@@ -41,14 +60,7 @@ class Base(unittest.TestCase):
             {"alias": "host-b", "ssh": "host-b"},
             {"alias": "win", "ssh": "win", "shell": "powershell"},
         ]}))
-        fake = str(FAKE_SSH)
-        if os.name == "nt":
-            wrapper = base / "fake-ssh.cmd"
-            wrapper.write_text(
-                f'@echo off\r\n"{sys.executable}" "{FAKE_SSH_PY}" %*\r\nexit /b %ERRORLEVEL%\r\n',
-                encoding="utf-8",
-            )
-            fake = str(wrapper)
+        fake = sys.executable if os.name == "nt" else str(FAKE_SSH)
         self.fake = fake
         self.env = {
             "REMOTE_JSON": str(self.hosts_manifest),
@@ -56,6 +68,12 @@ class Base(unittest.TestCase):
             "REMOTE_SSH_BIN": fake,
             "REMOTE_RSYNC_BIN": fake,
             "REMOTE_PWSH_BIN": fake,
+            "REMOTE_SCP_BIN": fake,
+            "PYTHONUTF8": "1",
+            "REMOTE_TEST_PYTHON": sys.executable,
+            "REMOTE_TEST_MODE": "",
+            "REMOTE_TEST_RC": "0",
+            "REMOTE_TEST_TRACE": str(base / "trace"),
         }
 
     def tearDown(self):
@@ -96,18 +114,18 @@ class TestExec(Base):
         r = call(["exec", "host-a", "--", "deploy.sh", "--allow-once"], self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("--allow-once", r.stdout)  # fake-ssh 回显里原样保留
-        self.assertIn("--allow-once", self.audit_lines()[-1]["argv"])
+        self.assertIsNone(self.audit_lines()[-1]["note"])
 
     def test_allow_once_in_remote_argv_no_gate_bypass(self):
         # P1 回归：陌生主机 + 远程参数里的 --allow-once ≠ 逃生门
         r = call(["exec", "stranger", "--", "foo", "--allow-once"], self.env)
         self.assertEqual(r.returncode, 3)
 
-    def test_forward_rejected_with_host_in_hint(self):
+    def test_forward_rejected_with_safe_hint(self):
         r = call(["exec", "host-a", "-L", "8080:x:80", "--", "uptime"], self.env)
         self.assertEqual(r.returncode, 4)
         self.assertIn("终端手动执行", r.stderr)
-        self.assertIn("host-a", r.stderr)  # P1 回归：指引命令必须含 host
+        self.assertNotIn("8080:x:80", r.stderr)
 
     def test_remote_argv_fwd_not_ssh_fwd(self):
         # remote argv 区的 -L 是远程命令参数（如 git log -L），不构成 ssh 转发
@@ -120,13 +138,13 @@ class TestExec(Base):
         last = self.audit_lines()[-1]  # P1 回归：拒绝路径必须落审计
         self.assertEqual(last["note"], "refused:forwarding")
 
-    def test_r2_hint_option_before_host(self):
-        # R2-P1A 回归：指引命令选项须在 host 前（ssh 语法）
-        r = call(["exec", "host-a", "-L", "1:2:3", "--", "uptime"], self.env)
-        hint = [ln for ln in r.stderr.splitlines() if ln.startswith("  ")][0]
-        out = hint.split()
-        self.assertLess(out.index("-L"), out.index("host-a"))
-        self.assertLess(out.index("host-a"), out.index("uptime"))  # host 后是命令
+    def test_forward_refusal_never_echoes_command(self):
+        for flags in ([], ["--json"]):
+            r = call(["exec", *flags, "host-a", "-L", "1:secret-endpoint:3", "-o",
+                      "SetEnv=opaque-token", "--", "deploy", "opaque-value"], self.env)
+            self.assertEqual(r.returncode, 4, r.stderr)
+            for marker in ("secret-endpoint", "opaque-token", "deploy", "opaque-value"):
+                self.assertNotIn(marker, r.stdout + r.stderr + str(self.audit_lines()))
 
     def test_r2_tunnel_family_refused(self):
         # R2-P1B 回归：-W/-J/-w 隧道等价（ClearAllForwardings 管不到）
@@ -147,12 +165,14 @@ class TestExec(Base):
         r = call(["exec", "host-a", "-oLogLevel=DEBUG", "--", "uptime"], self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_r2_exec_audit_includes_ssh_opts(self):
-        # R2-P2B 回归：审计行须含 ssh_opts（成功与拒绝路径）
-        call(["exec", "host-a", "-p", "2222", "--", "uptime"], self.env)
-        self.assertEqual(self.audit_lines()[-1]["ssh_opts"], ["-p", "2222"])
-        call(["exec", "host-a", "-L", "1:2:3", "--", "x"], self.env)
-        self.assertEqual(self.audit_lines()[-1]["ssh_opts"], ["-L", "1:2:3"])
+    def test_exec_audit_omits_ssh_opts_and_payload(self):
+        for opts, rc in [(["-o", "SetEnv=TOKEN=secret"], 0), (["-L", "1:secret:3"], 4)]:
+            r = call(["exec", "host-a", *opts, "--", "deploy", "opaque-value"], self.env)
+            self.assertEqual(r.returncode, rc, r.stderr)
+            last = self.audit_lines()[-1]
+            self.assertEqual(last["rc"], rc)
+            self.assertNotIn("secret", str(last))
+            self.assertNotIn("opaque-value", str(last))
 
     def test_r2_hosts_json_shape_guard(self):
         # R2-P2D 回归：合法 JSON 但形状不对 → 2 而非裸 traceback
@@ -208,18 +228,18 @@ class TestExec(Base):
 
 
 class TestWrite(Base):
-    def test_backup_then_write_shape(self):
+    def test_atomic_write_channel(self):
         r = call(["write", "host-a", "/etc/app.conf"], self.env, stdin="new-content")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("if [ -e", r.stdout)  # R2-P2E：存在才备份（新文件免备份）
-        self.assertIn("cp -p --", r.stdout)
-        self.assertIn("/etc/app.conf.bak", r.stdout)
-        self.assertIn("exit 9", r.stdout)  # 备份失败阻断而非静默吞错
-        self.assertNotIn("2>/dev/null", r.stdout)  # 不再吞 cp 全部错误
-        self.assertIn("cat >", r.stdout)
-        # 敌意路径经 shlex.quote
-        r2 = call(["write", "host-a", "my file.txt"], self.env, stdin="x")
-        self.assertIn("'my file.txt'", r2.stdout)
+        self.assertIn("ClearAllForwardings=yes", r.stdout)
+        self.assertIn("-T host-a", r.stdout)
+        self.assertNotIn("new-content", r.stdout + str(self.audit_lines()))
+
+    def test_write_rejects_relative_paths(self):
+        for path in ("relative", "~/settings", "/a/..", "/tmp/"):
+            r = call(["write", "host-a", path], self.env, stdin="x")
+            self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(self.audit_lines(), [])
 
     def test_r2_posix_shells_whitelisted(self):
         # R2-P2F：dash/ksh/zsh 下 POSIX 语义成立，不误拒
@@ -239,7 +259,7 @@ class TestWrite(Base):
 
     def test_write_allow_once_visible_flag(self):
         # P2 回归：逃生门是可见 CLI flag（host 前），不是隐藏环境变量
-        r = call(["write", "--allow-once", "stranger", "srv/x.conf"], self.env, stdin="x")
+        r = call(["write", "--allow-once", "stranger", "/srv/x.conf"], self.env, stdin="x")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.audit_lines()[-1]["note"], "allow-once")
 
@@ -303,7 +323,8 @@ class TestPushPull(Base):
         # T4-F16 回归：--scp/--allow-once 误入位置槽（host 后）→ rc2 用法错不落审计，
         # 不得静默当路径（旧实现 pull host-b --scp x → rc0，通道意图无声丢失）
         for argv in (["pull", "host-b", "--scp", "x"], ["push", "host-b", "s", "--scp"],
-                     ["push", "host-b", "--allow-once", "d"]):
+                     ["push", "host-b", "--allow-once", "d"],
+                     ["push", "host-b", "--timeout=1", "d"]):
             with self.subTest(argv=argv):
                 before = len(self.audit_lines())
                 r = call(argv, self.env)
@@ -315,18 +336,20 @@ class TestPushPull(Base):
         r = call(["exec", "--scp", "host-b", "--", "uptime"], self.env)
         self.assertEqual(r.returncode, 2)
 
-    def test_pull_audit_argv_cli_order(self):
-        # R3-P2 回归：pull 审计 argv 须与 CLI 同序 [remote, local]
-        # （旧代码 push/pull 分支共用 [local, remote]，pull 行反序无法复原命令行）
-        call(["pull", "host-b", "staging/", "out/"], self.env)
-        self.assertEqual(self.audit_lines()[-1]["argv"], ["staging/", "out/"])
+    def test_pull_order_without_logging_paths(self):
+        r = call(["pull", "host-b", "staging/", "out/"], self.env)
+        self.assertTrue(r.stdout.strip().endswith("host-b:staging/ out/"))
+        last = self.audit_lines()[-1]
+        self.assertEqual(last["cmd"], "pull")
+        self.assertNotIn("staging/", str(last))
+        self.assertNotIn("out/", str(last))
 
-    def test_push_pull_audit_ssh_opts_uniform_empty_list(self):
-        # R3-P3 回归：ssh_opts 统一 []（旧代码 exec=[] 而 push/pull=null 两型并存）
-        call(["push", "host-b", "s", "d"], self.env)
-        self.assertEqual(self.audit_lines()[-1]["ssh_opts"], [])
-        call(["pull", "host-b", "s", "d"], self.env)
-        self.assertEqual(self.audit_lines()[-1]["ssh_opts"], [])
+    def test_push_pull_audit_metadata_only(self):
+        for cmd in ("push", "pull"):
+            call([cmd, "host-b", "s", "d"], self.env)
+            self.assertEqual(set(self.audit_lines()[-1]), {
+                "ts", "cmd", "host", "rc", "ms", "note", "request_id", "timeout_s", "error_code",
+            })
 
     def test_usage_message_no_dup_cmd_name(self):
         # R3-P3 回归：用法文案不得重复子命令名（旧文案 “pull 需要 pull <host> …”）
@@ -352,10 +375,10 @@ class TestPs(Base):
     def test_ps_in_registry_shape(self):
         r = call(["ps", "host-a", "--", "Get-Date"], self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("Invoke-Command -HostName host-a", r.stdout)  # fake 回显
+        self.assertIn("Invoke-Command -HostName 'host-a'", r.stdout)  # fake 回显
         self.assertIn("-ScriptBlock { Get-Date }", r.stdout)      # scriptblock 原样入内
         self.assertEqual(self.audit_lines()[-1]["cmd"], "ps")
-        self.assertEqual(self.audit_lines()[-1]["argv"], ["Get-Date"])
+        self.assertNotIn("Get-Date", str(self.audit_lines()))
 
     def test_ps_unregistered_refused_and_audited(self):
         r = call(["ps", "stranger", "--", "1"], self.env)
@@ -378,9 +401,9 @@ class TestPs(Base):
         script = 'Get-Location\n"x"'
         r = call(["ps", "host-a", "--", "-"], self.env, stdin=script + "\n")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("Invoke-Command -HostName host-a", r.stdout)
+        self.assertIn("Invoke-Command -HostName 'host-a'", r.stdout)
         self.assertIn('-ScriptBlock { Get-Location', r.stdout)
-        self.assertEqual(self.audit_lines()[-1]["argv"], [script])
+        self.assertNotIn("Get-Location", str(self.audit_lines()))
 
     def test_ps_empty_stdin(self):
         self.assertEqual(call(["ps", "host-a", "--", "-"], self.env, stdin="  \n").returncode, 2)

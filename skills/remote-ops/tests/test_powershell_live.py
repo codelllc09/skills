@@ -27,7 +27,7 @@ import unittest
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent.parent / "bin" / "remote-run"
-HOST = os.environ.get("REMOTE_OPS_LIVE_HOST", "host-b")  # 真机名由 env 注入，勿写死
+HOST = os.environ.get("REMOTE_OPS_LIVE_HOST", "").strip()
 MSYS_STAGING = os.environ.get("REMOTE_OPS_LIVE_STAGING_MSYS", "/d/project-a")  # rsync 通道路径形态
 WIN_STAGING = os.environ.get("REMOTE_OPS_LIVE_STAGING_WIN", "D:/project-a")   # pwsh -File / Remove-Item 路径形态
 
@@ -52,17 +52,17 @@ def dec(data):
 
 
 @functools.lru_cache(maxsize=None)
-def yoga_reachable():
+def target_reachable():
     r = run(["exec", HOST, "--", "hostname"])
     return r.returncode == 0
 
 
 class LiveBase(unittest.TestCase):
     def setUp(self):
-        if not os.environ.get(GATE):
-            self.skipTest(f"live 探针：设 {GATE}=1 才打真机")
-        if not yoga_reachable():
-            self.skipTest("host-b 不可达（笔记本可能睡眠）")
+        if os.environ.get(GATE) != "1" or not HOST:
+            self.skipTest(f"live 探针需 {GATE}=1 和 REMOTE_OPS_LIVE_HOST")
+        if not target_reachable():
+            self.skipTest("指定主机不可达")
 
     def xexec(self, *argv, stdin=None):
         r = run(["exec", HOST, "--", *argv], stdin=stdin)
