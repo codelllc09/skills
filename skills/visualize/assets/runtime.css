@@ -1,25 +1,32 @@
 /* visualize runtime: design tokens, layout, controls, widgets. MIT. */
+.viz-draft { width:min(420px,94%); max-height:90dvh; padding:18px; background:var(--background); color:var(--foreground); border:1px solid var(--border); border-radius:10px; }
+.viz-draft::backdrop { background:rgb(12 21 30 / 46%); }
+.viz-draft textarea { display:block; width:100%; margin:12px 0; padding:10px; font:inherit; font-size:16px; color:inherit; background:var(--card); border:1px solid var(--border-strong); border-radius:6px; resize:vertical; }
+.viz-draft span { font-size:13px; color:var(--muted-foreground); }
+.viz-draft > div { display:flex; justify-content:flex-end; gap:10px; margin-top:16px; }
+.viz-draft .btn { min-height:44px; min-width:64px; }
 :root {
   color-scheme: light dark;
-  --background: light-dark(#f5f6f8, #111214);
-  --foreground: light-dark(#18202c, #f2f4f7);
-  --card: light-dark(#ffffff, #1b1d22);
+  --background: light-dark(#ffffff, #13191f);
+  --foreground: light-dark(#152333, #e9eef2);
+  --ink: var(--foreground);
+  --card: light-dark(#f1f4f6, #1e2831);
   --card-foreground: var(--foreground);
-  --popover: light-dark(#ffffff, #26282e);
+  --popover: light-dark(#ffffff, #232e37);
   --popover-foreground: var(--foreground);
-  --primary: light-dark(#339cff, #83c3ff);
-  --primary-foreground: light-dark(#ffffff, #0d0d0d);
+  --primary: light-dark(#183f60, #9bc2df);
+  --primary-foreground: light-dark(#ffffff, #0c1820);
   --secondary: light-dark(rgb(255 255 255 / 96%), rgb(54 54 54 / 96%));
   --secondary-foreground: var(--foreground);
   --muted: color-mix(in srgb, var(--foreground) 10%, transparent);
-  --accent: light-dark(#e5f2ff, #0d273f);
-  --accent-foreground: light-dark(#339cff, #83c3ff);
-  --destructive: light-dark(#e25507, #ff8549);
-  --border: light-dark(#e5e8ee, #2c2f36);
-  --border-strong: light-dark(#d5dae3, #3a3e47);
-  --input: light-dark(#d5dae3, #3a3e47);
-  --ring: light-dark(#339cff, rgb(131 195 255 / 76%));
-  --muted-foreground: light-dark(#5f6b7c, #9aa4b2);
+  --accent: light-dark(#e1eaf0, #253b4c);
+  --accent-foreground: light-dark(#183f60, #bfd9ec);
+  --destructive: light-dark(#9f3328, #ec968a);
+  --border: light-dark(#d3dce2, #354653);
+  --border-strong: light-dark(#a7b5c0, #526875);
+  --input: light-dark(#8495a2, #657f90);
+  --ring: light-dark(#1b587c, #a5cde5);
+  --muted-foreground: light-dark(#485a69, #a9b6c1);
   --font-size-base: 14px;
   --font-sans: "Open Sans", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-mono: "Noto Sans Mono", "Noto Sans Mono CJK SC", ui-monospace, monospace;
@@ -32,27 +39,35 @@
   --radius-2xl: 12px;
   --radius-full: 9999px;
   --shadow-sm: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 4%);
-  --blue: light-dark(#339cff, #339cff);
-  --orange: light-dark(#e25507, #fb6a22);
-  --green: light-dark(#00a240, #40c977);
-  --red: light-dark(#e02e2a, #ff6764);
-  --purple: light-dark(#924ff7, #ad7bf9);
-  --yellow: light-dark(#ffc300, #ffd240);
-  --viz-series-1: light-dark(#339cff, #83c3ff);
-  --viz-series-2: light-dark(#f3883b, #f59a56);
-  --viz-series-3: light-dark(#5dc977, #74d58b);
-  --viz-series-4: light-dark(#eb77b1, #f08fc0);
-  --viz-series-5: light-dark(#9b79ec, #aa91ef);
-  --viz-series-6: light-dark(#3ab9b1, #5acbc2);
+  --blue: light-dark(#1e4b71, #91b7d5);
+  --orange: light-dark(#915130, #d5a07b);
+  --green: light-dark(#17665e, #7fbbb1);
+  --red: light-dark(#9f3328, #ec968a);
+  --purple: light-dark(#665072, #b2a1c9);
+  --yellow: light-dark(#806015, #c7af78);
+  --viz-series-1: light-dark(#1e4b71, #91b7d5);
+  --viz-series-2: light-dark(#915130, #d5a07b);
+  --viz-series-3: light-dark(#17665e, #7fbbb1);
+  --viz-series-4: light-dark(#665072, #b2a1c9);
+  --viz-series-5: light-dark(#565f70, #a6afbd);
+  --viz-series-6: light-dark(#806015, #c7af78);
   --viz-label-ink: var(--foreground);
 }
 
+:root:lang(zh-Hant), :root:lang(zh-TW), :root:lang(zh-HK) {
+  --font-sans: "Open Sans", "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "Noto Sans Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+}
 *, *::before, *::after { box-sizing: border-box; }
+:where(button,select,input,textarea):focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration:.01ms !important; transition:none !important; scroll-behavior:auto !important; }
+}
 [hidden] { display: none !important; }
 html, body { background: var(--background); color: var(--foreground); }
 body {
   margin: 0;
-  padding: 20px;
+  padding: clamp(12px, 2.5vw, 28px);
   font-family: var(--font-sans);
   font-size: var(--font-size-base);
   line-height: 1.55;
@@ -337,14 +352,14 @@ viz-stack-trace .viz-widget-surface {
 viz-calendar .cal-nav { display: flex; align-items: center; gap: 8px; }
 viz-calendar .cal-grid { display: grid; gap: 4px; }
 viz-calendar .cal-hours { display: grid; grid-template-columns: 52px 1fr; gap: 2px 6px; }
-viz-calendar .cal-hour-label { color: var(--muted-foreground); font-size: 11px; text-align: end; padding-top: 2px; }
+viz-calendar .cal-hour-label { color: var(--muted-foreground); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; text-align: end; }
 viz-calendar .cal-hour-row { position: relative; min-height: 44px; border-top: 1px solid var(--border); }
 viz-calendar .cal-event {
   position: absolute; left: 0; right: 2px; overflow: hidden; padding: 2px 6px; border-radius: 5px;
   border-left: 3px solid var(--ev-tone, var(--blue)); background: color-mix(in srgb, var(--ev-tone, var(--blue)) 14%, var(--background));
   color: var(--foreground); font-size: 12px; line-height: 1.35; cursor: default;
 }
-viz-calendar[viz-interactive] .cal-event { cursor: pointer; }
+viz-calendar[interactive] .cal-event { cursor: pointer; }
 viz-calendar .cal-event[aria-selected="true"] { outline: 2px solid var(--ring); }
 viz-calendar .cal-week { display: grid; grid-template-columns: 52px repeat(7, minmax(0, 1fr)); gap: 2px; }
 viz-calendar .cal-week-head { text-align: center; font-size: 11px; color: var(--muted-foreground); padding-bottom: 2px; }
@@ -363,7 +378,8 @@ viz-waterfall .wf-row {
   display: grid; grid-template-columns: minmax(140px, 34%) minmax(0, 1fr); align-items: center; gap: 8px;
   padding: 1px 0; border-radius: 4px; cursor: pointer; font-size: 12px;
 }
-viz-waterfall .wf-row[aria-selected="true"] { background: var(--accent); }
+viz-waterfall .wf-row[aria-selected="true"] { background: var(--accent); font-weight:600; }
+viz-waterfall .wf-row[aria-selected="true"] .wf-bar { background:var(--wf-color,var(--viz-series-2)); }
 viz-waterfall .wf-row.is-hidden { display: none; }
 viz-waterfall .wf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: calc(var(--depth, 0) * 12px); }
 viz-waterfall .wf-name small { color: var(--muted-foreground); margin-left: 4px; }
@@ -406,3 +422,102 @@ viz-stack-trace details.st-group summary { cursor: pointer; color: var(--muted-f
 viz-stack-trace .st-raw { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 12px; }
 viz-stack-trace .st-cause { margin-top: 10px; padding-left: 10px; border-left: 2px solid var(--border-strong); }
 viz-stack-trace .st-cause > h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted-foreground); }
+
+/* Timeline rulers share the actual track's margins. */
+viz-waterfall { --wf-label:clamp(84px,25%,210px); --wf-number:68px; }
+viz-waterfall .wf-row {
+  grid-template-columns: var(--wf-label) minmax(0,1fr) var(--wf-number);
+  border:0; color:inherit; background:transparent; font-family:inherit;
+  text-align:start; width:100%; min-height:33px; padding:2px 0;
+}
+viz-waterfall .wf-row:hover { background:var(--muted); }
+viz-waterfall .wf-axis { margin-inline:calc(var(--wf-label) + 8px) calc(var(--wf-number) + 8px); }
+viz-waterfall .wf-name { padding-left:min(40%,calc(var(--depth,0) * 10px)); }
+viz-waterfall .wf-duration { font-variant-numeric:tabular-nums; text-align:end; }
+viz-waterfall .wf-track { background:repeating-linear-gradient(to right,var(--border) 0 1px,transparent 1px 25%); }
+viz-waterfall .wf-bar { border-radius:3px; }
+viz-waterfall .viz-widget-detail { min-height:1.65em; color:var(--foreground); }
+@media(max-width: 540px) {
+  viz-waterfall { --wf-label:76px; --wf-number:54px; }
+  viz-waterfall .wf-name small { display:none; }
+  viz-waterfall .wf-row { min-height:39px; }
+}
+
+viz-calendar .cal-scroll { overflow-x:auto; padding-block:3px; }
+viz-calendar .cal-week { width:100%; gap:5px 2px; }
+viz-calendar .cal-week > div:nth-child(1),viz-calendar .cal-week .cal-week-head { white-space:nowrap; }
+viz-calendar button:is(.cal-event,.cal-month-event) { display:block; text-align:start; border:0; color:var(--foreground); font-family:inherit; }
+viz-calendar button.cal-event { display:flex; flex-direction:column; justify-content:flex-start; align-items:flex-start; border-inline-start:3px solid var(--ev-tone,var(--blue)); }
+viz-calendar button.cal-month-event { font-size:inherit; max-width:100%; }
+viz-calendar .cal-month-cell { min-width:0; }
+viz-calendar .cal-event { padding:3px; overflow-wrap:anywhere; }
+viz-calendar .cal-event small { display:block; font-size:10px; opacity:.85; }
+viz-calendar .cal-short { font-size:10px; padding:0 2px; }
+viz-calendar .cal-selected:empty { display:none; }
+viz-calendar .cal-selected { font-size:13px; font-weight:500; overflow-wrap:anywhere; }
+viz-calendar .cal-event:focus-visible, viz-calendar .cal-event[aria-selected=true] { outline-offset:-2px; }
+
+viz-flame-chart .fl-row { height:32px; }
+viz-flame-chart .fl-bar {
+  height:30px; min-width:0; padding:0; font:inherit; font-size:12px; line-height:30px;
+  outline-offset:-2px; text-indent:.3em; text-align:start;
+  color:var(--primary-foreground); background:var(--fl-color);
+}
+viz-flame-chart .fl-bar[aria-pressed=true] { background:var(--viz-series-2); color:var(--primary-foreground); outline:none; font-weight:650; }
+viz-flame-chart .fl-bar:focus-visible { box-shadow:inset 0 0 0 2px var(--primary-foreground); }
+viz-flame-chart .fl-link { color:inherit; font:inherit; text-align:start; cursor:pointer; border:0; padding:0; background:none; overflow-wrap:anywhere; }
+viz-flame-chart .fl-link[aria-pressed=true] { color:var(--primary); font-weight:650; }
+viz-flame-chart .viz-widget-detail { flex-direction:column; color:var(--foreground); overflow-wrap:anywhere; }
+viz-flame-chart .table-responsive { max-height:390px; min-width:0; }
+viz-flame-chart table { font-size:13px; }
+viz-flame-chart table th { white-space:nowrap; }
+@media(max-width:540px) {
+  viz-flame-chart .table :is(th,td) { padding:6px 4px; font-size:12px; }
+  viz-flame-chart input.form-control { flex:1 1 84px; min-width:0; }
+}
+
+viz-stack-trace .viz-widget-surface, viz-stack-trace .st-frame-head, viz-stack-trace .st-error,
+viz-stack-trace .st-frame-loc, viz-stack-trace .st-detail { min-width:0; overflow-wrap:anywhere; }
+viz-stack-trace .st-frame-head { min-height:28px; align-items:center; padding:3px 6px; }
+viz-stack-trace .st-detail { padding:5px 6px; font-weight:500; font-size:13px; }
+viz-stack-trace details.st-group summary { padding:6px; }
+viz-stack-trace .st-frame[aria-selected="true"] { box-shadow:inset 3px 0 var(--primary); }
+
+/* Compact week keeps all dates visible with one full-width timeline. */
+viz-calendar .viz-calendar-surface { container:vizcal / inline-size; }
+viz-calendar .cal-pick { display:none; }
+@container vizcal (max-width:540px) {
+  viz-calendar .cal-pick { display:grid; grid-template-columns:repeat(var(--days),minmax(0,1fr)); gap:1px; }
+  viz-calendar .cal-pick button { background:none; font:inherit; line-height:1.4; color:var(--muted-foreground); overflow-wrap:anywhere; border:0; padding:4px 0; min-width:0; cursor:pointer; border-radius:5px; }
+  viz-calendar .cal-pick button[aria-pressed=true] { color:var(--primary-foreground); background:var(--primary); }
+  viz-calendar .cal-pick :is(span,small) { display:block; font-size:11px; }
+  viz-calendar .cal-pick strong { font-size:15px; font-weight:600; }
+  viz-calendar .cal-week { grid-template-columns:43px 1fr!important; min-width:0!important; grid-auto-flow:column; }
+  viz-calendar .cal-week > :not(.cal-time-axis,.cal-current) { display:none; }
+  viz-calendar .cal-event { font-size:13px; }
+  viz-calendar .cal-event small { font-size:11px; }
+  viz-calendar .cal-event.cal-short { font-size:11px; line-height:1.1; }
+  viz-calendar .cal-nav .btn { min-height:34px; min-width:34px; }
+}
+
+/* A short flame bar can borrow unused space for its label, never for its width. */
+viz-flame-chart .fl-label { display:inline-block; width:max-content; text-indent:0; vertical-align:top; }
+viz-flame-chart .fl-bar:is([data-label-side=after],[data-label-side=before]) { overflow:visible; }
+viz-flame-chart .fl-bar[data-label-side]:not([data-label-side=""]) .fl-label {
+  position:absolute; top:50%; transform:translateY(-50%); color:var(--foreground);
+}
+viz-flame-chart [data-label-side=after] .fl-label { left:calc(100% + 6px); }
+viz-flame-chart [data-label-side=before] .fl-label { right:calc(100% + 6px); }
+@media (pointer:coarse) {
+  :is(viz-calendar,viz-stack-trace,viz-waterfall,viz-flame-chart) .btn,
+  viz-stack-trace .st-group summary, viz-stack-trace [data-runtime-toggle],
+  viz-stack-trace .st-frame-head, viz-waterfall .wf-row, viz-flame-chart .fl-link {
+    min-width:44px; min-height:44px; align-content:center;
+  }
+  viz-flame-chart .fl-row { height:46px; }
+  viz-flame-chart .fl-bar { height:44px; line-height:44px; }
+  viz-flame-chart input.form-control,
+  :is(.viz-controls,dash-filters) :is(input:not([type=checkbox],[type=radio]),select,textarea) {
+    font-size:16px; min-height:44px;
+  }
+}

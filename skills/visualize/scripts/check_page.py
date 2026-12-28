@@ -1,84 +1,776 @@
-#!/usr/bin/env python3
-"""Smoke-check a rendered visualization page in headless Chromium.
-
-Checks console/page errors, horizontal overflow at 360px, non-empty content,
-and light/dark rendering. Requires Playwright (see run.py setup).
-"""
-from __future__ import annotations
-
+"""Audit desktop, touch, dark and narrow layouts. Optional screenshots of the first three."""
 import argparse
 import sys
 from pathlib import Path
-
 from playwright.sync_api import sync_playwright
 
-VIEWS = (
-    (1280, 900, "light"),
-    (360, 800, "light"),
-    (1280, 900, "dark"),
-)
+VIEWS = ((800, 760, "light"), (360, 800, "light"), (1280, 900, "dark"))
+PROBE = """async () => {
+  // Only exercise controls explicitly owned by the built-in figure library.
+  const samples=[];
+  const wait=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  for(const fig of [...document.querySelectorAll('.vf')].slice(0,4)){
+    const out=fig.querySelector(':scope > .vf-out');
+    if(!out)continue;
+    const violations=new Set();
+    const checkRules=where=>{
+      for(const flag of out.querySelectorAll('[data-viz-check]')){
+        const rule=flag.dataset.vizCheck;
+        if(violations.has(rule))continue;
+        violations.add(rule);
+        samples.push({failure:true,summary:'constraint · '+rule+' · '+where});
+      }
+    };
+    checkRules('initial');
+    // A numeric readout can change while every sample in its curve is the same point.
+    // Ignore ordinary dots, horizontal/vertical lines and legitimate one-frame collapses.
+    const collapsed=()=>{
+      const found=new Map();
+      for(const [j,wrap] of [...out.querySelectorAll('.vf-plot')].entries()){
+        const labels=wrap.querySelectorAll('.vf-key > span');
+        const paths=wrap.querySelectorAll('svg path[stroke-linejoin="round"]');
+        for(const [i,path] of [...paths].entries()){
+          const rect=path.getBBox();
+          if(rect.width>0.001||rect.height>0.001)continue;
+          const commands=path.getAttribute('d')||'';
+          const n=(commands.match(/[LV]/g)||[]).length+1;
+          if(n<8||path.getTotalLength()>0.001)continue;
+          const label=path.getAttribute('data-series')||labels[i]?.textContent||'#'+(i+1);
+          found.set(j+'/'+i,{label:label.slice(0,64),n});
+        }
+      }
+      return found;
+    };
+    const flat=collapsed();
+    const vector=()=>Array.from(out.querySelectorAll('svg.vf-paper')).map(e=>e.innerHTML.replace(/vf-cut-[0-9]+/g,'vf-cut')).join('');
+    const initialVector=vector();
+    let imageTrials=0,changedVectors=0;
+    if(out.children.length&&Array.from(out.children).every(e=>e.matches('dl.vf-values,.vf-note'))){
+      samples.push({advice:true,summary:'只找到數字或文字。若要求繪圖，請用適合的 --kind 或在 scene 補 ui.plot、ui.layers 等。'});
+    }
+    const comparePaths=()=>{
+      if(!flat.size)return;
+      const next=collapsed();
+      for(const key of flat.keys())if(!next.has(key))flat.delete(key);
+    };
+    const take=()=>[...out.querySelectorAll('dl,.vf-map-info,.vf-flow-detail,div.vf-values,.vf-trace header')].map(e=>e.innerText)
+      .join(' ').trim().replace(/\\s+/g,' ').slice(0,125)||out.innerText.trim().replace(/\\s+/g,' ').slice(0,96);
+    const report=(type,before,where='')=>{
+      checkRules(where||type);
+      comparePaths();
+      const changed=before!==out.innerHTML;
+      if(initialVector&&['choice','range'].includes(type)){
+        imageTrials++;
+        if(vector()!==initialVector)changedVectors++;
+      }
+      samples.push({type,changed,summary:[where,take()].filter(Boolean).join(' → ')});
+    };
+    for(const action of ['later','earlier','call','return','call','done','apply','undo']){
+      const button=(action==='undo'?fig:out).querySelector('button[data-viz-probe="'+action+'"]:enabled');
+      if(!button||button.hasAttribute('data-viz-stop'))continue;
+      const previous=out.innerHTML,where=button.getAttribute('aria-label')||button.textContent;
+      button.click();await wait();report(action,previous,where);
+    }
+    const select=fig.querySelector('select[data-viz-probe="line"]:enabled,select[data-viz-probe="choice"]:enabled');
+    if(select?.options.length>1){
+      const old=select.selectedIndex;
+      const choose=i=>{select.selectedIndex=i;select.dispatchEvent(new Event('change',{bubbles:true}))};
+      const before=out.innerHTML;
+      choose(old===0?select.options.length-1:0);
+      await wait();report(select.dataset.vizProbe,before,select.selectedOptions?.[0]?.text||'');choose(old);await wait();
+    }
+    const sliders=[...fig.querySelectorAll('input[data-viz-probe="range"]:enabled')];
+    const motion=sliders.find(e=>e.dataset.vizMotion);
+    for(const input of new Set([...sliders.slice(0,2),...(motion?[motion]:[])])){
+      const old=input.value;
+      const choose=v=>{input.value=v;input.dispatchEvent(new Event('input',{bubbles:true}))};
+      const name=input.getAttribute('aria-label')||'value';
+      const positions=[input.min,input.max];
+      if(input===motion||initialVector){
+        // An animation often starts and ends at the same pose. Sample its interior too.
+        const n=input===motion&&innerWidth>=700?8:4;
+        for(let i=1;i<n;i++)positions.push(String(+input.min+(input.max-input.min)*i/n));
+      }
+      if(flat.size)positions.push(String(+input.min+(input.max-input.min)*.37));
+      const tried=new Set([old]);
+      for(const v of positions.filter(x=>x!==''&&+x!==+old)){
+        const before=out.innerHTML;
+        const previous=input.value;
+        choose(v);await wait();
+        if(tried.has(input.value)){
+          if(input.value!==previous){choose(previous);await wait()}
+          continue;
+        }
+        tried.add(input.value);
+        report('range',before,name+'='+input.value);
+        if(input===motion||initialVector){
+          const bad=[...out.querySelectorAll('svg.vf-paper [d],svg.vf-paper [transform],svg.vf-paper [points]')]
+            .some(el=>['d','transform','points'].some(k=>/NaN|Infinity|undefined/.test(el.getAttribute(k)||'')));
+          if(bad)samples.push({type:'range',failure:true,summary:name+'='+input.value+' · invalid SVG coordinates'});
+        }
+      }
+      choose(old);await wait();
+    }
+    // Probe named stops, which may be off the regular animation grid.
+    if(motion&&innerWidth>=700){
+      const old=motion.value;
+      const stops=()=>[...out.querySelectorAll('button[data-viz-stop]:enabled')];
+      const targets=[...new Set(stops().map(b=>b.dataset.vizStop))].slice(0,8);
+      for(const t of targets){
+        const button=stops().find(b=>b.dataset.vizStop===t);
+        if(!button)continue;
+        const caption=button.innerText.slice(0,64);
+        button.click();
+        checkRules(caption+'='+t);
+        if(Math.abs(+motion.value-t)>1e-8*Math.max(1,Math.abs(+t)))
+          samples.push({failure:true,summary:'stop · '+caption+' · '+t+' → '+motion.value});
+      }
+      if(targets.length){
+        const restore=stops().find(b=>+b.dataset.vizStop===+old);
+        if(restore)restore.click();
+        else{motion.value=old;motion.dispatchEvent(new Event('input',{bubbles:true}))}
+      }
+    }
+    // Check a numeric example repeated after a mode switch. Treat a possible
+    // reference value as a review request, never as proof of an error.
+    const axis=motion||sliders[0];
+    if(innerWidth>=700&&initialVector&&axis&&out.querySelector('.vf-note')&&out.querySelector('.vf-options')){
+      const amounts=s=>[...s.replace(/−/g,'-').matchAll(/([+-]?\\d+(?:\\.\\d+)?)\\s*(°|%|℃|[a-zA-Z]+|厘米|公分|毫米|公尺|秒|分|天|元|人|米)/gu)]
+        .map(m=>({n:+m[1],unit:m[2],key:(+m[1])+m[2]}));
+      const unit=amounts(axis.closest('label')?.querySelector('output')?.value||'')[0]?.unit;
+      const notes=()=>[...out.querySelectorAll('.vf-note')].map(el=>el.innerText.trim());
+      const examples=notes().flatMap(line=>{
+        const numbers=amounts(line);
+        if(numbers.length<3)return [];
+        return numbers.filter(m=>m.unit===unit&&m.n>=+axis.min&&m.n<=+axis.max)
+          .slice(0,4).map(m=>({...m,line,keys:new Set(numbers.map(e=>e.key))}));
+      }).slice(0,8);
+      const groups=()=>[...out.querySelectorAll('.vf-options')];
+      const active=(j,i)=>groups()[j]?.querySelectorAll('button')[i];
+      const read=()=>[...out.querySelectorAll('dl.vf-values dd')].map(el=>amounts(el.innerText).map(x=>x.key));
+      const move=n=>{
+        axis.value=n;axis.dispatchEvent(new Event('input',{bubbles:true}));
+      };
+      const start=axis.value;
+      for(const example of examples){
+        for(let j=0;j<Math.min(2,groups().length);j++){
+          const buttons=[...groups()[j].querySelectorAll('button')];
+          const selected=buttons.findIndex(b=>b.getAttribute('aria-pressed')==='true');
+          const other=buttons.findIndex(b=>b.getAttribute('aria-pressed')==='false'&&!b.disabled);
+          if(selected<0||other<0||buttons.filter(b=>b.getAttribute('aria-pressed')==='true').length!==1)continue;
+          move(example.n);
+          if(+axis.value!==example.n||!notes().includes(example.line))continue;
+          const old=read();
+          const hits=old.flatMap((row,i)=>row.filter(x=>x!==example.key&&example.keys.has(x)).map(x=>[i,x]));
+          if(new Set(hits.map(([i,x])=>x)).size<2)continue;
+          const button=active(j,other);
+          if(!button)continue;
+          const name=button.innerText.slice(0,48);
+          button.click();move(example.n);await wait();
+          const fresh=read();
+          const changes=hits.filter(([i,x])=>fresh[i]?.length&&!fresh[i].includes(x));
+          if(+axis.value===example.n&&notes().includes(example.line)&&new Set(changes.map(([i])=>i)).size>=2){
+            const values=changes.map(([i,x])=>x+' → '+fresh[i].join('/')).join(', ');
+            samples.push({advice:true,review:true,summary:'核对固定说明 · '+name+' · '+example.key+' · '+values+' · '+example.line.slice(0,120)});
+          }
+          checkRules(name+' · '+example.key);
+          active(j,selected)?.click();
+        }
+      }
+      if(examples.length&&axis.value!==start)move(start);
+    }
+    const nav=fig.querySelector(':scope > .vf-controls .vf-step-nav');
+    for(const group of [...fig.querySelectorAll('.vf-switch,.vf-matrix,.vf-flow,.vf-graph,.vf-kin-tree,.vf-share,.vf-bridge,.vf-bands,.vf-sets,.vf-match-grid')].slice(0,4)){
+      // Branches can share a first frame. Exercise them through their end states below.
+      if(nav&&group.matches('.vf-controls > .vf-switch:first-child')&&group.querySelector('button[data-viz-probe=choice]'))continue;
+      const old=group.querySelector('button[data-viz-probe][aria-pressed=true]');
+      const next=group.querySelector('button[data-viz-probe][aria-pressed=false]');
+      if(!old||!next)continue;
+      const before=out.innerHTML;
+      next.click();await wait();report(next.dataset.vizProbe,before,(next.innerText||next.getAttribute('aria-label')||'').slice(0,48));old.click();await wait();
+    }
+    const field=fig.querySelector('select[data-viz-probe=field]:enabled');
+    if(field&&field.options.length>1&&!field.hidden){
+      const old=field.selectedIndex,before=out.innerHTML;
+      const choose=i=>{field.selectedIndex=i;field.dispatchEvent(new Event('change',{bubbles:true}))};
+      choose(old===0?1:0);await wait();report('field',before,field.selectedOptions[0]?.text);
+      const active=fig.querySelector('.vf-controls [data-viz-probe=variant][aria-pressed=true]');
+      const other=fig.querySelector('.vf-controls [data-viz-probe=variant][aria-pressed=false]');
+      if(active&&other){
+        const index=field.selectedIndex;
+        other.click();await wait();
+        const kept=field.selectedIndex===index;
+        active.click();await wait();
+        samples.push({type:'form',changed:kept&&field.selectedIndex===index,summary:
+          [active.innerText,other.innerText,active.innerText,field.selectedOptions[0]?.text].join(' → ')});
+      }
+      choose(old);
+    }
+    const picks=fig.querySelector('.vf-pick');
+    if(picks){
+      const groups=[...picks.querySelectorAll('.vf-pick-row')];
+      const reset=fig.querySelector('button[data-pick-reset]'),confirm=fig.querySelector('button[data-pick-confirm]');
+      const live=fig.querySelector('.vf-pick-live');
+      const empty=live.innerText;
+      let ok=confirm.disabled&&reset.disabled;
+      groups.forEach((g,i)=>{
+        const buttons=g.querySelectorAll('button');
+        const b=buttons[i%buttons.length]; b.click();
+        ok=ok&&b.getAttribute('aria-pressed')==='true'&&g.querySelectorAll('[aria-pressed=true]').length===1&&
+          confirm.disabled===(i<groups.length-1);
+      });
+      const preview=live.innerText;
+      confirm.click();
+      ok=ok&&preview!==empty&&preview===live.innerText&&picks.hidden&&confirm.hidden;
+      reset.click();await wait();
+      ok=ok&&!picks.hidden&&confirm.disabled&&!confirm.hidden&&live.innerText===empty&&!picks.querySelector('[aria-pressed=true]');
+      samples.push({type:'pick',changed:ok,failure:!ok,summary:groups.length+' → '+preview.slice(0,96)+' → '+empty.slice(0,28)});
+    }
+    const fb=fig.querySelector('.vf-form .vf-feedback[role=status]');
+    if(fb){
+      const initial=fb.textContent;
+      for(const button of [...fig.querySelectorAll('.vf-form footer button[data-viz-probe=feedback]:enabled')].slice(0,3)){
+        if(!button.getClientRects().length)continue;
+        fb.textContent='';
+        button.click();await wait();
+        const text=fb.innerText.trim();
+        samples.push({type:'feedback',changed:!!text,summary:button.innerText+' → '+text.slice(0,100)});
+      }
+      fb.textContent=initial;
+    }
+    if(nav){
+      const [back,next,reset]=nav.querySelectorAll('button');
+      const status=()=>nav.querySelector('output')?.textContent.trim()||'';
+      const choices=[...fig.querySelectorAll(':scope > .vf-controls .vf-switch:first-child button[data-viz-probe=choice]')];
+      const active=choices.find(e=>e.getAttribute('aria-pressed')==='true');
+      const branches=active?[active,...choices.filter(e=>e!==active).slice(0,2)]:[null];
+      for(const choice of branches){
+        if(choice)choice.click();
+        if(!reset.disabled)reset.click();
+        const origin=status(),before=out.innerHTML;
+        const length=Number(origin.split('/').pop())||0;
+        if(next.disabled){
+          if(choice)samples.push({type:'step',changed:choice.getAttribute('aria-pressed')==='true'&&!!take(),
+            summary:[choice.innerText,origin,take()].join(' · ')});
+          continue;
+        }
+        let steps=0;
+        // The step component renders synchronously. Limit work on long computed traces.
+        while(!next.disabled&&steps<(length<=16?16:2)){next.click();comparePaths();steps++}
+        await wait();
+        const last=status(),answer=out.querySelector('.vf-note')?.innerText?.slice(0,80);
+        const reading=take();
+        const summary=answer&&!reading.endsWith(answer)?[reading,answer].filter(Boolean).join(' · '):reading;
+        const updated=out.innerHTML!==before;
+        const changed=last!==origin;
+        if(!back.disabled)back.click();
+        const backward=status()!==last;
+        if(!reset.disabled)reset.click();
+        const restored=origin===status();
+        const selected=!choice||choice.getAttribute('aria-pressed')==='true';
+        samples.push({type:'step',changed:selected&&updated&&changed&&backward&&restored,
+          summary:[choice?.innerText,origin+' → '+last,summary,
+            'back '+(backward?'OK':'check')+', reset '+(restored?'OK':'check')].filter(Boolean).join(' · ')});
+      }
+      if(active)active.click();
+      await wait();
+    }
+    const area=fig.querySelector('.vf-only input[type=checkbox]');
+    if(area){
+      const before=out.innerHTML;
+      area.click();await wait();report('filter',before,fig.querySelectorAll('circle.vf-choice-point').length+' points');area.click();
+    }
+    const pager=fig.querySelector('.vf-turn');
+    if(pager){
+      const act=key=>pager.querySelector('[data-act='+key+']');
+      if(!act('next').disabled){
+        const t=()=>pager.querySelector('output').textContent;
+        const start=t(),a=out.innerHTML;
+        act('next').click();await wait();
+        const end=t(),b=out.innerHTML;
+        const q=out.querySelector('.vf-tile:enabled:not([aria-pressed=true])');
+        if(q)q.click();
+        const detail=out.querySelector('.vf-field-inspect,.vf-fold-info')?.innerText?.slice(0,120);
+        act('back').click();await wait();const back=start===t();
+        act('next').click();act('reset').click();await wait();
+        const ok=start!==end&&a!==b&&back&&start===t();
+        samples.push({type:'turn',changed:ok,failure:!ok,summary:start+' → '+end+' → '+t()+' '+(detail||'')});
+        const tiles=()=>[...out.querySelectorAll('button.vf-tile')];
+        if(out.querySelector('.vf-field-counts')){
+          const state=()=>tiles().map(b=>b.dataset.state).join(',');
+          const summary=[],before=state();
+          let valid=true;
+          function record(){
+            const counts=Array.from(out.querySelectorAll('.vf-field-counts b'),b=>+b.textContent);
+            const actual=counts.map(()=>0);
+            for(const b of tiles())actual[+b.dataset.state]++;
+            valid=valid&&counts.length>0&&counts.join(',')===actual.join(',');
+            summary.push(t()+' ['+counts.join(', ')+']');
+          }
+          record();
+          let prev,beforeTime;
+          for(let i=0;i<2&&!act('next').disabled;i++){
+            prev=state();beforeTime=t();
+            act('next').click();record();
+            valid=valid&&t()!==beforeTime;
+          }
+          act('back').click();
+          valid=valid&&t()===beforeTime&&state()===prev;
+          act('reset').click();
+          valid=valid&&t()===start&&state()===before;
+          samples.push({type:'field',changed:valid,failure:!valid,summary:summary.join(' → ')+' · counts, back, reset'});
+        }
+        if(out.querySelector('.vf-fold-tools')){
+          for(let i=0;i<14&&!act('next').disabled;i++)act('next').click();
+          const caption=out.querySelector('.vf-fold-title')?.innerText;
+          const ink=out.querySelector('.vf-fold-tools [data-mode="1"]');
+          if(ink)ink.click();
+          const cell=out.querySelector('button.vf-tile:enabled');
+          const depth=Number(cell?.dataset.depth);
+          cell?.click();
+          const addresses=out.querySelector('.vf-fold-trace')?.textContent||'';
+          const coords=addresses.match(/\\(\\d+, \\d+\\)/g)||[];
+          let valid=act('next').disabled&&depth>0&&coords.length===depth&&new Set(coords).size===depth;
+          for(let i=0;i<14&&!act('back').disabled;i++)act('back').click();
+          const painted=()=>tiles().filter(b=>+b.dataset.ink>0).length;
+          const tracked=tiles().filter(b=>b.getAttribute('aria-pressed')==='true');
+          const positions=new Set(tracked.map(b=>b.getAttribute('aria-label').split(' · ')[0]));
+          valid=valid&&t()===start&&painted()===(ink?depth:0)&&positions.size===depth&&coords.every(x=>positions.has(x));
+          act('reset').click();
+          valid=valid&&painted()===0&&!out.querySelector('.vf-fold-trace');
+          samples.push({type:'fold',changed:valid,failure:!valid,summary:caption+' → '+addresses.slice(0,110)+' · unfold, reset'});
+        }
+      }
+    }
+    // Exercise only explicit local scene controls. Do not trigger arbitrary page handlers.
+    const multi=[...fig.querySelectorAll('.vf-multi input:enabled')];
+    if(multi.length){
+      const input=multi.find(m=>!m.checked)||multi[0],initial=input.checked;
+      input.click();await wait();
+      const changed=input.checked!==initial;
+      const reading=take();
+      if(changed)input.click();
+      await wait();
+      samples.push({type:'multiple',changed:changed&&input.checked===initial,summary:input.getAttribute('aria-label')+' → '+reading});
+    }
+    const sort=out.querySelector('.vf-table thead th button');
+    if(sort){
+      const header=sort.parentElement;
+      sort.click();
+      const asc=header.getAttribute('aria-sort');
+      sort.click();
+      const desc=header.getAttribute('aria-sort');
+      samples.push({type:'table sort',changed:asc==='ascending'&&desc==='descending',summary:asc+' → '+desc});
+    }
+    for(const [kind,selector] of [
+       ['detail','.va-row[data-viz-probe=detail][aria-pressed=false]'],
+       ['category',':is(.vf-category,.vf-break-row)[data-viz-probe=category][aria-pressed=false]'],
+       ['row','.vf-table tbody button[aria-pressed=false]'],
+       ['choice','.vf-options button[aria-pressed=false]'],
+       ['shape','.vf-paper [data-viz-probe=shape]:not([aria-pressed=true])']
+    ]){
+      const node=out.querySelector(selector);
+      if(!node)continue;
+      const before=out.innerHTML,label=(node.getAttribute('aria-label')||node.textContent).trim().slice(0,48);
+      node.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+      await wait();report(kind,before,label);
+    }
+    const reset=fig.querySelector('.vf-reset:not(.vf-center)');
+    if(reset){
+      const slider=fig.querySelector('input[type=range]:enabled');
+      const before=out.innerHTML;
+      if(slider){
+        slider.value=slider.value===slider.max?slider.min:slider.max;
+        slider.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+      const middle=out.innerHTML;
+      reset.click();await wait();
+      const changed=before!==out.innerHTML||middle!==out.innerHTML;
+      if(changed||slider)samples.push({type:'reset',changed,summary:take()});
+    }
+    if(imageTrials>0&&changedVectors===0){
+      samples.push({advice:true,summary:'調整參數後繪圖內容保持不變。若要求圖隨參數變化，請檢查圖層是否使用狀態值。'});
+    }
+    for(const {label,n} of flat.values()){
+      samples.push({type:'curve',changed:false,failure:true,summary:
+        label+' · '+n+' 個取樣點始終重合，沒有可見曲線。請檢查取樣函式是否使用自己的參數。連續曲線可用 fn:u=>[x(u),y(u)] 和 domain。單點用 line:false。'});
+    }
+    await wait();
+  }
+  const frames=document.querySelector('viz-stack-trace');
+  if(frames?.querySelector('[data-runtime-toggle]')){
+    const visible=()=>[...frames.querySelectorAll('.st-frame-head')].filter(x=>x.getBoundingClientRect().width>0).length;
+    const before=visible();
+    frames.querySelector('[data-runtime-toggle]').click();await wait();
+    const middle=visible();
+    frames.querySelector('[data-runtime-toggle]').click();await wait();
+    const restored=visible();
+    samples.push({type:'runtime',changed:before!==middle||restored!==middle,summary:[before,middle,restored].join(' → ')+' visible frames'});
+  }
+  for(const filter of [...document.querySelectorAll('dash-filters select')].slice(0,2)){
+    if(filter.options.length<2)continue;
+    const summary=()=>document.querySelector('#viz-summary')?.innerText?.replace(/\\s+/g,' ').slice(0,120)||'';
+    const table=()=>document.querySelector('dash-table tbody')?.innerText||'';
+    const prev=summary(),rows=table(),idx=filter.selectedIndex;
+    const select=i=>{filter.selectedIndex=i;filter.dispatchEvent(new Event('change',{bubbles:true}))};
+    const choices=[...filter.options].map((o,i)=>i).filter(i=>i!==idx);
+    for(const i of choices.slice(0,window.innerWidth>=700?4:1)){
+      select(i);await wait();
+      const s=summary();
+      const n=document.querySelector('#viz-daily select')?.options.length;
+      samples.push({type:'category',changed:s!==prev||table()!==rows,
+        summary:[filter.options[i].text,s,n?n+' dates':''].filter(Boolean).join(' · ')});
+    }
+    select(idx);await wait();
+  }
+  // Exercise both directions on the measure used for the trend.
+  const grid=document.querySelector('dash-table[data-trend-column]');
+  if(grid){
+    const k=Number(grid.dataset.trendColumn);
+    const header=()=>grid.querySelectorAll('thead th')[k];
+    for(let j=0;j<2;j++){
+      const before=header()?.getAttribute('aria-sort');
+      const button=header()?.querySelector('button');
+      if(!button)break;
+      button.click();await wait();
+      const after=header()?.getAttribute('aria-sort');
+      const cells=[...grid.querySelectorAll('tbody tr')].slice(0,3).map(r=>r.cells[k]?.innerText);
+      samples.push({type:'dash-table',changed:before!==after&&['ascending','descending'].includes(after),
+        summary:header()?.innerText+' · '+after+' · '+cells.join(' | ')});
+    }
+  }
+  for(const cal of document.querySelectorAll('viz-calendar[interactive]')){
+    const shown=el=>el.getBoundingClientRect().width>0;
+    const days=[...cal.querySelectorAll('.cal-pick button')].filter(shown);
+    const current=days.find(b=>b.getAttribute('aria-pressed')==='true');
+    const hours=[...cal.querySelectorAll('.cal-hour-label')].filter(shown);
+    const limits=hours.length?[hours[0].innerText,hours.at(-1).innerText].join('–'):'';
+    const events=()=>[...cal.querySelectorAll('button.cal-event')].filter(shown);
+    if(current&&days.length>1){
+      const other=days.filter(d=>d!==current);
+      const next=other.find(d=>Number.parseInt(d.querySelector('small')?.innerText,10)>0)||other[0];
+      const prior=cal.querySelector('.cal-current');
+      next.click();await wait();
+      const visible=cal.querySelector('.cal-current');
+      const picked=events();
+      if(picked.length)picked[0].click();
+      const detail=cal.querySelector('.cal-selected')?.innerText||'';
+      const ok=!!visible&&prior!==visible&&shown(visible)&&(!picked.length||!!detail);
+      current.click();await wait();
+      samples.push({type:'day',changed:ok&&cal.querySelector('.cal-current')===prior,
+        summary:[limits,next.getAttribute('aria-label'),detail,'return'].filter(Boolean).join(' · ')});
+    }
+    const visible=events().slice(0,12);
+    if(visible.length){
+      const box=el=>el.getBoundingClientRect();
+      const pairs=visible.reduce((n,el,i)=>{
+        const a=box(el);
+        return n+visible.slice(i+1).filter(e=>{
+          const b=box(e);
+          return Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1;
+        }).length;
+      },0);
+      const detail=cal.querySelector('.cal-selected');
+      const readings=[];
+      for(const button of visible.slice(0,6)){
+        button.click();
+        if(detail?.innerText.trim())readings.push(detail.innerText.trim());
+      }
+      samples.push({type:'viz-calendar[interactive]',changed:!pairs&&readings.length===Math.min(visible.length,6),
+        summary:[limits,visible.length+' events, '+pairs+' obstructed pairs',...readings].join(' · ')});
+    }
+  }
+  for(const [tag,selector,summary] of [
+    ['viz-waterfall','.wf-row:not([aria-pressed=true])','.viz-widget-detail'],
+    ['viz-calendar[interactive]','button.cal-month-event','.cal-selected'],
+    ['viz-flame-chart','button.fl-bar:not([aria-pressed=true])','.viz-widget-detail'],
+    ['viz-stack-trace','button.st-frame-head','.st-frame[aria-selected=true]'],
+    ['dash-table:not([data-trend-column])','thead th button','tbody tr']
+  ]){
+    const widget=document.querySelector(tag);
+    if(!widget)continue;
+    const targets=[...widget.querySelectorAll(selector)].filter(b=>b.getBoundingClientRect().width>0);
+    if(!targets.length)continue;
+    const before=widget.innerHTML;
+    targets.at(-1).click();await wait();
+    samples.push({type:tag,changed:widget.innerHTML!==before,summary:(widget.querySelector(summary)?.innerText||'').trim().replace(/\\s+/g,' ').slice(0,130)});
+  }
+  return samples;
+}"""
+METRICS = """() => {
+  const box=e=>e.getBoundingClientRect();
+  const visible=e=>box(e).width>0&&box(e).height>0&&getComputedStyle(e).visibility!=='hidden';
+  const all=s=>[...document.querySelectorAll(s)].filter(visible);
+  const texts=all('svg text').filter(t=>t.textContent.trim()&&getComputedStyle(t).opacity!=='0').slice(0,160);
+  const rectangles=texts.map(box), hits=[];
+  // Check the actual SVG viewport, not just document scrollWidth. Respect deliberate overflow.
+  const clipped=[];
+  for(const [i,t] of texts.entries()){
+    if(t.closest('defs,clipPath,mask,marker,symbol'))continue;
+    const svg=t.ownerSVGElement;
+    if(!svg)continue;
+    const style=getComputedStyle(svg),r=rectangles[i],v=box(svg);
+    const verticalSlack=Math.max(2,Math.min(4,r.height*.16));
+    if((style.overflowX!=='visible'&&(r.left<v.left-2||r.right>v.right+2))||
+       (style.overflowY!=='visible'&&(r.top<v.top-verticalSlack||r.bottom>v.bottom+verticalSlack))){
+      clipped.push(t.textContent.trim().slice(0,42));
+      if(clipped.length===4)break;
+    }
+  }
+  // Be specific about units so code examples, mathematical infinity and missing-value legends are allowed.
+  const invalid=new Set();
+  const invalidReading=/(?:^|[^a-zA-Z0-9_])(?:NaN|undefined|null|[-+]?Infinity)\\s*(?:[%°℃‰$€¥]|分鐘|分钟|個百分點|个百分点|天|小時|小时|秒|元|人|公[分尺里]|[毫千]?[米克]|件|筆|次|(?:[cmk]?m|px|kg|hours?|hrs?|mins?|minutes?|ms|sec(?:ond)?s?|USD|s)\\b)/;
+  function examine(value,kind){
+    if(!value||invalid.size>=4)return;
+    const pos=value.search(invalidReading);
+    if(pos>=0)invalid.add(kind+' '+value.slice(Math.max(0,pos-18),pos+32).trim().replace(/\\s+/g,' '));
+  }
+  const attributes=['title','aria-label','aria-valuetext','data-tooltip'];
+  const readable=document.querySelectorAll('svg title,svg desc,[title],[aria-label],[aria-valuetext],[data-tooltip]');
+  for(const e of readable){
+    const child=e.localName==='title'||e.localName==='desc';
+    if(child){
+      if(invalidReading.test(e.textContent)&&visible(e.parentElement))examine(e.textContent,e.localName);
+    }else for(const a of attributes){
+      const value=e.getAttribute(a);
+      if(value&&invalidReading.test(value)&&visible(e))examine(value,a);
+    }
+    if(invalid.size>=4)break;
+  }
+  examine(document.body.innerText,'text');
+  // Conservative check for nearly invisible HTML text on solid surfaces.
+  // Skip disabled controls, complex backgrounds and off-screen equivalents.
+  function lowContrast(){
+    const result=[],cache=new Map(),style=new WeakMap(),canvas=document.createElement('canvas');
+    canvas.width=canvas.height=1;
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    if(!ctx)return result;
+    const color=value=>{
+      if(!cache.has(value)){
+        ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);
+        cache.set(value,Array.from(ctx.getImageData(0,0,1,1).data,x=>x/255));
+      }
+      return cache.get(value);
+    };
+    const mix=(a,b)=>[0,1,2].map(i=>a[i]*a[3]+b[i]*(1-a[3]));
+    const lum=c=>c.slice(0,3).reduce((sum,x,i)=>sum+[.2126,.7152,.0722][i]*
+      (x<=.04045?x/12.92:((x+.055)/1.055)**2.4),0);
+    const get=node=>{
+      if(!style.has(node))style.set(node,getComputedStyle(node));
+      return style.get(node);
+    };
+    const elements=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+    let count=0;
+    for(let node=elements.nextNode();node&&count<200&&result.length<4;node=elements.nextNode()){
+      const el=node.parentElement,label=node.data.trim();
+      if(!label||!(el instanceof HTMLElement)||el.closest('script,style,option,textarea,template,noscript,canvas,:disabled,[aria-disabled=true],[aria-hidden=true],.sr-only,.visually-hidden'))continue;
+      count++;
+      const r=box(el),fg=get(el);
+      if(r.width<3||r.height<4||r.right<0||r.bottom<0||fg.visibility!=='visible'||fg.textShadow!=='none')continue;
+      const stack=[];
+      for(let p=el;p;p=p.parentElement){
+        const s=get(p);
+        if(s.backgroundImage!=='none'||Number(s.opacity)<.99||s.mixBlendMode!=='normal'||s.filter!=='none'){stack.length=0;break}
+        // A label may be positioned entirely outside a narrow coloured bar.
+        if(p!==el){
+          const outer=box(p);
+          if(outer.width>0&&outer.height>0&&
+             (outer.right<=r.left||outer.left>=r.right||outer.bottom<=r.top||outer.top>=r.bottom))continue;
+        }
+        const c=color(s.backgroundColor);
+        stack.push(c);
+        if(c[3]===1)break;
+      }
+      if(!stack.length||stack.at(-1)[3]<1)continue;
+      const bg=stack.reduceRight((b,a)=>mix(a,b));
+      const a=lum(bg)+.05,b=lum(mix(color(fg.color),bg))+.05,ratio=Math.max(a/b,b/a);
+      if(ratio<2.5)result.push(label.slice(0,36)+' ('+ratio.toFixed(2)+':1)');
+    }
+    return result;
+  }
+  const smallLabels=texts.filter(e=>{
+    const m=e.getScreenCTM();
+    if(!m||!e.textContent.trim())return false;
+    return Math.hypot(m.c,m.d)*parseFloat(getComputedStyle(e).fontSize)<10.95;
+  }).map(e=>e.textContent.trim().slice(0,40));
+  for(let i=0;i<texts.length && hits.length<4;i++)for(let j=i+1;j<texts.length;j++){
+    const a=rectangles[i],b=rectangles[j];
+    if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>3 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>3)
+      hits.push([texts[i].textContent.slice(0,32),texts[j].textContent.slice(0,32)]);
+  }
+  const charts=all('svg,canvas,.vf-cells,.vf-matrix,.vf-strip,.vf-limit-plot,.vf-groups,.vf-breakdown,.vf-grid-board,.vf-flow').filter(e=>box(e).width>=60 && box(e).height>=10);
+  const content=all('table,.vf-out,.viz-widget-surface,.viz-calendar-surface,figure,img,[role=img],dialog,form');
+  const elements=all('button,select,input,textarea,[role=button]');
+  const selectable=elements.filter(e=>!e.matches(':disabled,[aria-disabled="true"]'));
+  let vals=all('dl.vf-values,dl.vf-totals,.vo-panel,.vo-plan,.vp-run,.vf-trace header,.vf-flow-detail,.vf-map-info,.cal-selected,.viz-widget-detail,.st-error')
+      .map(e=>e.innerText).join(' ').replace(/\\s+/g,' ').trim().slice(0,170);
+  const seats=all('.vf-chair');
+  const read=s=>all(s).map(e=>(e.innerText||e.textContent||'').trim().replace(/\\s+/g,' ')).join(' · ');
+  if(seats.length){
+    const taken=seats.filter(e=>e.dataset.empty==='false');
+    vals=seats.length+' seats, '+taken.length+' occupied, '+(seats.length-taken.length)+' empty · '+read('.vf-seat-name');
+  }else if(all('.vf-roster-status').length){
+    vals=read('.vf-roster-status')+' · '+all('.vf-named-sets svg')[0]?.getAttribute('aria-label');
+  }else if(all('.vf-pr-head').length){
+    const wins=all('.vf-draw-leaf[data-hit=true]:not([data-possible=false])').length;
+    vals=read('.vf-pr-head,.vf-pr-foot')+' · '+wins+(wins===1?' winning path':' winning paths');
+  }else if(all('.vf-equal').length){
+    vals+=' · '+read('.vf-equal');
+  }else if(all('.vf-rates-table').length){
+    vals=read('.vf-rates-table tr')+' · flagged '+all('.vf-rates-table td[data-low=true]').length;
+  }else if(all('.vf-way-leg').length){
+    vals=read('.vf-directions,.vf-way-name,.vf-way-length,.vf-way-notes');
+  }else if(all('.vf-projections').length){
+    vals=all('.vf-projections svg').map(e=>e.getAttribute('aria-label')).join(' · ');
+  }else if(all('.vf-angle-layout').length){
+    vals=all('.vf-angle-figure svg')[0]?.getAttribute('aria-label')||'';
+  }else if(all('.vf-slots').length){
+    vals=read('.vf-slot-info,.vf-slot-legend')+' · '+all('.vf-booked').length+' bookings';
+  }else if(all('.vf-horizontal').length){
+    vals=read('.vf-horizontal,.vf-point-label');
+  }else if(!vals&&!selectable.length){
+    vals=read('.vf-out');
+  }
+  vals=vals.slice(0,350);
+  return {width:document.documentElement.scrollWidth,height:document.documentElement.scrollHeight,vals,
+          text:document.body.innerText.trim().length,charts:charts.length,blocks:content.length,smallLabels:smallLabels.slice(0,5),
+          controls:elements.length,enabled:selectable.length,clipped,contrast:lowContrast(),invalid:[...invalid],hits:hits.slice(0,4),errors:all('.viz-widget-error').map(e=>e.innerText)};
+}"""
 
 
-def check_view(browser, path: Path, width: int, height: int, scheme: str):
-    context = browser.new_context(viewport={"width": width, "height": height}, color_scheme=scheme)
-    page = context.new_page()
-    errors: list[str] = []
-    page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
-    page.on("console", lambda m: errors.append(f"console error: {m.text}") if m.type == "error" else None)
-    page.goto(path.resolve().as_uri(), wait_until="load", timeout=45_000)
-    page.wait_for_timeout(900)
-    metrics = page.evaluate(
-        """() => ({
-          scrollWidth: document.documentElement.scrollWidth,
-          innerWidth: window.innerWidth,
-          scrollHeight: document.documentElement.scrollHeight,
-          textLength: (document.body.innerText || "").trim().length,
-          canvases: document.querySelectorAll("canvas").length,
-          svgs: document.querySelectorAll("svg").length,
-          controls: document.querySelectorAll("button, select, input").length,
-        })"""
-    )
-    context.close()
-    return errors, metrics
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("html", type=Path, help="rendered standalone HTML file")
-    args = parser.parse_args()
-    if not args.html.is_file():
-        print(f"error: file not found: {args.html}", file=sys.stderr)
-        return 2
-    failures: list[str] = []
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+def check(path, shots=None):
+    failures = []
+    warnings = 0
+    updates = 0
+    tried = 0
+    any_enabled = False
+    has_controls = False
+    if shots:
+        shots.mkdir(exist_ok=True, parents=True)
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
         try:
-            for width, height, scheme in VIEWS:
-                errors, metrics = check_view(browser, args.html, width, height, scheme)
-                label = f"{scheme} {width}x{height}"
-                print(
-                    f"{label}: height={metrics['scrollHeight']}px "
-                    f"text={metrics['textLength']} canvas={metrics['canvases']} "
-                    f"svg={metrics['svgs']} controls={metrics['controls']}"
-                )
-                for error in errors:
-                    failures.append(f"[{label}] {error}")
-                if metrics["scrollWidth"] > metrics["innerWidth"] + 1:
-                    failures.append(
-                        f"[{label}] horizontal overflow: scrollWidth={metrics['scrollWidth']} > {metrics['innerWidth']}"
-                    )
-                if metrics["textLength"] < 10:
-                    failures.append(f"[{label}] page content looks empty")
-                if metrics["canvases"] == 0 and metrics["svgs"] == 0 and metrics["textLength"] < 200:
-                    failures.append(f"[{label}] no chart or substantive content found")
+            for width, height, theme in VIEWS:
+                page = browser.new_page(viewport=dict(width=width, height=height), color_scheme=theme,
+                                        reduced_motion="reduce", has_touch=width==360, accept_downloads=False)
+                errors = []
+                page.on("pageerror", lambda exc: errors.append(str(exc)[:240]))
+                page.on("console", lambda m: errors.append(m.text[:200]) if m.type == "error" else None)
+                page.on("dialog", lambda dialog: dialog.dismiss())
+                page.goto(path.resolve().as_uri(), wait_until="load", timeout=25000)
+                page.evaluate("""async () => {
+                  await document.fonts.ready;
+                  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+                }""")
+                # Wait when the document actually loads additional scripts or animated charts.
+                if page.locator("script[src],canvas,[data-visualize-await-ready]").count():
+                    page.wait_for_load_state("networkidle",timeout=12000)
+                elif not page.locator(".vf, .viz-widget-surface, .viz-calendar-surface").count():
+                    page.wait_for_timeout(55)
+                m = page.evaluate(METRICS)
+                any_enabled |= m['enabled'] > 0
+                has_controls |= m['controls'] > 0
+                label = f"{width}px {theme}"
+                print(f"{label} height={m['height']} visuals={m['charts']} blocks={m['blocks']} controls={m['controls']} text={m['text']}")
+                if width==800 and m['vals']:
+                    print("initial:",m['vals'])
+                for key,reason in (('invalid','invalid number with unit'),('clipped','label outside SVG viewport'),('contrast','low-contrast text on solid fill; use --foreground or --viz-series-2 for ink')):
+                    if m[key]:
+                        warnings += 1
+                        print(f"inspect {label}: {reason} {m[key]}")
+                if m["hits"]:
+                    warnings += 1
+                    print(f"inspect {label}: possible SVG label collisions {m['hits']}")
+                if m["smallLabels"]:
+                    warnings += 1
+                    print(f"inspect {label}: text below 11px at display size {m['smallLabels']}. Use available width for SVG before reducing type.")
+                if m["width"]>width+1:
+                    errors.append(f"overflow: {m['width']-width}px")
+                if not m["charts"] and not m["blocks"] and not m["controls"] and m["text"]<60:
+                    errors.append("no visible figure, controls or substantial content")
+                if not m["charts"] and m["text"]<2:
+                    errors.append("blank page")
+                failures.extend(f"{label}: {msg}" for msg in errors + m["errors"])
+                if shots:
+                    page.screenshot(path=str(shots/f"{width}-{theme}.png"), full_page=True, animations="disabled")
+                if width == 360:
+                    # Exercise real resize handling on the touch page, then restore it before probing.
+                    prior = len(errors)
+                    def resize(w):
+                        page.set_viewport_size(dict(width=w, height=height))
+                        page.evaluate("() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(() => ok())))")
+                    resize(320)
+                    narrow = page.evaluate(METRICS)
+                    if narrow['width'] > 321:
+                        failures.append(f"320px touch overflow: {narrow['width']-320}px")
+                    failures.extend(f"320px touch: {msg}" for msg in narrow['errors'])
+                    for k, why in (('hits', 'label collisions'), ('clipped', 'label outside SVG viewport'),
+                                   ('invalid', 'invalid number with unit'), ('smallLabels', 'text below 11px'),
+                                   ('contrast', 'low-contrast text on solid fill')):
+                        extra = [r for r in narrow[k] if r not in m[k]]
+                        if extra:
+                            warnings += 1
+                            print(f"inspect 320px touch: {why} {extra[:4]}")
+                    resize(360)
+                    failures.extend(f"touch resize: {msg}" for msg in errors[prior:])
+                if width in (800, 360) and page.locator(".vf, viz-waterfall, viz-calendar, viz-flame-chart, viz-stack-trace, dash-table").count():
+                    prior=len(errors)
+                    probes=page.evaluate(PROBE)
+                    for probe in probes:
+                        if probe.get('advice'):
+                            if width==800:
+                                print('check:',probe['summary'])
+                                if probe.get('review'):
+                                    warnings += 1
+                            continue
+                        if probe.get('failure'):
+                            failures.append(label+' '+probe['summary'])
+                            continue
+                        state = "updated" if probe["changed"] else "no visible change"
+                        tried += 1
+                        updates += int(probe["changed"])
+                        if width==800 or not probe["changed"] or probe['type']=='day':
+                            print(f"probe {probe['type']} {state} {probe['summary']}")
+                    controls=[p for p in probes if not p.get('failure') and not p.get('advice')]
+                    if width==360 and controls:
+                        print(f"360px controls: {sum(bool(p['changed']) for p in controls)}/{len(controls)} DOM updates")
+                    failures.extend(f"{label} interaction: {msg}" for msg in errors[prior:])
+                    after=page.evaluate(METRICS)
+                    for key,reason in (('invalid','invalid number with unit'),('clipped','label outside SVG viewport'),('contrast','low-contrast text on solid fill; use --foreground or --viz-series-2 for ink')):
+                        extra=[x for x in after[key] if x not in m[key]]
+                        if extra:
+                            warnings += 1
+                            print(f"inspect {label} interaction: {reason} {extra}")
+                    if after['width']>width+1:
+                        failures.append(f"{label} interaction overflow")
+                    failures.extend(f"{label} interaction: {msg}" for msg in after['errors'])
+                page.context.close()
         finally:
             browser.close()
-    if failures:
-        for failure in failures:
-            print(f"FAIL {failure}", file=sys.stderr)
-        return 1
-    print(f"OK: {args.html}")
-    return 0
+    for failure in dict.fromkeys(failures):
+        print("FAIL", failure, file=sys.stderr)
+    if not failures:
+        print(f"OK: {path.resolve()} ({path.stat().st_size} bytes). Chromium · 3 views + 320px touch · no page overflow or JS error.")
+        print(f"DOM changes {updates}/{tried} probes · label warnings {warnings}.")
+        if not tried and has_controls and not any_enabled:
+            print("無可切換項。所有可見控件皆停用，僅檢查畫面和程式錯誤。")
+        if not warnings and updates==tried and (tried or not any_enabled):
+            filename=path.name.replace("[",r"\[").replace("]",r"\]")
+            print("READY · 核對上方讀值符合題意後直接交付，預設流程到此完成。")
+            print(f"[{filename}]({path.resolve().as_uri().replace('(', '%28').replace(')', '%29')})")
+        elif not tried:
+            print("沒有偵測到已支援的互動測試。若有自訂控件，請確認主要操作。")
+    return int(bool(failures))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("html", type=Path)
+    parser.add_argument("--shots", type=Path)
+    args = parser.parse_args()
+    if not args.html.is_file():
+        parser.error(f"file not found: {args.html}")
+    return check(args.html, args.shots)
 
 
 if __name__ == "__main__":

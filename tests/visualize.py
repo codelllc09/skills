@@ -23,6 +23,8 @@ class Launcher(unittest.TestCase):
     def test_commands(self):
         cases = [
             (["png", "a page.html", "out.png", "3"], [str(run.EXPORT_PNG), "a page.html", "out.png", "3"]),
+            (["png","a.html","out.png","2","--page","--width","360","--dark"],
+             [str(run.EXPORT_PNG),"a.html","out.png","2","--page","--width","360","--dark"]),
             (["check", "a page.html"], [str(run.CHECK_PAGE), "a page.html"]),
             (["setup"], None),
         ]
@@ -44,6 +46,134 @@ class Launcher(unittest.TestCase):
                 if child:
                     self.assertEqual(call.call_args.args[0], [str(self.python), *child])
 
+    def test_csv_views(self):
+        import render
+        f = self.root / "rows.csv"
+        f.write_text("when,v,skip\n2025-02-02,0,PRIVATE\n2025-01-31,,PRIVATE\n", encoding="utf-8")
+        source = render.csv_view(f, ["when", "v"], "</script>", True, "en")
+        self.assertNotIn("PRIVATE", source)
+        self.assertEqual(source.count("</script>"), 1)
+        self.assertIn("[null,0.0]", source)
+        self.assertIn("Viz.linked", source)
+        for body in ["", "1,8\n1,1", "1,1\n2,NaN", "1,1\n2,offline", "2025-02-30,1\n2025-03-05,3"]:
+            f.write_text("x,y\n" + body, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                render.csv_view(f, None, "t", True, "en")
+        f.write_text("tag,data\nA,</script><i>\n", encoding="utf-8")
+        out = self.root / "lookup.html"
+        with patch.object(sys, "argv", ["render.py", str(out), "--lookup", str(f)]):
+            self.assertEqual(render.main(), 0)
+        source = out.with_suffix(".fragment.html").read_text(encoding="utf-8")
+        self.assertNotIn("<i>", source)
+        self.assertIn("search:true", source)
+
+    def test_explicit_csv_reductions(self):
+        import render, json
+        path=self.root/"batch.csv"
+        path.write_text("date,key,value,keep,team\n1,F,2,Y,first\n1,F,4,Y,first\n2,F,,Y,first\n"
+                        "2,M,0,Y,first\n2,M,WRONG,N,first\n2,T,PRIVATE,Y,second\n")
+        def read(agg,**kwargs):
+            src=render.csv_view(path,None,"Example",False,"en",matrix=True,long_fields=["date","key","value"],
+                                where=[["keep","Y"],["team","first"]],agg=agg,**kwargs)
+            self.assertNotIn("PRIVATE",src)
+            self.assertNotIn("WRONG",src)
+            spec=json.loads(json.loads(src.split("JSON.parse(")[1].split(");")[0]))
+            self.assertIn("team=first",spec["note"])
+            return spec["data"]
+        for agg,n in (("sum",6),("mean",3),("min",2),("max",4)):
+            self.assertEqual(read(agg),[[n,None],[None,0]])
+        self.assertEqual(read("count"),[[2,None],[0,1]])
+        for agg in (None,""):
+            with self.assertRaises(ValueError):
+                read(agg)
+        for where in ([("missing","a")],[("team","none")]):
+            with self.assertRaises(ValueError):
+                render.csv_view(path,["date","value"],"Example",True,"en",where=where)
+        path.write_text("date,key,value,keep,team\n1,F,1e308,Y,first\n1,F,1e308,Y,first\n")
+        with self.assertRaises(ValueError):
+            read("sum")
+        self.assertEqual(read("mean"),[[1e308]])
+        with self.assertRaises(ValueError):
+            render.csv_view(path,None,"Example",True,"en",agg="max")
+
+    def test_rates_columns_and_filter(self):
+        import render,json
+        f=self.root/"parts.csv"
+        head="line,model,ok,total,stage,extra\n"
+        f.write_text(head+"S,X,3,10,T,private\nS,X,5,5,T,secret\nS,X,20,21,R,private\nN,Total,0,0,T,private\n")
+        out=self.root/"counts.html"
+        cols=["line","model","ok","total"]
+        with patch.object(sys,"argv",["render.py",str(out),"--lang","en","--rates",str(f),
+                          "--columns",*cols,"--where","stage","T"]):
+            self.assertEqual(render.main(),0)
+        text=out.with_suffix(".fragment.html").read_text()
+        self.assertNotIn("private",text)
+        self.assertNotIn("secret",text)
+        spec=json.loads(json.loads(text.split("JSON.parse(")[1].split(");")[0]))
+        self.assertEqual(spec["data"],[{"r":"S","c":"X","a":8,"b":15},{"r":"N","c":"Total","a":0,"b":0}])
+        self.assertNotEqual(spec["total"],"Total")
+        self.assertIn("ok / total",spec["note"])
+        for row in ("A,X,5,4","A,X,-1,4","A,X,,4","A,X,1.2,4","A,X,1,NaN","A,,1,4",
+                    "A,X,3,9007199254740992","A,X,1,0","A,X,0,999999999999999999999"):
+            f.write_text(head+row+",Y,x\n")
+            with self.assertRaises(ValueError):
+                render.csv_view(f,cols,"Counts",False,"en",rates=True)
+
+    def test_csv_mapping_and_common_base(self):
+        import render, json, io
+        f = self.root / "rows.csv"
+        f.write_text("t,tag,value,note\n11,A,50,SECRET\n2,A,40,PRIVATE\n2,B,25,SECRET\n7,B,0,SECRET\n")
+        fields = ["t","tag","value"]
+        def load(**opts):
+            src = render.csv_view(f, None, "title", not opts.get("matrix"), "en",
+                                  long_fields=fields, source="a </script>", **opts)
+            self.assertNotIn("SECRET", src)
+            self.assertEqual(src.count("</script>"), 1)
+            return json.loads(json.loads(src.split("JSON.parse(")[1].split(");")[0]))
+        spec = load(indexed=True)
+        self.assertTrue(spec["indexed"])
+        self.assertEqual(spec["x"], [2,7,11])
+        self.assertEqual([p["data"] for p in spec["panels"]], [[40,None,50],[25,0,None]])
+        heat = load(matrix=True)
+        self.assertEqual(heat["rows"], ["2","7","11"])
+        self.assertEqual(heat["data"], [[40,25],[None,0],[50,None]])
+        for text in ("2,A,1\n2,A,3", "2,A,0\n3,A,3", "2,A,\n3,A,3", "2,A,1\n3,,1",
+                     "1,A,5\n3,B,1", "2,A,-3\n4,A,1", "1,A,1e-308\n3,A,1e308"):
+            f.write_text("t,tag,value\n"+text)
+            with self.assertRaises(ValueError):
+                load(indexed=True)
+        out = self.root / "measure.html"
+        stdin = io.TextIOWrapper(io.BytesIO(b"\xef\xbb\xbfx,y\n4,1\n6,\n4,0\n"))
+        with patch.object(sys, "stdin", stdin), patch.object(sys, "argv", ["render.py", str(out), "--points", "-"]):
+            self.assertEqual(render.main(), 0)
+        stdin.close()
+        src = out.with_suffix(".fragment.html").read_text()
+        self.assertIn("ui.plot(source)", src)
+        self.assertIn("[[4.0,1.0],[6.0,null],[4.0,0.0]]", src)
+
+    def test_clock_month_spacing_thresholds_and_empty_cells(self):
+        import json, render
+        f = self.root / "series.csv"
+        def load(body,**kwargs):
+            f.write_text("k,value\n"+body.replace("/","\n"))
+            text = render.csv_view(f,None,"example",True,"en",**kwargs)
+            return json.loads(json.loads(text.split("JSON.parse(")[1].split(");")[0]))
+        a = load("09:14,12/09:01,0/08:57,-8/09:03,",above=0,gap=7)
+        self.assertEqual(a["x"],[537,541,543,554])
+        self.assertEqual(a["panels"][0]["data"],[-8,0,None,12])
+        self.assertEqual(a["panels"][0]["target"],0)
+        self.assertEqual(a["durationUnit"]," min")
+        m = load("2026-02,1/2025-11,2",below=10)
+        self.assertEqual(m["x"][1]-m["x"][0],3)
+        for bad in ["2025-13,1/2025-12,2", "24:00,1/10:00,2","11:60,1/11:12,2",
+                    "09:00,1/9:00,2","A,1/B,1","09:12,1/9,2"]:
+            with self.assertRaises(ValueError):
+                load(bad,gap=7)
+        for invalid in [dict(above=0,indexed=True),dict(above=1,below=1),dict(gap=0),dict(gap=float("nan"))]:
+            with self.assertRaises(ValueError):
+                load("0,1/2,1",**invalid)
+        self.assertEqual(render.figure_source("scene","{}",source="</script>").count("</script>"),1)
+
     def test_uv_cache_depends_on_install_location(self):
         with patch.object(run, "ROOT", self.root), patch("run.shutil.which", return_value="uv"), \
                 patch("run.subprocess.run") as call:
@@ -62,6 +192,894 @@ class Launcher(unittest.TestCase):
             run.prepare(False)
             self.assertIn("--no-cache", call.call_args.args[0])
 
+
+@unittest.skipUnless(os.environ.get("VISUALIZE_TEST_BROWSER") == "1", "set VISUALIZE_TEST_BROWSER=1 with Playwright and Chromium")
+class Charts(unittest.TestCase):
+    """Exercise actual standalone pages with no network or persistent browser state."""
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        from playwright.sync_api import sync_playwright
+        from check_page import METRICS
+        import render
+        cls.driver = sync_playwright().start()
+        cls.addClassCleanup(cls.driver.stop)
+        cls.browser = cls.driver.chromium.launch()
+        cls.addClassCleanup(cls.browser.close)
+        cls.generate = staticmethod(lambda kind, cfg: render.render(
+            render.figure_source(kind, cfg if isinstance(cfg, str) else json.dumps(cfg, ensure_ascii=False)), kind, "en"
+        ))
+        cls.metrics = METRICS
+
+    def render(self, kind, cfg, width=320, theme="light"):
+        page = self.browser.new_page(viewport=dict(width=width, height=720), has_touch=width<=360,
+                                     reduced_motion="reduce", color_scheme=theme, service_workers="block")
+        self.addCleanup(page.context.close)
+        page.route("**/*", lambda route: route.abort())
+        errors = []
+        page.on("pageerror", lambda ex: errors.append(str(ex)))
+        page.set_default_timeout(3000)
+        page.set_content(self.generate(kind, cfg))
+        page.evaluate("document.fonts.ready")
+        page.evaluate("() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(() => ok())))")
+        self.assertFalse(errors, errors)
+        m = page.evaluate(self.metrics)
+        self.assertLessEqual(m["width"], width+1)
+        for k in ("clipped", "hits", "invalid", "errors", "smallLabels", "contrast"):
+            self.assertFalse(m[k], (kind, k, m[k]))
+        self.assertTrue(m["blocks"] or m["charts"])
+        return page
+
+    def test_funnel_denominators_and_gaps(self):
+        page = self.render("funnel", {"rows": [["Initial", 20], ["Next", 5], ["More", 8],
+                                               ["Unknown", None], ["Zero", 0], ["Up", 1]]})
+        rows = page.locator(".va-row")
+        self.assertIn("25%", rows.nth(1).inner_text())
+        self.assertIn("75%", page.locator(".va-detail").inner_text())
+        rows.nth(2).tap()
+        info = page.locator(".va-detail")
+        self.assertIn("160%", info.inner_text())
+        self.assertIn("60%", info.inner_text())
+        self.assertIn("40%", rows.nth(2).inner_text())
+        rows.nth(2).press("ArrowDown")
+        self.assertEqual(rows.nth(3).get_attribute("aria-pressed"), "true")
+        self.assertNotIn("%", info.inner_text())
+        rows.nth(5).tap()
+        self.assertNotIn("%", info.inner_text())
+        self.assertEqual(rows.nth(4).locator(".va-level").bounding_box()["width"], 0)
+
+    def test_box_statistics(self):
+        page = self.render("box", {"series": [
+            {"name": "A", "data": [100,0,2,None,3,1,4]},
+            {"name": "B", "summary": [-6,-3,0,2,8], "n": 12, "outliers": [15]},
+            {"name": "C", "data": [1,1,1]}, {"name": "D", "data": [None]},
+        ]})
+        info = page.locator(".va-detail dd")
+        self.assertEqual(info.all_inner_texts(), ["0","1.25","2.5","3.75","4","2.5"])
+        self.assertEqual(page.locator(".va-outlier").count(), 2)
+        rows = page.locator(".va-row")
+        rows.nth(1).tap()
+        self.assertEqual(info.all_inner_texts(), ["-6","-3","0","2","8","5"])
+        rows.nth(2).press("Enter")
+        self.assertEqual(info.all_inner_texts(), ["1","1","1","1","1","0"])
+        rows.nth(3).tap()
+        self.assertIn("N/A",page.locator(".va-detail").inner_text())
+        self.assertEqual(page.locator(".va-row").nth(3).locator("svg").count(), 0)
+        for whiskers,lo,hi in (("minMax","0","100"),([.1,.9],"0.5","52")):
+            other = self.render("box", {"whiskers":whiskers, "series":[["A",[0,1,2,3,4,100]]]}, 736, "dark")
+            d = other.locator(".va-detail dd").all_inner_texts()
+            self.assertEqual([d[0],d[4]],[lo,hi])
+
+    def test_intervals(self):
+        page = self.render("interval", {"rows":[["A",-1,0,1],["B",2,None,5]],"reference":0})
+        self.assertEqual(page.locator(".va-dot").count(), 1)
+        self.assertIn("Includes", page.locator(".va-detail").inner_text())
+        page.locator(".va-row").nth(1).press("Space")
+        self.assertIn("Above",page.locator(".va-detail").inner_text())
+        self.assertEqual(page.locator(".va-detail dd").first.inner_text(),"3")
+        self.assertTrue(page.evaluate("""() => {
+            try { Viz.interval({rows:[["inverted",2,1,0]]}); return false; }
+            catch (e) { return /ordered/.test(e.message); }
+        }"""))
+
+
+    def test_geo_dateline(self):
+        page = self.render("geo", {"points":[["west",179,10,0],["east",-179,12,7],["north",-180,14,None]],"connect":True,"unit":" mm"})
+        self.assertEqual(page.locator(".vg-stage circle").count(),3)
+        pins=page.locator(".vg-stage circle")
+        x=[float(v) for v in pins.evaluate_all("(nodes)=>nodes.map(e=>e.getAttribute('cx'))")]
+        self.assertGreater(x[1],x[0])
+        self.assertAlmostEqual((x[0]+x[1])/2,x[2],places=1)
+        self.assertAlmostEqual(x[1]-x[0], (float(pins.nth(0).get_attribute("cy"))-float(pins.nth(2).get_attribute("cy")))*0.489,delta=.2)
+        self.assertIn("0 mm",page.locator(".vg-details").inner_text())
+        pins.nth(1).tap()
+        self.assertEqual(page.locator(".vg-number").inner_text(),"7 mm")
+        page.locator("select").select_option(index=2)
+        self.assertEqual(page.locator(".vg-number").inner_text(),"N/A")
+        self.assertIn("north",page.locator(".vg-details").inner_text())
+        self.assertTrue(page.evaluate("""() => {
+            try { Viz.geo({points:[['error',12,180]]}); return false; }
+            catch (e) { return /longitude/.test(e.message); }
+        }"""))
+
+    def test_geo_holes_and_multipolygons(self):
+        def feature(name,kind,coords):
+            return {"type":"Feature","properties":{"name":name},"geometry":{"type":kind,"coordinates":coords}}
+        def rect(x,y,w):
+            return [[x,y],[x+w,y],[x+w,y+w],[x,y+w],[x,y]]
+        geo = {"type":"FeatureCollection","features":[
+            feature("outer","Polygon",[rect(0,0,9),rect(2,2,5)]),
+            feature("islands","MultiPolygon",[[rect(3,3,2)],[rect(10,0,2)]]),
+            feature("guide","LineString",[[0,0],[9,0]])]}
+        p=self.render("geo",{"geojson":geo,"values":{"outer":1,"islands":3},"projection":"equirectangular","grid":False},736,"dark")
+        shapes=p.locator("path.vg-shape")
+        self.assertEqual(shapes.count(),3)
+        self.assertEqual(shapes.first.get_attribute('fill-rule'),'evenodd')
+        self.assertFalse(shapes.first.evaluate("el => {const b=el.getBBox();return el.isPointInFill(new DOMPoint(b.x+b.width/2,b.y+b.height/2))}"))
+        shapes.nth(2).click()
+        self.assertEqual(p.locator(".vg-number").inner_text(),"3")
+        self.assertEqual(p.locator("path.is-selected").count(),2)
+        self.assertEqual(p.locator("path.vg-path").count(),1)
+        phone=self.render("geo",{"geojson":geo,"grid":False})
+        phone.locator("path.vg-shape").nth(1).tap()
+        self.assertIn("islands", phone.locator(".vg-details").inner_text())
+
+    def test_linked_real_spacing_and_selection(self):
+        page = self.render("linked", {"dates":["2024-02-28","2024-02-29","2024-03-03","2024-03-04"],"index":1,
+            "panels":[{"name":"Total","data":[1,2,3,0]}, {"name":"Mass","unit":" kg","data":[18000,60000,None,12000]}]})
+        def check_x():
+            positions=page.locator(".vl-line").evaluate_all("els=>els.map(e=>e.getBoundingClientRect().x)")
+            self.assertEqual(len(positions), 2)
+            self.assertAlmostEqual(*positions, delta=0.2)
+            coords=page.locator(".vl-plot").first.locator("circle:not(.vl-pin)").evaluate_all(
+                "els=>els.map(e=>e.getBoundingClientRect().x + e.getBoundingClientRect().width/2)")
+            self.assertAlmostEqual((coords[2]-coords[1])/(coords[1]-coords[0]), 3, delta=.01)
+            return coords,positions[0]
+        coords,x=check_x()
+        self.assertAlmostEqual(coords[1],x,delta=.2)
+        page.locator(".vl-plot").last.press("ArrowRight")
+        self.assertEqual(page.locator(".vl-value").all_inner_texts(),["3","N/A"])
+        self.assertEqual(page.locator(".vl-pin:visible").count(),1)
+        self.assertEqual(page.locator(".vl-plot").last.locator("path[stroke-linejoin=round]").get_attribute("d").count("M"),2)
+        elem=page.locator(".vl-plot").first.bounding_box()
+        page.touchscreen.tap(coords[0],elem["y"]+40)
+        self.assertEqual(page.locator("select").input_value(),"0")
+        page.set_viewport_size(dict(width=780,height=650))
+        page.wait_for_function("document.querySelector('.vl-plot svg').viewBox.baseVal.width > 600")
+        coords,x=check_x()
+        elem=page.locator(".vl-plot").last.bounding_box()
+        page.mouse.move(coords[0],elem["y"]+45)
+        page.mouse.down()
+        page.mouse.move(coords[3],elem["y"]+45,steps=5)
+        page.mouse.up()
+        self.assertEqual(page.locator(".vl-value").all_inner_texts(),["0","12,000 kg"])
+        self.assertEqual(page.locator("select").input_value(),"3")
+        self.assertAlmostEqual(check_x()[1], coords[3], delta=.2)
+        self.assertTrue(page.evaluate("""() => {
+            try { Viz.linked({dates:['2025-02-29','2025-03-03'],panels:[{data:[1,2]}]}); return false; }
+            catch (e) { return /dates/.test(e.message); }
+        }"""))
+
+    def test_indexed_preserves_cursor_gaps_and_readings(self):
+        page = self.render("linked", {"x":[0,1,5,7],"compare":"first","indexed":True,
+            "panels":[{"name":"A","data":[10,12,0,15]}, {"name":"B","unit":" kg","data":[800,None,400,1000]}]})
+        chart = page.locator(".vl-combined")
+        self.assertEqual(page.locator(".vl-change").all_inner_texts(), ["+50%","+25%"])
+        self.assertEqual(chart.locator("[data-series=B]").get_attribute("d").count("M"), 2)
+        chart.press("Home")
+        chart.press("ArrowRight")
+        self.assertEqual(page.locator(".vl-value").all_inner_texts(), ["12","N/A"])
+        self.assertEqual(page.locator(".vl-ref").all_inner_texts(), ["Index 120",""])
+        self.assertEqual(chart.locator(".vl-pin:visible").count(),1)
+        page.locator(".vl-toggle").click()
+        self.assertFalse(chart.is_visible())
+        self.assertEqual(page.locator("select").input_value(),"1")
+        page.locator(".vl-panel .vl-plot").first.press("ArrowRight")
+        self.assertEqual(page.locator(".vl-value").all_inner_texts(), ["0","400 kg"])
+        page.locator(".vl-toggle").click()
+        self.assertEqual(page.locator(".vl-change").all_inner_texts(), ["−100%","−50%"])
+        self.assertEqual(page.locator("select").input_value(),"2")
+
+    def test_opt_in_control_memory_and_local_draft(self):
+        import render
+        source = render.figure_source("scene", """{
+          controls:{v:['Level',0,6,2], group:['Group',['A','B'],0], subset:['Subset',['A','B','C'],[1],2]},
+          initial:{private:'unrelated payload'},remember:'set-A',followUp:s=>'Explain level '+s.v,
+          draw(s,ui){ui.stats([['Value',s.v],['Group',s.group],['Items',s.subset.join(',')]])}
+        }""")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        html = Path(temp.name)/"state.html"
+        html.write_text(render.render(source, "state", "en"),encoding="utf-8")
+        p = self.browser.new_page(viewport=dict(width=320,height=700),has_touch=True)
+        self.addCleanup(p.context.close)
+        p.set_default_timeout(3000)
+        p.add_init_script("""Object.defineProperty(navigator,"clipboard",{value:{
+          writeText: async text=>{window.testCopied=text}
+        }})""")
+        p.goto(html.resolve().as_uri())
+        p.locator("input[type=range]").press("ArrowRight")
+        p.locator(".vf-switch button").last.tap()
+        p.locator("input[type=checkbox]").first.check()
+        saved=p.evaluate("JSON.stringify(localStorage)")
+        self.assertNotIn("unrelated payload",saved)
+        p.reload()
+        self.assertEqual(p.locator("dd").all_inner_texts(),["3","1","0,1"])
+        p.locator(".vf-draft").tap()
+        self.assertEqual(p.locator("dialog textarea").input_value(),"Explain level 3")
+        self.assertIsNone(p.evaluate("window.testCopied"))
+        p.locator("dialog textarea").fill("Edited draft")
+        p.locator("dialog .btn-primary").tap()
+        self.assertEqual(p.evaluate("window.testCopied"),"Edited draft")
+        self.assertLessEqual(p.locator("dialog").evaluate("d=>d.scrollWidth-d.clientWidth"),1)
+        p.keyboard.press("Escape")
+        p.locator(".vf-reset").tap()
+        self.assertEqual(p.evaluate("localStorage.length"),0)
+        p.reload()
+        self.assertEqual(p.locator("dd").all_inner_texts(),["2","0","1"])
+        p.evaluate("localStorage.setItem('visualize:scene:'+location.pathname+'#set-A','[bad')")
+        p.reload()
+        self.assertEqual(p.locator("dd").first.inner_text(),"2")
+        p.add_init_script("""Object.defineProperty(window,'localStorage',{get(){throw new Error('unavailable')}})""")
+        p.reload()
+        self.assertIn("Storage unavailable",p.locator(".vf-save-error").inner_text())
+        p.locator("input[type=range]").press("ArrowRight")
+        self.assertEqual(p.locator("dd").first.inner_text(),"3")
+        self.assertEqual(p.locator(".vf-save-error").count(),1)
+
+    def test_bar_extrema(self):
+        page = self.render("bars", {"rows":[["A",9],["B",5],["C",9],["D",None],["E",0],["F",3]],
+            "highlight":["max","drop"],"unit":" m","order":"desc","annotations":[[5,"detail"]]})
+        active=page.locator(".vf-bar-row.has-callout")
+        self.assertEqual(active.count(),4)
+        self.assertEqual(active.locator(".vf-category").all_inner_texts(),["A","C","B","F"])
+        self.assertEqual(active.locator(".vf-annotation").all_inner_texts(),["Highest","Highest","Largest drop −4 m","detail"])
+        colors=active.locator(".vf-track i").evaluate_all("els=>els.map(e=>getComputedStyle(e).backgroundColor)")
+        self.assertNotEqual(colors[0],colors[2])
+        nofall=self.render("bars",{"rows":[["A",0],["B",0],["C",4]],"highlight":["drop"]})
+        self.assertFalse(nofall.locator(".vf-annotation").count())
+
+    def test_pale_ink_and_named_controls(self):
+        import render
+        fragment = """<figure id="viz"></figure><script>
+        Viz.scene({controls:{left:['Source',['On','Off']],right:['Filter',['On','Off']]},
+        draw(s,ui){ui.add('A + B')}},document.querySelector('#viz'))</script>"""
+        page = self.browser.new_page(viewport=dict(width=320,height=720))
+        self.addCleanup(page.context.close)
+        page.set_content(render.render(fragment, "options", "en"))
+        self.assertEqual(page.locator(".vf-switch .vf-control-name").all_text_contents(), ["Source", "Filter"])
+        self.assertFalse(page.evaluate(self.metrics)["contrast"])
+        page.evaluate("""() => {
+          const p=document.createElement('div');
+          p.style.background='#fff';
+          p.innerHTML='<strong style="color:var(--accent)">Faint</strong> <b style="color:#183f60">Dark</b> <button disabled style="color:#fff">Disabled</button> <i style="color:white;background:linear-gradient(black,gray)">Layer</i>';
+          document.body.append(p)
+        }""")
+        faint=page.evaluate(self.metrics)["contrast"]
+        self.assertEqual(len(faint),1,faint)
+        self.assertIn("Faint",faint[0])
+
+    def test_process_mass_balance_and_switches(self):
+        cfg={"input":[0,80,40,5],"stages":[["Filter",.05],["Rinse",.125]],"unit":" L"}
+        page=self.render("process",cfg)
+        groups=page.locator(".vf-switch")
+        self.assertEqual(groups.locator(".vf-control-name").all_text_contents(), ["Filter Loss","Rinse Loss"])
+        def verify(steps, totals):
+            self.assertEqual(page.locator(".vp-remaining").all_text_contents(),steps)
+            self.assertEqual(page.locator(".vp-summary dd").all_text_contents(),totals)
+            self.assertFalse(page.evaluate(self.metrics)["contrast"])
+        verify(["40 L","38 L","33.25 L"], ["33.25 L","83.125%","0 L"])
+        self.assertEqual(page.locator(".vp-loss strong").all_text_contents(),["2 L","4.75 L"])
+        groups.nth(0).get_by_text("Off").tap()
+        verify(["40 L","40 L","35 L"],["35 L","87.5%","+1.75 L"])
+        groups.nth(1).get_by_text("Off").tap()
+        verify(["40 L"]*3,["40 L","100%","+6.75 L"])
+        page.locator("input").fill("0")
+        verify(["0 L"]*3,["0 L","N/A","0 L"])
+        page.locator("input").fill("80")
+        groups.nth(0).locator("button").first.tap()
+        verify(["80 L","76 L","76 L"],["76 L","95%","+9.5 L"])
+        full=self.render("process",{"input":49,"stages":[["Drop",1],["Next",.5]],"switches":False},800,"dark")
+        self.assertEqual(full.locator(".vp-loss strong").all_text_contents(),["49","0"])
+        self.assertEqual(full.locator(".vp-summary dd").all_text_contents(),["0","0%","49"])
+        self.assertFalse(full.locator("button,input").count())
+
+    def test_compare_multiway_tie_and_tariffs(self):
+        page=self.render("compare",{"range":[0,10,2],"focus":4,"better":"lower","prefix":"€",
+            "series":[["Standard",0,4],["Pass",8,2],["Unlimited",19,0]]})
+        seq=page.locator(".vf-total strong")
+        self.assertEqual(seq.all_text_contents(),["€16","€16","€19"])
+        winners=page.locator(".vf-best dt")
+        self.assertEqual(winners.all_text_contents(),["Standard","Pass"])
+        self.assertEqual(page.locator(".vf-total").evaluate_all("els=>new Set(els.map(e=>e.offsetTop)).size"),1)
+        for v,win in [(0,"Standard"),(6,"Unlimited"),(10,"Unlimited"),(2,"Standard")]:
+            page.locator("input").fill(str(v))
+            self.assertEqual(winners.all_text_contents(),[win])
+            self.assertEqual(seq.all_text_contents(),[f"€{v*4}",f"€{8+v*2}","€19"])
+        page=self.render("compare",{"range":[1,3],"better":"higher","layout":"totals",
+            "series":[["Alpha",-9,4],["Beta",0,0]]},720,"dark")
+        self.assertEqual(page.locator(".vf-best dt").inner_text(),"Beta")
+        page.locator("input").fill("3")
+        self.assertEqual(page.locator(".vf-best dt").inner_text(),"Alpha")
+
+    def test_projection_drag_geometry(self):
+        import math
+        for width,side,theme in [(320,"left","light"),(810,"right","dark")]:
+            page=self.render("projection",{"range":[18,84,3],"focus":45,"height":2.5,"digits":3,
+                "from":side,"unit":" m"},width,theme)
+            control=page.locator("input")
+            self.assertEqual(control.input_value(),"45")
+            self.assertIn("2.500 m",page.locator(".vf-projections").inner_text())
+            scale=None
+            for n in (18,36,60,84,45):
+                control.fill(str(n))
+                expected=2.5/math.tan(math.radians(n))
+                self.assertIn(f"{expected:.3f} m",page.locator(".vf-projections").inner_text())
+                rod,beam,shadow=[page.locator(".vf-"+k).evaluate(
+                    "e=>['x1','y1','x2','y2'].map(a=>+e.getAttribute(a))") for k in ("upright","beam","projected")]
+                x,y,tip,end=shadow
+                self.assertEqual([tip,end],beam[2:])
+                self.assertEqual([x,y],rod[:2])
+                actual=(y-rod[3])/2.5
+                if scale is None: scale=actual
+                self.assertAlmostEqual(actual,scale)
+                self.assertAlmostEqual((tip-x)/scale,expected if side=="left" else -expected)
+                self.assertAlmostEqual((beam[1]-y)*(x-tip),(rod[3]-y)*(beam[0]-tip))
+                self.assertFalse(page.evaluate(self.metrics)["clipped"])
+
+    def test_clock_hands_and_midnight(self):
+        cfg={"times":["23:40","00:10","01:00"],"format":"12h","legend":True}
+        for width in (320,480,820):
+            page=self.render("clocks",cfg,width,"dark" if width==480 else "light")
+            self.assertEqual(page.locator(".vp-elapsed span").all_text_contents(),["30 min","50 min"])
+            self.assertEqual(page.locator("figcaption").all_text_contents(),["11:40 PM","12:10 AM","1:00 AM"])
+            self.assertEqual(page.locator("figure").evaluate_all("els=>new Set(els.map(e=>e.offsetTop)).size"),1)
+            for selector,expected in [(".vp-hour",[350,5,30]),(".vp-minute",[240,60,0])]:
+                actual=page.locator(selector).evaluate_all("""els=>els.map(e=>{
+                    const x=e.x2.baseVal.value-e.x1.baseVal.value,y=e.y2.baseVal.value-e.y1.baseVal.value;
+                    return Math.round(360+Math.atan2(x,-y)*180/Math.PI)%360;
+                })""")
+                self.assertEqual(actual,expected)
+            hits=page.locator("svg").evaluate_all("""els=>els.filter(e=>{
+                const tip=e.querySelector('.vp-minute'),x=tip.x2.baseVal.value,y=tip.y2.baseVal.value;
+                return [...e.querySelectorAll('text')].some(el=>{
+                    const b=el.getBBox();return b.x<=x&&x<=b.x+b.width&&b.y<=y&&y<=b.y+b.height
+                })
+            }).length""")
+            self.assertFalse(hits)
+        page=self.render("clocks",{"times":["06:00","08:30","10:00","13:10","14:40"]})
+        self.assertEqual(page.locator(".vp-clock-column").count(),1)
+
+    def test_dense_touch_alternatives(self):
+        page=self.render("bridge",{"start":50,"changes":[[str(i),i-3] for i in range(9)]})
+        selector=page.locator(".vf-bridge-select")
+        self.assertTrue(selector.is_visible())
+        self.assertGreaterEqual(selector.bounding_box()["height"],44)
+        selector.select_option(index=4)
+        self.assertEqual(page.locator(".vf-slice[aria-pressed=true]").get_attribute("data-index"),"4")
+        page.locator(".vf-slice").nth(2).tap()
+        self.assertEqual(selector.evaluate("e=>e.selectedIndex"),2)
+        page=self.render("folds",{"size":[8,8],"folds":["L","U"]})
+        expand=page.locator(".vf-enlarge")
+        cell=page.locator(".vf-tile:enabled").first
+        self.assertTrue(expand.is_visible())
+        expand.tap()
+        self.assertGreaterEqual(cell.bounding_box()["width"],44)
+        cell.tap()
+        selected=cell.get_attribute("aria-pressed")
+        expand.tap()
+        self.assertEqual(cell.get_attribute("aria-pressed"),selected)
+        self.assertLessEqual(page.evaluate(self.metrics)["width"],321)
+        self.assertLess(cell.bounding_box()["width"],44)
+        page=self.render("flame",{"tree":["main",1000,[["first",420],["next",330,[["raster",94]]]]]})
+        self.assertFalse(page.evaluate(self.metrics)["contrast"])
+
+    def test_exact_dots_shared_axis_and_ties(self):
+        for width in (320,820):
+            page=self.render("dots",{"series":[["Lab",[1,3,3,3,5,9]],["Field",[1,2,2.01,4,7,9]],["Empty",[None]]],"unit":" mm"},width)
+            self.assertEqual(page.locator(".va-sample-stat").all_text_contents(),["Median 3 mm","Median 3.005 mm","Median N/A"])
+            self.assertEqual(page.locator(".va-dot").count(),12)
+            a=page.locator(".va-dot").evaluate_all("""els=>els.map(e=>[+e.dataset.value,e.cx.baseVal.value,e.cy.baseVal.value,e.r.baseVal.value])""")
+            self.assertEqual(a[0][1],a[6][1])
+            self.assertEqual(a[5][1],a[11][1])
+            self.assertEqual(len({p[2] for p in a if p[0]==3}),3)
+            self.assertEqual(len({p[1] for p in a if p[0]==3}),1)
+            for start in (0,6):
+                for i,u in enumerate(a[start:start+6]):
+                    for v in a[start+i+1:start+6]:
+                        self.assertGreaterEqual((u[1]-v[1])**2+(u[2]-v[2])**2,(u[3]+v[3])**2)
+        single=self.render("dots",{"series":[["Only",[-6,-6,-6]]]},320,"dark")
+        self.assertEqual(single.locator(".va-dot").count(),3)
+
+    def test_request_arrivals_and_scrubbing(self):
+        cfg={"domain":[0,900],"focus":0,"step":10,
+             "rows":[["Large",150,380,"Full"],["Last",650,790,"New"],["Small",40,640,"Draft"]]}
+        for width in (320,820):
+            p=self.render("requests",cfg,width)
+            time=p.locator("input")
+            def check(t,active,shown):
+                time.fill(str(t))
+                self.assertEqual(p.locator(".vp-async-stats dd").all_text_contents()[1:],[active,shown])
+            check(0,"None","Empty")
+            check(160,"Small · Large","Empty")
+            check(380,"Small","Full")
+            check(640,"None","Draft")
+            p.get_by_role("button",name="Latest request only").click()
+            check(640,"None","Full")
+            check(650,"Last","Full")
+            check(790,"None","New")
+            check(150,"Small · Large","Empty")
+            check(40,"Small","Empty")
+            self.assertEqual(p.evaluate(self.metrics)["contrast"],[])
+            self.assertLessEqual(p.evaluate(self.metrics)["width"],width+1)
+        tied=self.render("requests",{"rows":[["A",1,5,"a"],["B",5,5,"b"]],"latest":True,"focus":5},320,"dark")
+        self.assertEqual(tied.locator(".vp-async-stats dd").last.inner_text(),"b")
+        self.assertEqual(tied.locator("[data-state=ignored]").count(),1)
+
+    def test_queue_transitions_and_empty(self):
+        page=self.render("queue",{"items":[0,"B","C"],"actions":["Call","Collect","Back"]})
+        buttons=page.locator(".vo-footer button")
+        def state(mark,now,items):
+            self.assertEqual(page.locator(".vo-now").inner_text(),now)
+            self.assertEqual(page.locator(".vo-list li").all_text_contents(),items or ["No one waiting"])
+            self.assertEqual(buttons.evaluate_all("els=>els.map(el=>Number(!el.disabled)).join('')"),mark)
+        state("100","None",["0","B","C"])
+        buttons.nth(0).tap()
+        state("011","0",["B","C"])
+        buttons.nth(2).tap()
+        state("100","None",["B","C","0"])
+        for n,rest in [("B",["C","0"]),("C",["0"]),("0",[])]:
+            buttons.nth(0).tap()
+            state("011",n,rest)
+            buttons.nth(1).tap()
+        state("000","None",[])
+        page=self.render("queue",{"items":["β"],"current":"α","reset":True},736,"dark")
+        page.locator("[data-viz-probe=return]").click()
+        self.assertEqual(page.locator(".vo-list li").all_text_contents(),["β","α"])
+        page.locator("[data-viz-probe=queueReset]").click()
+        self.assertEqual(page.locator(".vo-now").inner_text(),"α")
+
+    def test_order_moves_across_midnight(self):
+        for width in (320,820):
+            page=self.render("order",{"start":"23:20","gap":5,
+                 "items":[["Brief",10],["Record",25],["Review",15]]},width)
+            rows=page.locator(".vo-entry")
+            self.assertTrue(rows.first.locator("button").first.is_disabled())
+            self.assertTrue(rows.last.locator("button").last.is_disabled())
+            self.assertEqual(page.locator(".vo-time").all_text_contents(),
+                ["23:20–23:30","23:30–23:35","23:35–00:00 (+1d)","00:00 (+1d)–00:05 (+1d)","00:05 (+1d)–00:20 (+1d)"])
+            rows.nth(1).locator("button").first.click()
+            self.assertEqual(rows.locator("strong").all_text_contents(),["Record","Brief","Review"])
+            self.assertEqual(page.locator(".vo-time").first.inner_text(),"23:20–23:45")
+            rows.nth(1).locator("button").last.click()
+            self.assertEqual(rows.locator("strong").all_text_contents(),["Record","Review","Brief"])
+            self.assertEqual(page.locator(".vo-time").last.inner_text(),"00:10 (+1d)–00:20 (+1d)")
+            self.assertLessEqual(page.evaluate(self.metrics)["width"],width+1)
+            self.assertFalse(page.evaluate(self.metrics)["contrast"])
+
+    def test_dense_paper_and_currency(self):
+        spec = """{draw(_,ui){
+            const d=ui.paper(800,200);
+            for(let i=0;i<5;i++)d.text(95+i*150,100,"Reading "+(i+1),{fill:"var(--muted)"});
+            ui.bars({rows:[["One",12,"$"],["Two",-9,"£"]]})
+        }}"""
+        page = self.render("scene",spec)
+        self.assertIn("$12",page.locator(".vf-groups").inner_text())
+        self.assertIn("−£9",page.locator(".vf-groups").inner_text())
+        self.assertEqual(page.locator(".vf-paper text").first.get_attribute("fill"), "var(--muted-foreground)")
+        self.assertFalse(page.evaluate("""() => {
+          const labels=[...document.querySelectorAll('.vf-paper text')].map(t=>t.getBoundingClientRect());
+          return labels.some((a,i)=>labels.slice(i+1).some(b=>
+            Math.min(a.right,b.right)-Math.max(a.left,b.left)>2 &&
+            Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>2))
+        }"""))
+
+    def test_table_filter_sort_pagination(self):
+        page = self.render("scene", """{draw(_,ui){ui.table(["Title","Type"],
+            [["Zinc","B"],["Tin","A"],["Al","B"],["Gold","A"],["Titanium","A"]],
+            {search:true,filters:true,sort:true,pageSize:2})}}""")
+        table = page.locator("tbody tr")
+        page.get_by_role("button", name="Next page").tap()
+        self.assertIn("Al",table.first.inner_text())
+        page.locator(".vf-find select").select_option("A")
+        self.assertIn("Tin",table.first.inner_text())
+        page.locator("input").fill("ti")
+        self.assertEqual(table.count(), 2)
+        self.assertFalse(page.locator(".vf-table-pages").is_visible())
+        page.locator("th button").first.tap()
+        self.assertIn("Tin",table.first.inner_text())
+        page.locator("input").fill("missing")
+        self.assertIn("No matches",table.inner_text())
+        page.locator(".vf-find button").tap()
+        self.assertTrue(page.locator(".vf-table-pages").is_visible())
+        self.assertIn("Al",table.first.inner_text())
+
+    def test_scene_actions_restore_only_touched_keys(self):
+        p = self.render("scene", """{
+          controls:{kind:['Group',['A','B'],0]}, initial:{n:0}, undo:true, reset:true,
+          draw(s,ui){
+            ui.stats([['Readout',s.n],['Group',s.kind],['Extra',s.extra??'none']]);
+            ui.actions([['Add',{n:s.n+1,extra:'yes'},s.n>=2,'Counter'],['Subtract',{n:s.n-1},!s.n]])
+          }
+        }""")
+        undo = p.locator('.vf-undo')
+        add = p.locator('.vf-action-line button')
+        self.assertTrue(undo.is_disabled())
+        self.assertTrue(p.get_by_text("Subtract").is_disabled())
+        add.tap()
+        p.locator(".vf-switch button").last.tap()
+        undo.press("Enter")
+        self.assertEqual(p.locator("dd").all_inner_texts(), ["0","1","none"])
+        self.assertTrue(undo.is_disabled())
+        add.tap()
+        add.tap()
+        self.assertTrue(add.is_disabled())
+        undo.tap()
+        self.assertEqual(p.locator("dd").all_inner_texts(), ["1","1","yes"])
+        self.assertTrue(undo.is_disabled())
+        add.tap()
+        p.locator('.vf-reset').tap()
+        self.assertEqual(p.locator("dd").all_inner_texts(), ["0","0","none"])
+        self.assertTrue(undo.is_disabled())
+
+    def test_scene_exact_stops_and_restore(self):
+        p = self.render("scene", """{
+          controls:{t:['Frame',-2,10,0,2,'s'],u:['Size',0,1,0,.25]},
+          play:{key:'t',interval:120,reverse:true},reset:true,undo:true,
+          draw({t,u},ui){
+            ui.stats([['Time',t+'s'],['Size',u]]);
+            ui.actions([['Stop',{t:3}],['Fraction',{t:4.75}],['Large',{t:100}]])
+          }
+        }""",800)
+        t=p.locator("input[type=range]").first
+        read=lambda:p.locator("dd").first.inner_text()
+        p.locator(".vf-play[data-direction='1']").click()
+        p.get_by_text("Stop",exact=True).click()
+        p.wait_for_timeout(200)
+        self.assertEqual((read(),t.input_value(),t.get_attribute("aria-valuetext")),("3s","3","3s"))
+        self.assertEqual(p.locator('.vf-play[aria-pressed=true]').count(),0)
+        p.locator("input[type=range]").last.press("ArrowRight")
+        self.assertEqual(t.input_value(),"3")
+        p.get_by_text("Fraction",exact=True).click()
+        self.assertEqual(t.input_value(),"4.75")
+        p.locator(".vf-undo").click()
+        self.assertEqual(t.input_value(),"3")
+        t.press("ArrowRight")
+        self.assertEqual((read(),t.get_attribute("step")),("4s","2"))
+        p.get_by_text("Fraction",exact=True).click()
+        t.press("ArrowLeft")
+        self.assertEqual(read(),"4s")
+        p.get_by_text("Large",exact=True).click()
+        self.assertEqual(read(),"10s")
+        p.get_by_text("Stop",exact=True).click()
+        p.locator('.vf-reset').click()
+        self.assertEqual((read(),t.get_attribute("step")),("0s","2"))
+
+    def test_scene_constraints_sampled(self):
+        from check_page import PROBE
+        page=self.render("scene", """{
+          controls:{t:['Frame',0,8,0,1]},play:{key:'t'},
+          draw({t},ui){
+            const d=ui.paper(240,150),radius=22+10*Math.sin(t*Math.PI/4)
+            d.circle(60,75,radius);d.circle(130,75,40)
+            ui.actions([['Start',{t:0}],['First contact',{t:2.5}]])
+            ui.check({'clearance':radius+40<=70,'diameter':2*radius>0,'stop value':t!==2.5})
+          }}""",800)
+        probes=page.evaluate(PROBE)
+        errors=[x['summary'] for x in probes if x.get('failure')]
+        self.assertEqual(errors,['constraint · clearance · Frame=2','constraint · stop value · First contact=2.5'])
+        self.assertFalse(page.locator('[data-viz-check]').count())
+
+    def test_scene_fixed_example_warning(self):
+        from check_page import PROBE
+        for show in ("static","live","baseline"):
+            page=self.render("scene", """{
+              controls:{t:['Day',0,14,0,1,'s']},initial:{i:0},play:{key:'t'},
+              draw({i,t},ui){
+                const x=(i+1)*t, y=x+3;
+                ui.paper(300,110).circle(20+x,60,10);
+                ui.stats([['A',x+' cm'],['B',y+' cm']]);
+                ui.choices(['Slow','Fast'],i,j=>ui.set({i:j,t:0}));
+                ui.note(LINE)
+              }}""".replace("LINE",{
+                 "static":"'Range from 0 s to 14 s. At 7 s, A = 7.00 cm, B = 10 cm.'",
+                 "live":"i?'At 7 s, A = 14 cm, B = 17.0 cm.':'At 7 s, A = 7 cm, B = 10 cm.'",
+                 "baseline":"'At 7 s the limits are 90 cm and 10 cm.'"
+              }[show]),800)
+            warnings=[x['summary'] for x in page.evaluate(PROBE) if x.get('review')]
+            self.assertEqual(len(warnings),int(show=='static'),(show,warnings))
+            if warnings:self.assertIn('7cm → 14cm',warnings[0])
+
+    def test_scene_panels_scale_and_readings(self):
+        src = """{
+          draw(s,ui){
+            ui.panels([{title:'Left',x:18},{title:'Right',x:51}],(r,p)=>{
+              const d=p.paper(140,92);
+              d.rect(6,6,128,80);
+              d.circle(r.x,24,8);
+              d.dim(10,68,110,68,'100 units');
+              d.dim(120,28,120,68,'40',{side:-1});
+              p.note(r.title);
+            });
+            ui.plot({points:[[-3,7],[-1,2],[7,3.5]],xLabel:'x',yLabel:'y'});
+            ui.plot({points:[[0,1],[0,2],[.01,null],[6,0]],xLabel:'t',yLabel:'p'});
+          }
+        }"""
+        for width in [320,820]:
+            p = self.render("scene", src, width, theme="dark" if width>320 else "light")
+            boxes = [b.bounding_box() for b in p.locator(".vf-panel").all()]
+            self.assertEqual(abs(boxes[0]['y']-boxes[1]['y']) < 4, width>320)
+            self.assertAlmostEqual(boxes[0]['width'],boxes[1]['width'],delta=1)
+            if width>320:
+                self.assertAlmostEqual(boxes[1]['x']-boxes[0]['x']-boxes[0]['width'],18,delta=1)
+            self.assertEqual(p.locator(".vf-split-panel").bounding_box()['width'],
+                             p.locator(".vf-out").bounding_box()['width'])
+            self.assertEqual(p.locator(".vf-paper text").all_text_contents(), ["100 units","40"]*2)
+            series = p.locator(".vf-plot").first
+            xs = series.locator("circle").evaluate_all("els=>els.map(e=>+e.getAttribute('cx'))")
+            self.assertAlmostEqual((xs[1]-xs[0])/(xs[2]-xs[0]),.2)
+            self.assertEqual(series.locator('path[data-series]').count(),0)
+            self.assertEqual(series.locator('.vf-point-label').count(),3)
+            self.assertEqual(series.locator('table').count(),0)
+            table = p.locator(".vf-plot").last.locator("table")
+            self.assertEqual(table.locator("tbody tr").count(),4)
+            self.assertIn("N/A",table.inner_text())
+            p.context.close()
+
+    def test_scene_bar_rows_have_stable_indices(self):
+        src = """{initial:{id:0},draw({id},ui){
+           ui.bars({rows:[["Empty",null],["Small",3],["Large",8]],order:"desc",
+             index:id,select:i=>ui.set({id:i})});
+           ui.stats([["Index",id]]);
+        }}"""
+        p = self.render("scene",src)
+        p.get_by_text("Large",exact=True).first.tap()
+        self.assertEqual(p.locator("dd").inner_text(),"2")
+        p.get_by_text("Small",exact=True).first.tap()
+        self.assertEqual(p.locator("dd").inner_text(),"1")
+
+    def test_longest_runs_by_distance_across_gaps(self):
+        panel = dict(name="level", data=[20,19,20,17,16,17,20,18,20,None,19,18],
+                     highlight="below",target=20)
+        page = self.render("linked", {"x":[0,2,3,4,5,9,11,13,14,15,17,19],"maxGap":3,"panels":[panel]})
+        self.assertEqual(page.locator(".vl-crossing").count(),7)
+        self.assertEqual(page.locator(".vl-longest").count(),1)
+        self.assertIn("17 – 19",page.locator(".vl-jump").inner_text())
+        self.assertEqual(page.locator("[data-series=level]").get_attribute("d").count("M"),3)
+        page.locator(".vl-jump").click()
+        self.assertEqual(page.locator("select").input_value(),"10")
+        page=self.render("linked", {"x":[0,2,3,7,9],"maxGap":2,"panels":[{"name":"a","data":[4,5,3,4,6],"target":3,"highlight":"above"}]})
+        self.assertEqual(page.locator(".vl-crossing").count(),4)
+        self.assertEqual(page.locator(".vl-jump").count(),2)
+        self.assertEqual(page.locator(".vl-longest").count(),2)
+
+    def test_rotation_cutouts_and_reverse_playback(self):
+        page = self.render("scene", """{
+            title:"Orientation", reset:true, controls:{t:["Turn",0,360,0,5,"°"]},
+            play:{key:"t",reverse:true,interval:70},
+            draw({t},ui){
+                const d=ui.paper(360,260)
+                d.turn(180,130,t,p=>{
+                    p.cut(g=>g.circle(0,0,90,{fill:Viz.tone(0)}),g=>g.rect(-5,-30,30,60))
+                    p.arc(0,0,105,-90,190,{stroke:Viz.tone(1)})
+                    p.turn(45,0,90,q=>q.line(0,0,10,0))
+                    p.circle(...p.polar(0,0,64,0),4,Viz.tone(1))
+                })
+                d.circle(30,20,10,Viz.tone(2))
+            }}""")
+        slider = page.locator("input[type=range]").first
+        def angle(value):
+            slider.evaluate("(el,v)=>{el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}))}", value)
+        def position():
+            return page.evaluate("""()=>{
+                const s=document.querySelector('.vf-paper'),m=s.querySelector(':scope > g > circle')
+                const p=new DOMPoint(m.cx.baseVal.value,m.cy.baseVal.value).matrixTransform(m.getScreenCTM())
+                const v=p.matrixTransform(s.getScreenCTM().inverse())
+                return [Math.round(v.x),Math.round(v.y)]
+            }""")
+        self.assertEqual(position(), [244,130])
+        angle(90)
+        self.assertEqual(position(), [180,194])
+        self.assertEqual(page.locator(".vf-paper mask rect").count(),2)
+        self.assertEqual(page.locator(".vf-paper > circle").count(),1)
+        self.assertEqual(page.locator(".vf-paper g[mask]").count(),1)
+        for direction in (1,-1):
+            angle(180)
+            play=page.locator(f'.vf-play[data-direction="{direction}"]')
+            play.click()
+            page.wait_for_function("d=>d*(+document.querySelector('input[type=range]').value-180)>0",arg=direction)
+            play.click()
+            value=slider.input_value()
+            page.wait_for_timeout(160)
+            self.assertEqual(slider.input_value(),value)
+            page.locator(".vf-reset").click()
+            self.assertEqual(slider.input_value(),"0")
+        angle(5)
+        page.locator('.vf-play[data-direction="-1"]').click()
+        page.wait_for_function("()=>document.querySelector('input[type=range]').value==='0'")
+        self.assertEqual(page.locator('.vf-play[aria-pressed=true]').count(),0)
+
+    def test_png_page_capture_and_bounds(self):
+        import struct
+        from types import SimpleNamespace
+        from export_png import capture_page
+        p=self.browser.new_page(viewport=dict(width=360,height=720),device_scale_factor=2)
+        self.addCleanup(p.context.close)
+        p.route("**/*",lambda route:route.abort())
+        with tempfile.TemporaryDirectory() as folder:
+            out=Path(folder)/"image.png"
+            args=SimpleNamespace(out=out,width=360,scale=2)
+            def reset(body):
+                p.set_content('<!doctype html><style>body{margin:0}</style>'+body)
+            for h in [118,920]:
+                reset(f'<div style="height:{h}px">page</div>')
+                capture_page(p,args,[])
+                self.assertEqual(struct.unpack(">II",out.read_bytes()[16:24]),(720,2*h))
+            for data,msg in [('<div style="height:9900px">item</div>',"too large"),
+                             ('<div style="width:750px">item</div>',"overflows"),
+                             ('<div hidden>off</div>',"no visible content")]:
+                reset(data)
+                previous=out.read_bytes()
+                with self.assertRaisesRegex(SystemExit,msg):
+                    capture_page(p,args,[])
+                self.assertEqual(out.read_bytes(),previous)
+
+    def test_csv_summary_is_plain_text(self):
+        import render
+        with tempfile.TemporaryDirectory() as folder:
+            f=Path(folder)/"input.csv"
+            f.write_text("index,count,yes,total\n1,9,3,6\n2,8,0,7\n",encoding="utf-8")
+            text="A < B · </script><em id=unsafe>line</em>\n"+("读数"*45)
+            for options in [{"trend":True},{"points_only":True},{"matrix":True},{"rates":True},{}]:
+                fragment=render.csv_view(f,None if options.get('rates') else ['index','count'],
+                    "Title",options.get('trend',False),"en",source="Test file",summary=text,
+                    **{k:v for k,v in options.items() if k!='trend'})
+                self.assertEqual(fragment.count("</script>"),1)
+                page=self.browser.new_page(viewport=dict(width=320,height=700),color_scheme="dark")
+                self.addCleanup(page.context.close)
+                page.route("**/*",lambda r:r.abort())
+                page.set_default_timeout(2100)
+                page.set_content(render.render(fragment,"Example","en"))
+                self.assertEqual(page.locator(".vf-summary").text_content(),text)
+                self.assertIn("Test file",page.locator(".vf-intro").inner_text())
+                self.assertEqual(page.locator("#unsafe").count(),0)
+                self.assertTrue(page.evaluate("document.body.scrollWidth<=innerWidth"))
+                page.close()
+
+    def test_rates_empty_zero_and_missing(self):
+        page=self.render("rates",dict(data=[dict(i="A",j="B",part=0,n=0),dict(i="C",j="D",part=0,n=3)],
+                                      row="i",col="j",ratio=["part","n"]))
+        texts=page.locator("td").all_inner_texts()
+        self.assertIn("0/0",texts[0])
+        self.assertIn("Undefined",texts[0])
+        self.assertIn("N/A",texts[1])
+        self.assertIn("0.0%",texts[4])
+        self.assertIn("0/3",texts[4])
+
+    def test_trace_follows_a_point_and_gaps(self):
+        page=self.render("scene", """{title:"Motion",controls:{t:["Time",0,30,10,1]},
+        draw({t},ui){const d=ui.paper(360,210)
+          const f=u=>[30+10*u,30+u*u/8]
+          d.trace(f,0,t,{steps:12})
+          d.circle(...f(t),5,Viz.tone(0))
+          d.trace(u=>u===3?null:[30+u,120],5,1,{steps:4})
+          window.brush=d
+        }}""")
+        value=page.locator('input[type=range]')
+        for v in [7,25,1,0,30]:
+            value.evaluate("(el,v)=>{el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}))}",v)
+            detail=page.evaluate("""()=>{
+             const root=document.querySelector('.vf-paper'), [t,g]=root.querySelectorAll('path')
+             const p=t.getPointAtLength(t.getTotalLength()),c=root.querySelector('circle')
+             return {offset:Math.hypot(p.x-c.cx.baseVal.value,p.y-c.cy.baseVal.value),
+               gaps:(g.getAttribute('d').match(/M/g)||[]).length,len:g.getTotalLength()}
+            }""")
+            self.assertLess(detail["offset"],1e-5)
+            self.assertEqual(detail["gaps"],2)
+            self.assertAlmostEqual(detail["len"],2)
+        result=page.evaluate("""()=>{
+          const t=window.brush.trace;let n=0
+          for(const fn of [()=>t(NaN,0,1),()=>t(x=>[x,0],0,100,{steps:9000}),
+             ()=>t(x=>[x,NaN],0,1),()=>t(x=>[x],0,1)]){
+            try{fn()}catch{n++}
+          }
+          return [n,t(x=>null,0,5)]
+        }""")
+        self.assertEqual(result,[4,None])
+
+    def test_planar_constraints(self):
+        page=self.render("scene", """{title:"Links",draw(state,ui){
+            const d=ui.paper(300,180)
+            window.geom=d
+            const A=[45,130],B=[250,100],C=d.joint(A,140,B,110,-1)
+            d.line(...A,...C)
+            d.line(...B,...C)
+            d.circle(...C,4,Viz.tone(0))
+        }}""")
+        report=page.evaluate("""()=>{
+            const d=window.geom, dist=(a,b)=>Math.hypot(b[0]-a[0],b[1]-a[1])
+            const A=[-31,72], failures=[]
+            let count=0,max=0
+            const test=(x,y)=>{++count;max=Math.max(max,Math.abs(x-y));if(!(Math.abs(x-y)<1e-8))failures.push([x,y])}
+            const turn=(a)=>a*Math.PI/180
+            for(const deg of [-231,-90,-11,0,39,100,179,243]){
+              const B=d.polar(...A,100,deg)
+              test(d.bearing(A,B,deg),deg)
+              for(const side of [-1,1]){
+                const P=d.joint(A,80,B,62,side)
+                test(dist(P,A),80);test(dist(P,B),62)
+                test(Math.sign((B[0]-A[0])*(P[1]-A[1])-(B[1]-A[1])*(P[0]-A[0])),side)
+                const O=d.polar(...A,40,deg+90)
+                const S=d.slide(A,50,O,deg,side)
+                test(dist(S,A),50);test(dist(S,O),30)
+                test(dist(S,d.polar(...O,30*side,deg)),0)
+                test(dist(d.slide(A,40,O,deg,side),O),0)
+                test(dist(d.joint(A,30,B,70,side),d.polar(...A,30,deg)),0)
+              }
+              for(const phase of [-780,-177,-60,-26,-5,0,5,26,60,177,780]){
+                const {p,offset,limit,reach,tangent,near}=d.sweep(A,50,B,phase)
+                test(dist(p,A),50);test(dist(p,B),reach)
+                test(dist(p,d.polar(...B,reach,deg+180+offset)),0)
+                test(tangent,Math.sqrt(7500));test(limit,30)
+                test(Number(near),Number(Math.cos(turn(phase))>=.5-1e-12))
+                test(d.sweep(A,50,B,-phase).offset,-offset)
+              }
+            }
+            let rejected=0
+            for(const fn of [()=>d.slide(A,-3,A,10),()=>d.joint(A,4,[2,3],3,0),
+                ()=>d.bearing(A,[NaN,0]),()=>d.sweep([0,0],10,[10,0],0)]){
+                try{fn()}catch{rejected++}
+            }
+            const empty=[d.joint(A,10,A,10),d.joint(A,3,[0,0],4),d.joint(A,10,[-30,72],1),
+                         d.bearing(A,A),d.slide(A,2,[5,11],10)]
+            return {failures:failures.slice(0,5),max,count,rejected,empty}
+        }""")
+        self.assertFalse(report["failures"],report)
+        self.assertGreater(report["count"],700)
+        self.assertEqual(report["rejected"],4)
+        self.assertEqual(report["empty"],[None]*5)
+
+    def test_verify_interior_pose(self):
+        from check_page import PROBE
+        page=self.render("scene", """{title:"Interior",controls:{a:["X",0,3,1],b:["Y",0,3,1],t:["Time",0,80,0,1]},
+            play:{key:"t",reverse:true},draw({t},ui){
+              const d=ui.paper(320,180)
+              d.cut(p=>p.circle(160,90,65,Viz.tone(0)),p=>p.circle(160,90,29))
+              if(t===30)d.svg.querySelector("g").setAttribute("transform","translate(NaN 0)")
+            }}""",800)
+        probes=page.evaluate(PROBE)
+        notes=[x["summary"] for x in probes if x.get("failure")]
+        self.assertEqual(len(notes),1,notes)
+        self.assertIn("Time=30",notes[0])
+        self.assertEqual(page.locator('input[data-viz-motion]').input_value(),"0")
+        page.evaluate("() => document.querySelector('input[data-viz-motion]').max=10")
+        clean=page.evaluate(PROBE)
+        self.assertFalse(any(x.get('failure') for x in clean))
+        self.assertTrue(any(x.get("advice") and "繪圖內容" in x["summary"] for x in clean),clean)
+
+    def test_scene_layers_use_their_own_paper(self):
+        source = """{draw(s,ui){
+          const spec = {size:[80,60],layers:[['rect',4,2,25,20,{fill:'#254870'}]]};
+          ui.layers(spec);
+          ui.panels(['A','B'],(x,p)=>{const {layers}=p; layers(spec)});
+        }}"""
+        p = self.render("scene", source, 784)
+        self.assertEqual(p.locator("svg.vf-paper rect").count(), 3)
+        self.assertEqual(p.locator(".vf-panel svg.vf-paper rect").count(), 2)
+        self.assertTrue(p.evaluate("""()=>[...document.querySelectorAll('.vf-panel svg')]
+            .every(el=>el.getBoundingClientRect().width<=el.parentNode.clientWidth+1)"""))
+
+    def test_scene_stat_panels_with_short_labels(self):
+        p=self.render("scene","""{draw(s,ui){
+          ui.panels(["v","w"],(_,p)=>p.stats([["A",2],["B",3]]));
+          const d=ui.paper(120,30);d.rect(5,5,110,20,{stroke:"var(--ink)"});
+        }}""",814)
+        cells=p.locator(".vf-panel")
+        left,right=(cells.nth(i).bounding_box() for i in [0,1])
+        self.assertGreater(left["width"],350)
+        self.assertAlmostEqual(right["x"]-left["x"]-left["width"],18,delta=0.5)
+        self.assertNotEqual(p.locator(".vf-paper rect").evaluate("e=>getComputedStyle(e).stroke"),'none')
 
 if __name__ == "__main__":
     unittest.main()

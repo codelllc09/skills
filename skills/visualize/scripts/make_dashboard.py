@@ -7,11 +7,21 @@ Expected CSV headers: date,region,channel,orders,revenue,refunds.
 from __future__ import annotations
 
 import argparse
+import csv
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# -I / -P omit the script directory. Resolve only our bundled helper.
+if sys.flags.safe_path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+try:
+    from make_explorer import read_table, safe_json, write_fragment
+finally:
+    if sys.flags.safe_path:
+        sys.path.pop(0)
+
 TEMPLATE = ROOT / "templates" / "dashboard.html"
 REQUIRED = ("date", "region", "channel", "orders", "revenue", "refunds")
 DATA_RE = re.compile(r'<script id="viz-data"[^>]*>.*?</script>', re.S)
@@ -29,22 +39,14 @@ def main() -> int:
     if not TEMPLATE.is_file():
         print(f"error: template missing: {TEMPLATE}", file=sys.stderr)
         return 2
-    data = args.csv.read_text(encoding="utf-8-sig").strip()
-    if not data:
-        print("error: csv is empty", file=sys.stderr)
-        return 2
-    header = [h.strip() for h in data.splitlines()[0].split(",")]
-    missing = [h for h in REQUIRED if h not in header]
-    if missing:
-        print(
-            "error: CSV columns missing: " + ", ".join(missing) + "\n"
-            "expected headers: " + ",".join(REQUIRED) + "\n"
-            "rename columns or adapt templates/dashboard.html (parseRows and field names)",
-            file=sys.stderr,
-        )
-        return 2
+    try:
+        _, rows = read_table(args.csv, "date", ["orders", "revenue", "refunds"], ["region", "channel"], allow_null=False)
+    except (ValueError, OSError, csv.Error) as exc:
+        parser.error(str(exc))
+    # Fields outside the dashboard schema are not included in the exported page.
+    data = safe_json([{k: r[k] for k in REQUIRED} for r in rows])
     template = TEMPLATE.read_text(encoding="utf-8")
-    block = '<script id="viz-data" type="text/plain">\n' + data + "\n</script>"
+    block = '<script id="viz-data" type="application/json">\n' + data + "\n</script>"
     if not DATA_RE.search(template):
         print("error: template has no #viz-data block", file=sys.stderr)
         return 2
@@ -53,10 +55,11 @@ def main() -> int:
         import html
         title = html.escape(args.title, quote=False)
         result = result.replace("<h1>销售仪表板</h1>", f"<h1>{title}</h1>", 1)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(result, encoding="utf-8")
-    print(f"fragment: {args.out.resolve()}")
-    print("next: python3 \"<skill-dir>/scripts/render.py\" fragment out.html && python3 \"<skill-dir>/scripts/run.py\" check out.html")
+    try:
+        write_fragment(args.out, result, args.csv)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    print('next: render.py <fragment> <page.html> --verify')
     return 0
 
 

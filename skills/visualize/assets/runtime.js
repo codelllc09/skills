@@ -3,11 +3,6 @@
   "use strict";
 
   const series = i => `var(--viz-series-${((i - 1) % 6) + 1})`;
-  const hashColor = value => {
-    let h = 0;
-    for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0;
-    return series((h % 6) + 1);
-  };
   const esc = value =>
     String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmtNum = (n, digits = 0) =>
@@ -34,6 +29,46 @@
       /* opaque origin or storage disabled: keep in memory */
     }
   };
+  // A file has no Pi message channel. Show a local, editable draft and require
+  // a separate click to copy it. Never simulate a delivered message.
+  function draft(input) {
+    const text=typeof input==='string'?input:input?.prompt;
+    if (typeof text!=='string' || !text.trim()) throw Error('draft: supply nonempty prompt text');
+    const el=(name,value)=>{
+      const node=document.createElement(name);
+      if (value!=null) node.textContent=value;
+      return node;
+    };
+    const dialog=el('dialog'), heading=langText('帶回對話','带回对话','Continue in chat');
+    dialog.className='viz-draft';
+    dialog.setAttribute('aria-label',heading);
+    const body=el('textarea'), copy=el('button',langText('複製','复制','Copy'));
+    const close=el('button',langText('關閉','关闭','Close')), actions=el('div');
+    const status=el('span',langText('複製後貼到對話，這裡不會自動傳送。','复制后贴到对话，这里不会自动发送。','Copy and paste into chat. Nothing is sent automatically.'));
+    status.setAttribute('role','status');
+    body.value=text;
+    body.setAttribute('aria-label',heading);
+    body.rows=5;
+    body.spellcheck=false;
+    copy.type=close.type='button';
+    copy.className='btn btn-primary';close.className='btn';
+    close.onclick=()=>dialog.close();
+    copy.onclick=async()=>{
+      try {
+        await navigator.clipboard.writeText(body.value);
+        status.textContent=langText('已複製，可貼到對話。','已复制，可贴到对话。','Copied. Paste into chat.');
+      } catch {
+        body.focus();body.select();
+        status.textContent=langText('已選取，請手動複製。','已选取，请手动复制。','Selected. Copy the text manually.');
+      }
+    };
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    actions.append(close,copy);
+    dialog.append(el('strong',heading),body,status,actions);
+    document.body.append(dialog);
+    dialog.showModal();
+    return dialog;
+  }
   if (!globalThis.openai) {
     const initial = loadState();
     globalThis.openai = {
@@ -46,13 +81,15 @@
         }));
         return Promise.resolve();
       },
-      sendFollowUpMessage() {
-        return Promise.resolve();
+      sendFollowUpMessage(input) {
+        draft(input);
+        return Promise.resolve({sent:false});
       },
     };
   }
   /** Read persisted state for a fragment; returns null when absent. */
   globalThis.visualizeState = {
+    draft,
     get: () => globalThis.openai?.widgetState ?? null,
     set(next) {
       saveState(next);
@@ -137,7 +174,7 @@
     tip.style.top = y + "px";
   };
   const showTip = trigger => {
-    if (!trigger || activeTip === trigger) return;
+    if (!trigger?.isConnected || activeTip === trigger) return;
     hideTip();
     if (!(trigger.getAttribute("data-tooltip") || "").trim()) return;
     activeTip = trigger;
@@ -169,12 +206,15 @@
   document.addEventListener("focusout", () => { if (!pinnedTip) hideTip(); });
   document.addEventListener("click", e => {
     const trigger = tipTrigger(e.target);
+    if(trigger && (!trigger.isConnected || trigger.matches(".wf-row,.fl-bar,.cal-event,.cal-month-event,polygon[aria-pressed]"))){
+      pinnedTip=null;hideTip();return;
+    }
     if (trigger) {
       if (pinnedTip === trigger) { pinnedTip = null; hideTip(); }
       else { pinnedTip = trigger; showTip(trigger); }
     } else if (pinnedTip) { pinnedTip = null; hideTip(); }
   });
-  window.addEventListener("scroll", () => hideTip(), true);
+  window.addEventListener("scroll", () => {pinnedTip=null;hideTip()}, true);
   window.addEventListener("resize", () => hideTip());
   document.addEventListener("keydown", e => {
     if (e.key === "Escape" && activeTip) { pinnedTip = null; hideTip(); }
@@ -496,14 +536,15 @@
       this.innerHTML =
         `<div class="range-presets" role="group" aria-label="Date range presets">` +
         presets.map(p => {
-          const label = p === "all" ? "全部" : `${p} 天`;
-          const active = p !== "all" && value && rangeDays(value.start, value.end) === Number(p) && value.end === this._bounds.end;
+          const label = p === "all" ? langText("全部","全部","All") : p+langText(" 天"," 天"," days");
+          const full = value && value.start===this._bounds.start && value.end===this._bounds.end;
+          const active = p==="all" ? full : !full && value && rangeDays(value.start, value.end) === Number(p) && value.end === this._bounds.end;
           return `<button type="button" class="btn btn-sm${active ? " btn-primary" : ""}" data-preset="${p}" aria-pressed="${active}">${label}</button>`;
         }).join("") +
         `</div>` +
-        `<label>开始<input class="form-control" type="date" data-start min="${esc(this._bounds.start)}" max="${esc(this._bounds.end)}" value="${esc(value?.start || this._bounds.start)}"></label>` +
-        `<label>结束<input class="form-control" type="date" data-end min="${esc(this._bounds.start)}" max="${esc(this._bounds.end)}" value="${esc(value?.end || this._bounds.end)}"></label>` +
-        `<button type="button" class="btn btn-sm" data-apply>应用</button>`;
+        `<label>${langText("開始","开始","Start")}<input class="form-control" type="date" data-start min="${esc(this._bounds.start)}" max="${esc(this._bounds.end)}" value="${esc(value?.start || this._bounds.start)}"></label>` +
+        `<label>${langText("結束","结束","End")}<input class="form-control" type="date" data-end min="${esc(this._bounds.start)}" max="${esc(this._bounds.end)}" value="${esc(value?.end || this._bounds.end)}"></label>` +
+        `<button type="button" class="btn btn-sm" data-apply>${langText("套用","应用","Apply")}</button>`;
     }
   }
 
@@ -521,6 +562,7 @@
         if (select.value === "") delete next[id];
         else next[id] = select.value;
         this._value = next;
+        e.stopImmediatePropagation();
         this.dispatchEvent(new CustomEvent("change", { detail: { value: next }, bubbles: true }));
       });
       this._render();
@@ -540,7 +582,7 @@
         select.dataset.filter = item.id;
         const all = document.createElement("option");
         all.value = "";
-        all.textContent = "全部";
+        all.textContent = langText("全部","全部","All");
         select.append(all);
         for (const opt of item.options || []) {
           const o = document.createElement("option");
@@ -763,13 +805,15 @@
         const th = document.createElement("th");
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.textContent = col.label ?? col.field + (this._sort.field === col.field ? (this._sort.dir > 0 ? " ↑" : " ↓") : " ↕");
-        btn.setAttribute("aria-sort", this._sort.field === col.field ? (this._sort.dir > 0 ? "ascending" : "descending") : "none");
+        btn.textContent = (col.label ?? col.field) + (this._sort.field === col.field ? (this._sort.dir > 0 ? " ↑" : " ↓") : " ↕");
+        th.setAttribute("aria-sort", this._sort.field === col.field ? (this._sort.dir > 0 ? "ascending" : "descending") : "none");
+        const pos=tr.children.length;
         btn.addEventListener("click", () => {
           if (this._sort.field === col.field) this._sort.dir *= -1;
           else this._sort = { field: col.field, dir: 1 };
           this._page = 0;
           this._render();
+          this.querySelectorAll("th button")[pos]?.focus({preventScroll:true});
         });
         th.append(btn);
         tr.append(th);
@@ -781,10 +825,13 @@
         const key = rowKey != null ? String(row[rowKey]) : null;
         if (key != null) {
           r.dataset.rowKey = key;
+          r.tabIndex=0;
+          r.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();r.click()}};
           if (key === this._selectedKey) r.setAttribute("aria-selected", "true");
           r.addEventListener("click", () => {
             this._selectedKey = key;
             this._render();
+            this.querySelector("tr[aria-selected=true]")?.focus({preventScroll:true});
             this.dispatchEvent(new CustomEvent("row-select", { detail: { row, key: row[rowKey] }, bubbles: true }));
           });
         }
@@ -804,7 +851,7 @@
         const td = document.createElement("td");
         td.colSpan = Math.max(1, columns.length);
         td.className = "text-muted";
-        td.textContent = "没有资料";
+        td.textContent = langText("沒有資料","没有资料","No data");
         r.append(td);
         tbody.append(r);
       }
@@ -814,15 +861,15 @@
         const footer = document.createElement("div");
         footer.className = "dash-table-footer";
         const info = document.createElement("span");
-        info.textContent = this._selectedKey != null
-          ? `共 ${sorted.length} 行 · 已选中 ${this._selectedKey}`
-          : `共 ${sorted.length} 行`;
+        if(this._selectedKey!=null&&!rows.some(r=>String(r[rowKey])===this._selectedKey))this._selectedKey=null;
+        info.textContent = sorted.length+" "+langText("筆","行","rows");
+        if(this._selectedKey!=null) info.textContent+=" · "+langText("已選取","已选中","Selected")+" "+this._selectedKey;
         const pages = document.createElement("span");
         pages.className = "dash-table-pages";
         pages.innerHTML =
-          `<button type="button" class="btn btn-sm" data-table-page="-1"${this._page <= 0 ? " disabled" : ""} aria-label="上一页">‹</button>` +
+          `<button type="button" class="btn btn-sm" data-table-page="-1"${this._page <= 0 ? " disabled" : ""} aria-label="${langText("上一頁","上一页","Previous page")}">‹</button>` +
           `<span class="tabular-nums">${this._page + 1} / ${pageCount}</span>` +
-          `<button type="button" class="btn btn-sm" data-table-page="1"${this._page >= pageCount - 1 ? " disabled" : ""} aria-label="下一页">›</button>`;
+          `<button type="button" class="btn btn-sm" data-table-page="1"${this._page >= pageCount - 1 ? " disabled" : ""} aria-label="${langText("下一頁","下一页","Next page")}">›</button>`;
         footer.append(info, pages);
         this.append(footer);
       }
@@ -853,12 +900,16 @@
   const shiftDate = (iso, mode, delta) => {
     const d = localDate(iso);
     if (!d) return iso;
-    if (mode === "month") d.setMonth(d.getMonth() + delta);
+    if (mode === "month") {
+      const day=d.getDate();
+      d.setDate(1);d.setMonth(d.getMonth()+delta);
+      d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));
+    }
     else d.setDate(d.getDate() + delta * (mode === "week" ? 7 : 1));
     return localISO(d);
   };
   class VizCalendar extends HTMLElement {
-    static get observedAttributes() { return ["date", "view", "start", "end", "time-zone", "now", "lang", "interactive", "empty-label", "events"]; }
+    static get observedAttributes() { return ["workweek","no-detail","date", "view", "start", "end", "time-zone", "now", "lang", "interactive", "empty-label", "events"]; }
     connectedCallback() {
       if (!this._wired) {
         this._wired = true;
@@ -874,11 +925,17 @@
           }
           const ev = e.target.closest?.(".cal-event, .cal-month-event");
           if (ev && this.hasAttribute("interactive")) {
+            const evtDate=(this._eventsOn||[]).find(e=>e._index===Number(ev.dataset.index))?.date;
+            if(evtDate)this._focusDate=evtDate;
             const idx = Number(ev.dataset.index);
             for (const old of this.querySelectorAll("[aria-selected='true']")) old.setAttribute("aria-selected", "false");
             ev.setAttribute("aria-selected", "true");
             const evt = (this._eventsOn || []).find(item => item._index === idx) || this.events?.[idx];
-            if (evt) this.dispatchEvent(new CustomEvent("eventselect", { detail: { event: evt, index: idx }, bubbles: true }));
+            if (evt){
+              const detail=this.querySelector(".cal-selected");
+              if(detail)detail.textContent=[evt.date,evt.start+"–"+evt.end,evt.title,evt.detail].filter(Boolean).join("  ·  ");
+              this.dispatchEvent(new CustomEvent("eventselect", { detail: { event: evt, index: idx }, bubbles: true }));
+            }
           }
         });
       }
@@ -890,7 +947,7 @@
     }
     attributeChangedCallback(name) {
       if (!this.isConnected) return;
-      if (name === "date") { this._anchor = this.getAttribute("date") || localISO(new Date()); }
+      if (name === "date") { this._focusDate=null; this._anchor = this.getAttribute("date") || localISO(new Date()); }
       if (name === "events") {
         try { this._events = JSON.parse(this.getAttribute("events") || "[]"); } catch { this._events = []; }
       }
@@ -911,6 +968,7 @@
         else this.setAttribute(attr, key === "interactive" ? "" : String(c[key]));
       }
       if ("interactive" in c) this.toggleAttribute("interactive", Boolean(c.interactive));
+      if("workweek" in c)this.toggleAttribute("workweek",Boolean(c.workweek));
       if ("events" in c) this._events = c.events;
     }
     _validEvents() {
@@ -918,11 +976,11 @@
       const list = Array.isArray(this._events) ? this._events : [];
       const out = [];
       list.slice(0, 200).forEach((evt, index) => {
-        const start = parseHM(evt.start), end = parseHM(evt.end);
+        const start = parseHM(evt?.start || ""), end = parseHM(evt?.end || "");
         if (!evt || typeof evt.title !== "string" || start == null || end == null || end <= start) return;
-        out.push({ ...evt, date: evt.date || anchor, _start: start, _end: end, _index: index });
+        out.push({ ...evt, date: evt.date || this.getAttribute("date") || anchor, _start: start, _end: end, _index: index });
       });
-      out.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+      out.sort((a, b) => String(a.date).localeCompare(String(b.date))||a._start-b._start);
       return out;
     }
     _render() {
@@ -934,7 +992,7 @@
       let startMin = start == null ? 540 : start;
       let endMin = endRaw == null ? 1020 : endRaw;
       if (endMin <= startMin) endMin = Math.min(1440, startMin + 60);
-      const lang = this.getAttribute("lang") || (typeof navigator !== "undefined" && navigator.language) || "en";
+      const lang = this.getAttribute("lang") || document.documentElement.lang || (typeof navigator !== "undefined" && navigator.language) || "en";
       const events = this._validEvents();
       this._eventsOn = events;
       const anchor = this._anchor;
@@ -949,7 +1007,9 @@
       const tip = evt =>
         `${evt.title}\n${evt.start}–${evt.end}${evt.detail ? "\n" + evt.detail : ""}${evt.date ? "\n" + evt.date : ""}`;
       const eventEl = evt => {
-        const el = document.createElement("div");
+        const el = document.createElement(this.hasAttribute("interactive")?"button":"div");
+        if(el.tagName==="BUTTON")el.type="button";
+        el.setAttribute("aria-label",tip(evt));
         el.className = "cal-event";
         el.dataset.index = String(evt._index);
         el.style.setProperty("--ev-tone", toneVar(evt.tone));
@@ -971,11 +1031,17 @@
       const nav = document.createElement("div");
       nav.className = "cal-nav";
       nav.innerHTML =
-        `<button type="button" class="btn btn-sm" data-nav="-1" aria-label="Previous">‹</button>` +
-        `<button type="button" class="btn btn-sm" data-nav="0" data-today="${esc(today)}">今天</button>` +
-        `<button type="button" class="btn btn-sm" data-nav="1" aria-label="Next">›</button>`;
+        `<button type="button" class="btn btn-sm" data-nav="-1" aria-label="${/^zh/i.test(lang)?"上一期":"Previous"}">‹</button>` +
+        `<button type="button" class="btn btn-sm" data-nav="0" data-today="${esc(today)}">${/^zh/i.test(lang)?"今天":"Today"}</button>` +
+        `<button type="button" class="btn btn-sm" data-nav="1" aria-label="${/^zh/i.test(lang)?"下一期":"Next"}">›</button>`;
       head.append(title, nav);
       root.append(head);
+      if (this.hasAttribute("interactive") && !this.hasAttribute("no-detail")){
+        const detail=document.createElement("div");
+        detail.className="cal-selected tabular-nums";
+        detail.setAttribute("aria-live","polite");
+        root.append(detail);
+      }
       const tz = this.getAttribute("time-zone");
       if (tz) {
         const sub = document.createElement("div");
@@ -986,7 +1052,7 @@
       if (view === "month") {
         const first = new Date(aDate.getFullYear(), aDate.getMonth(), 1);
         let weekStart = 1;
-        try { weekStart = new Intl.Locale(lang)?.weekInfo?.firstDay ?? 1; } catch { /* default Monday */ }
+        try { weekStart = (new Intl.Locale(lang).getWeekInfo?.().firstDay ?? new Intl.Locale(lang).weekInfo?.firstDay ?? 1); } catch { /* default Monday */ }
         const firstDay = ((first.getDay() + 6) % 7) + 1;
         const offset = (firstDay - weekStart + 7) % 7;
         const gridStart = new Date(first); gridStart.setDate(1 - offset);
@@ -1009,7 +1075,9 @@
           cell.className = "cal-month-cell" + (d.getMonth() !== aDate.getMonth() ? " is-outside" : "");
           cell.innerHTML = `<span class="tabular-nums">${d.getDate()}</span>`;
           for (const evt of events.filter(e => e.date === iso)) {
-            const chip = document.createElement("div");
+            const chip = document.createElement(this.hasAttribute("interactive")?"button":"div");
+            if(chip.tagName==="BUTTON")chip.type="button";
+            chip.setAttribute("aria-label",tip(evt));
             chip.className = "cal-month-event";
             chip.style.setProperty("--ev-tone", toneVar(evt.tone));
             chip.textContent = evt.title + (evt.video ? " ▣" : "");
@@ -1022,7 +1090,7 @@
           cells++;
         }
         root.append(grid);
-        if (!events.length && emptyLabel) {
+        if (!grid.querySelector(".cal-month-event") && emptyLabel) {
           const p = document.createElement("div"); p.className = "cal-empty"; p.textContent = emptyLabel; root.append(p);
         }
         this.replaceChildren(root);
@@ -1033,22 +1101,64 @@
         const m = now ? parseHM(now) : null;
         return m == null ? null : m;
       })();
-      const hourCount = Math.ceil(endMin / 60) - Math.floor(startMin / 60);
-      const dayHeight = Math.max(160, hourCount * 44);
+      const hourCount = Math.ceil((endMin-startMin)/60);
+      const dayHeight = Math.max(160, (endMin-startMin)*.85);
+      const stepHeight = dayHeight*60/(endMin-startMin);
+      const makeLabels=()=>{
+        const labels = document.createElement("div");
+        labels.style.position="relative";
+        labels.style.height=(dayHeight+18)+"px";
+        for(let i=0;i<=hourCount;i++){
+          const mins=i===hourCount?endMin:startMin+i*60;
+          const top=(mins-startMin)*stepHeight/60;
+          if(mins!==endMin&&dayHeight-top<20)continue;
+          const label=document.createElement("div");
+          label.className="cal-hour-label";
+          label.style.position="absolute";
+          label.style.right="0";
+          label.style.top=top+"px";
+          label.textContent=String(Math.floor(mins/60)).padStart(2,"0")+":"+String(mins%60).padStart(2,"0");
+          labels.append(label);
+        }
+        return labels;
+      };
       const makeColumn = (iso) => {
         const col = document.createElement("div");
         col.style.position = "relative";
         col.style.minHeight = dayHeight + "px";
         col.style.height = dayHeight + "px";
-        col.style.background = "repeating-linear-gradient(to bottom, var(--border) 0, var(--border) 1px, transparent 1px, transparent 44px)";
+        col.className="cal-timeline";
+        col.style.background = "repeating-linear-gradient(to bottom, var(--border) 0, var(--border) 1px, transparent 1px, transparent "+stepHeight+"px)";
+        col.style.boxShadow="inset 0 -1px var(--border)";
         const dayEvents = events.filter(e => e.date === iso && e._end > startMin && e._start < endMin);
+        // Interval partitioning: overlapping events occupy adjacent lanes within a connected group.
+        let cluster=[], until=-1, lanes=[];
+        function flush(){
+          for(const item of cluster)item.count=lanes.length;
+          cluster=[];lanes=[];
+        }
+        for(const ev of dayEvents){
+          if(ev._start>=until)flush();
+          let lane=lanes.findIndex(t=>t<=ev._start);
+          if(lane<0)lane=lanes.length;
+          lanes[lane]=ev._end;ev.lane=lane;
+          until=Math.max(until,ev._end);cluster.push(ev);
+        }
+        flush();
         for (const evt of dayEvents) {
           const top = ((Math.max(evt._start, startMin) - startMin) / (endMin - startMin)) * 100;
           const height = ((Math.min(evt._end, endMin) - Math.max(evt._start, startMin)) / (endMin - startMin)) * 100;
           const el = eventEl(evt);
           el.style.top = top + "%";
-          el.style.height = `max(${height}%, 18px)`;
-          el.style.right = "4px";
+          el.style.height = height+"%";
+          el.style.left = (evt.lane*100/evt.count)+"%";
+          el.style.right = "auto";
+          el.style.width = "calc("+(100/evt.count)+"% - 2px)";
+          if(height*dayHeight/100<19)el.classList.add("cal-short");
+          if(height*dayHeight/100>=44 && (view==="day" || !evt.lane)){
+            const detail=document.createElement("small");
+            detail.textContent=evt.start+"–"+evt.end;el.append(detail);
+          }
           col.append(el);
         }
         const live = this.getAttribute("now");
@@ -1062,32 +1172,32 @@
       if (view === "day") {
         const wrap = document.createElement("div");
         wrap.className = "cal-hours";
-        const labels = document.createElement("div");
-        labels.style.display = "grid";
-        labels.style.gridTemplateRows = `repeat(${hourCount}, 44px)`;
-        for (let h = Math.floor(startMin / 60); h < Math.ceil(endMin / 60); h++) {
-          const lab = document.createElement("div");
-          lab.className = "cal-hour-label";
-          lab.textContent = hmToDate(`${String(h).padStart(2, "0")}:00`);
-          labels.append(lab);
-        }
+        const labels=makeLabels();
         wrap.append(labels, makeColumn(anchor));
         root.append(wrap);
       } else {
         const weekStartDay = (() => {
-          try { return new Intl.Locale(lang)?.weekInfo?.firstDay ?? 1; } catch { return 1; }
+          try { return (new Intl.Locale(lang).getWeekInfo?.().firstDay ?? new Intl.Locale(lang).weekInfo?.firstDay ?? 1); } catch { return 1; }
         })();
         const base = localDate(anchor) || new Date();
         const dayOfWeek = base.getDay() || 7;
         const back = (dayOfWeek - weekStartDay + 7) % 7;
         const weekDays = [];
-        for (let i = 0; i < 7; i++) {
-          const d = new Date(base); d.setDate(base.getDate() - back + i);
+        const days=this.hasAttribute("workweek")?5:7;
+        const offset=days===5?dayOfWeek-1:back;
+        for (let i = 0; i < days; i++) {
+          const d = new Date(base); d.setDate(base.getDate() - offset + i);
           weekDays.push(d);
         }
+        const spanFmt=new Intl.DateTimeFormat(lang,{year:"numeric",month:"short",day:"numeric"});
+        title.textContent=spanFmt.formatRange(weekDays[0],weekDays.at(-1));
         const weekFmt = new Intl.DateTimeFormat(lang, { weekday: "short", day: "numeric" });
         const grid = document.createElement("div");
         grid.className = "cal-week";
+        grid.style.setProperty("--cal-days",days);
+        const laneCount=weekDays.map(d=>{const list=events.filter(e=>e.date===localISO(d));return Math.max(1,...list.map(e=>list.filter(x=>x._start<=e._start&&x._end>e._start).length))});
+        grid.style.gridTemplateColumns="45px "+laneCount.map(n=>"minmax(0,"+n+"fr)").join(" ");
+        grid.style.minWidth=(48+laneCount.reduce((s,v)=>s+v*68,0))+"px";
         const corner = document.createElement("div");
         grid.append(corner);
         for (const d of weekDays) {
@@ -1096,29 +1206,44 @@
           h.textContent = weekFmt.format(d);
           grid.append(h);
         }
-        const labels = document.createElement("div");
-        labels.style.display = "grid";
-        labels.style.gridTemplateRows = `repeat(${hourCount}, 44px)`;
-        for (let h = Math.floor(startMin / 60); h < Math.ceil(endMin / 60); h++) {
-          const lab = document.createElement("div");
-          lab.className = "cal-hour-label";
-          lab.textContent = hmToDate(`${String(h).padStart(2, "0")}:00`);
-          labels.append(lab);
-        }
+        const labels=makeLabels();
+        labels.className="cal-time-axis";
         grid.append(labels);
-        for (const d of weekDays) grid.append(makeColumn(localISO(d)));
-        root.append(grid);
+        const picker=document.createElement("div");
+        picker.className="cal-pick";
+        picker.style.setProperty("--days",days);
+        picker.setAttribute("role","group");
+        picker.setAttribute("aria-label",title.textContent);
+        const cols=weekDays.map(d=>makeColumn(localISO(d)));
+        const ids=weekDays.map(d=>localISO(d));
+        const count=cols.map(col=>col.querySelectorAll('.cal-event').length);
+        const names=new Intl.DateTimeFormat(lang,{weekday:"short"});
+        const selectDay=(i,clear)=>{
+          this._focusDate=ids[i];
+          for(const [idx,btn] of Array.from(picker.children).entries()){
+            btn.setAttribute("aria-pressed",String(idx===i));
+            cols[idx].classList.toggle('cal-current',idx===i);
+          }
+          if(clear){
+            const detail=root.querySelector(".cal-selected");
+            if(detail)detail.replaceChildren();
+            for(const old of root.querySelectorAll("[aria-selected=true]"))old.setAttribute('aria-selected','false');
+          }
+        };
+        weekDays.forEach((d,i)=>{
+          const btn=document.createElement("button");
+          btn.type="button";
+          btn.setAttribute("aria-label",dayFmt.format(d)+" · "+count[i]+langText(" 項"," 项"," events"));
+          btn.innerHTML='<span>'+esc(names.format(d))+'</span><strong>'+d.getDate()+'</strong><small>'+count[i]+langText(' 項',' 项','')+'</small>';
+          btn.onclick=()=>selectDay(i,true);
+          picker.append(btn);grid.append(cols[i]);
+        });
+        const chosen=ids.indexOf(this._focusDate),anchorIndex=ids.indexOf(anchor),first=count.findIndex(n=>n>0);
+        selectDay(chosen>=0?chosen:count[anchorIndex]?anchorIndex:first>=0?first:Math.max(anchorIndex,0),false);
+        const scroll=document.createElement("div");
+        scroll.className="cal-scroll";scroll.append(grid);root.append(picker,scroll);
       }
-      const visibleCount = events.filter(e => {
-        if (view === "month") return true;
-        if (view === "week") {
-          const base = localDate(anchor); const back = ((base.getDay() || 7) - 1);
-          const first = new Date(base); first.setDate(base.getDate() - back);
-          const last = new Date(first); last.setDate(first.getDate() + 6);
-          return e.date >= localISO(first) && e.date <= localISO(last);
-        }
-        return e.date === anchor;
-      }).length;
+      const visibleCount = root.querySelectorAll(".cal-event").length;
       if (!visibleCount && emptyLabel) {
         const p = document.createElement("div"); p.className = "cal-empty"; p.textContent = emptyLabel; root.append(p);
       }
@@ -1126,6 +1251,11 @@
       scanIcons();
     }
   }
+
+  const langText = (traditional, simplified, english) => {
+    const lang = document.documentElement.lang;
+    return !/^zh/i.test(lang) ? english : /Hant|TW|HK/i.test(lang) ? traditional : simplified;
+  };
 
   // ---------------------------------------------------------------- request waterfall
   class VizWaterfall extends HTMLElement {
@@ -1138,6 +1268,7 @@
           this._selected = this._state.selection;
           this._emit();
           this._render();
+          this.querySelector('.wf-row[aria-selected=true]')?.focus({preventScroll:true});
         }
       });
       this.addEventListener("input", e => {
@@ -1186,13 +1317,21 @@
         if (typeof s.name !== "string" || !s.name) return "Invalid spans: each span needs a name";
         if (!Number.isFinite(s.startMs) || s.startMs < 0 || !Number.isFinite(s.durationMs) || s.durationMs < 0) return "Invalid spans: startMs and durationMs must be nonnegative";
       }
+      const byId = new Map(spans.map(s=>[s.id,s]));
+      this._children = new Map();
       for (const s of spans) {
+        if (s.parentId != null) {
+          const kids = this._children.get(s.parentId) || [];
+          kids.push(s);
+          this._children.set(s.parentId,kids);
+        }
         if (s.parentId != null && !ids.has(s.parentId)) return "Invalid spans: unknown parentId " + s.parentId;
         let p = s.parentId, seen = new Set();
         while (p != null) {
           if (seen.has(p)) return "Invalid spans: parent cycle";
           seen.add(p);
-          p = spans.find(x => x.id === p)?.parentId ?? null;
+          if (seen.size >= 128) return "Invalid spans: nested too deeply";
+          p = byId.get(p)?.parentId ?? null;
         }
       }
       let maxEnd = 0;
@@ -1202,20 +1341,21 @@
       }
       return null;
     }
-    _selfMs(span) {
-      const children = (this._spans || []).filter(s => s.parentId === span.id);
-      if (!children.length) return span.durationMs;
-      const intervals = children.map(c => [Math.max(span.startMs, c.startMs), Math.min(span.startMs + span.durationMs, c.startMs + c.durationMs)])
-        .filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
-      let covered = 0, curS = null, curE = null;
-      for (const [a, b] of intervals) {
-        if (curS == null) { curS = a; curE = b; }
-        else if (a <= curE) curE = Math.max(curE, b);
-        else { covered += curE - curS; curS = a; curE = b; }
+    _segments(span) {
+      // The complement of the union preserves the actual position of each interval.
+      const start=span.startMs,end=start+span.durationMs;
+      const kids=(this._children.get(span.id)||[]).map(c=>[Math.max(start,c.startMs),Math.min(end,c.startMs+c.durationMs)])
+        .filter(([a,b])=>a<b).sort((a,b)=>a[0]-b[0]);
+      const result=[];
+      let cursor=start;
+      for(const [a,b] of kids){
+        if(cursor<a)result.push([cursor,a]);
+        cursor=Math.max(cursor,b);
       }
-      if (curS != null) covered += curE - curS;
-      return Math.max(0, span.durationMs - covered);
+      if(cursor<end)result.push([cursor,end]);
+      return result;
     }
+    _selfMs(span) { return this._segments(span).reduce((s,[a,b])=>s+b-a,0); }
     _emit() {
       this.dispatchEvent(new CustomEvent("viz-state-change", {
         detail: { state: this._state, selection: this._selectionInfo() },
@@ -1224,7 +1364,8 @@
     }
     _selectionInfo() {
       const s = (this._spans || []).find(x => x.id === this._state.selection);
-      return s ? { spanId: s.id, name: s.name, startMs: s.startMs, durationMs: s.durationMs, endMs: s.startMs + s.durationMs } : null;
+      return s ? { spanId:s.id, name:s.name, startMs:s.startMs, durationMs:s.durationMs, endMs:s.startMs+s.durationMs,
+        selfMs:this._selfMs(s),parentId:s.parentId??null } : null;
     }
     _render(opts = {}) {
       if (!this.isConnected) return;
@@ -1235,17 +1376,21 @@
       const spans = this._spans || [];
       const byId = new Map(spans.map(s => [s.id, s]));
       const total = this._duration ?? spans.reduce((m, s) => Math.max(m, s.startMs + s.durationMs), 0);
-      if (!spans.length) { this.innerHTML = `<div class="viz-widget-surface"><div class="cal-empty">No spans</div></div>`; return; }
+      if(!spans.length){this.innerHTML=`<div class="viz-widget-surface"><div class="cal-empty">${langText('沒有區段','没有区段','No spans')}</div></div>`;return}
       const depthOf = s => { let d = 0, p = s.parentId; while (p != null) { d++; p = byId.get(p)?.parentId ?? null; } return d; };
-      const rows = spans.map(s => ({ ...s, _depth: depthOf(s), _self: this._selfMs(s) }));
-      if (this._state.sort === "duration") rows.sort((a, b) => b.durationMs - a.durationMs);
+      const rows = spans.map(s => {
+        const segments=this._segments(s);
+        return {...s,_depth:depthOf(s),_segments:segments,_self:segments.reduce((n,[a,b])=>n+(b-a),0)};
+      });
+      if (this._state.sort === "duration") rows.sort((a, b) => this._state.mode==="self"?b._self-a._self:b.durationMs-a.durationMs);
       else if (this._state.sort === "name") rows.sort((a, b) => a.name.localeCompare(b.name));
       else rows.sort((a, b) => a.startMs - b.startMs || a.durationMs - b.durationMs);
       this._rows = rows;
       const zoom = Number(this._state.zoom) || 1;
-      const spanWidth = total / zoom;
+      const spanWidth = total / zoom || 1;
       const viewStart = clamp((this._state.viewStart || 0) * Math.max(0, total - spanWidth), 0, Math.max(0, total - spanWidth));
       const viewEnd = viewStart + spanWidth;
+      const previousFocus = this.contains(document.activeElement) ? document.activeElement : null;
       const query = (this._state.search || "").toLowerCase().trim();
       const critical = new Set(this._criticalPath || []);
       const root = document.createElement("div");
@@ -1253,7 +1398,7 @@
       const head = document.createElement("div");
       head.className = "viz-widget-head";
       const h3 = document.createElement("h3");
-      h3.textContent = this.getAttribute("title") || "Request waterfall";
+      h3.textContent = this.getAttribute("title") || langText("請求瀑布圖","请求瀑布图","Request waterfall");
       head.append(h3);
       const desc = this.getAttribute("description");
       if (desc) { const d = document.createElement("span"); d.className = "text-small text-muted"; d.textContent = desc; head.append(d); }
@@ -1266,7 +1411,17 @@
         `<select class="form-select" style="width:auto" data-wf-sort aria-label="Sort"><option value="start"${this._state.sort === "start" ? " selected" : ""}>Start order</option><option value="duration"${this._state.sort === "duration" ? " selected" : ""}>Duration</option><option value="name"${this._state.sort === "name" ? " selected" : ""}>Name</option></select>` +
         `<select class="form-select" style="width:auto" data-wf-zoom aria-label="Zoom"><option value="1"${zoom === 1 ? " selected" : ""}>1×</option><option value="2"${zoom === 2 ? " selected" : ""}>2×</option><option value="4"${zoom === 4 ? " selected" : ""}>4×</option></select>` +
         (zoom > 1 ? `<input type="range" data-wf-pan min="0" max="1" step="0.01" value="${(total > spanWidth ? viewStart / (total - spanWidth) : 0).toFixed(2)}" aria-label="Pan time range" style="width:120px">` : "");
-      root.append(toolbar);
+      const search = langText('搜尋','搜索','Search spans');
+      toolbar.querySelector('input').placeholder = search;
+      toolbar.querySelector('input').setAttribute('aria-label',search);
+      const labels = [langText('總時間','总时间','Total time'),langText('自身時間','自身时间','Direct time'),
+        langText('開始順序','开始顺序','Start order'),langText('耗時','耗时','Duration'),langText('名稱','名称','Name')];
+      toolbar.querySelectorAll('option').forEach((o,i)=>{if(i<labels.length)o.textContent=labels[i]});
+      toolbar.querySelector('[data-wf-mode]').setAttribute("aria-label",langText("時長口徑","时长口径","Time mode"));
+      toolbar.querySelector('[data-wf-sort]').setAttribute("aria-label",langText("排序","排序","Sort"));
+      toolbar.querySelector('[data-wf-zoom]').setAttribute("aria-label",langText("縮放","缩放","Zoom"));
+      toolbar.querySelector('[data-wf-pan]')?.setAttribute("aria-label",langText("平移","平移","Pan time range"));
+      if(!this.hasAttribute("compact"))root.append(toolbar);
       const list = document.createElement("div");
       list.className = "wf-rows";
       let visible = 0;
@@ -1274,39 +1429,57 @@
         const match = !query || s.name.toLowerCase().includes(query) || (s.service || "").toLowerCase().includes(query);
         if (!match) continue;
         visible++;
-        const row = document.createElement("div");
+        const row = document.createElement("button");
+        row.type="button";
         row.className = "wf-row";
+        row.setAttribute("aria-pressed",String(this._state.selection===s.id));
         row.dataset.id = s.id;
         row.setAttribute("aria-selected", String(this._state.selection === s.id));
         row.style.setProperty("--depth", String(s._depth));
-        const left = clamp((s.startMs - viewStart) / spanWidth * 100, 0, 100);
-        const width = clamp((this._state.mode === "self" ? (s._self / Math.max(1, s.durationMs)) * s.durationMs : s.durationMs) / spanWidth * 100, 0.4, 100 - left);
-        const color = s.status === "error" ? "var(--red)" : s.status === "warning" ? "var(--orange)" : hashColor(s.service || s.name);
+        const amount = this._state.mode === "self" ? s._self : s.durationMs;
+        const segments=this._state.mode==="self"?s._segments:[[s.startMs,s.startMs+s.durationMs]];
+        const color=s.status==="error"?"var(--red)":s.status==="warning"?"var(--orange)":this._state.selection===s.id?series(2):series(1);
+        const bars=segments.map(([a,b])=>{
+          const left=clamp((a-viewStart)/spanWidth*100,0,100), right=clamp((b-viewStart)/spanWidth*100,0,100);
+          return right<=left?"":`<div class="wf-bar${critical.has(s.id)?" is-critical":""}" style="left:${left}%;width:${right-left}%;--wf-color:${color}"></div>`;
+        }).join("");
+        const parent=byId.get(s.parentId);
+        const service=s.service&&s.service!==s.name&&s.service!==parent?.name&&s.service!==parent?.name+"子項"&&s.service!==parent?.name+"子项"?s.service:"";
         row.innerHTML =
-          `<div class="wf-name" style="--depth:${s._depth}" title="${esc(s.name)}">${esc(s.name)}${s.service ? `<small>${esc(s.service)}</small>` : ""}</div>` +
-          `<div class="wf-track"><div class="wf-bar${critical.has(s.id) ? " is-critical" : ""}" style="left:${left}%;width:${width}%;--wf-color:${color}" title=""></div></div>`;
-        row.setAttribute("data-tooltip", `${s.name}${s.service ? " · " + s.service : ""}\n${fmtNum(s.startMs, 2)} ms → ${fmtNum(s.startMs + s.durationMs, 2)} ms (${fmtNum(s.durationMs, 2)} ms)${s.status ? "\n" + s.status : ""}${s.attributes ? "\n" + Object.entries(s.attributes).map(([k, v]) => `${k}: ${v}`).join(", ") : ""}`);
+          `<div class="wf-name" style="--depth:${s._depth}">${esc(s.name)}${service?`<small>${esc(service)}</small>`:""}</div>` +
+          `<div class="wf-track">${bars}</div><span class="wf-duration">${fmtNum(amount,2)} ms</span>`;
+        row.setAttribute("aria-label",s.name+" · "+fmtNum(amount,2)+" ms");
+        if(this._state.selection!==s.id)row.setAttribute("data-tooltip", `${s.name}${s.service ? " · " + s.service : ""}\n${fmtNum(s.startMs, 2)} ms → ${fmtNum(s.startMs + s.durationMs, 2)} ms (${fmtNum(s.durationMs, 2)} ms)${s.status ? "\n" + s.status : ""}${s.attributes ? "\n" + Object.entries(s.attributes).map(([k, v]) => `${k}: ${v}`).join(", ") : ""}`);
         list.append(row);
       }
       root.append(list);
       const axis = document.createElement("div");
       axis.className = "wf-axis tabular-nums";
-      axis.innerHTML = `<span>0 ms</span><span>${fmtNum(viewEnd, 1)} ms</span>`;
+      axis.innerHTML = `<span>${fmtNum(viewStart,2)} ms</span><span>${fmtNum(total?viewEnd:0,2)} ms</span>`;
       root.append(axis);
       const selected = byId.get(this._state.selection);
       const detail = document.createElement("div");
       detail.className = "viz-widget-detail";
       if (selected) {
-        const attrs = selected.attributes ? Object.entries(selected.attributes).map(([k, v]) => `${esc(k)}=${esc(v)}`).join(" ") : "";
-        detail.innerHTML = `<strong>${esc(selected.name)}</strong><span>${esc(selected.service || "")}</span><span>start ${fmtNum(selected.startMs, 2)} ms · duration ${fmtNum(selected.durationMs, 2)} ms · self ${fmtNum(this._selfMs(selected), 2)} ms</span>${attrs ? `<span>${attrs}</span>` : ""}`;
+        const parent=byId.get(selected.parentId);
+        const attrs=Object.entries(selected.attributes||{}).filter(([key,value])=>{
+          if(!/^(直接)?(父項|父项|父層|父层|parent|parentid)$/i.test(key))return true;
+          return parent&&value!==parent.name&&value!==parent.id;
+        }).map(([k,v])=>esc(k)+"="+esc(v)).join(" ");
+        const parentLabel=langText("直接父項","直接父项","Parent");
+        const duration=langText("耗時","耗时","Duration"),own=langText("自身","自身","Self");
+        const service=selected.service;
+        const redundant=[selected.name,parent?.name,parent?.name+"子項",parent?.name+"子项"].includes(service);
+        detail.innerHTML=`<strong>${esc(selected.name)}</strong><span>${fmtNum(selected.startMs,2)}–${fmtNum(selected.startMs+selected.durationMs,2)} ms</span><span>${duration} ${fmtNum(selected.durationMs,2)} ms · ${own} ${fmtNum(this._selfMs(selected),2)} ms</span><span>${parentLabel} ${esc(parent?.name||"—")}</span>${service&&!redundant?`<span>${esc(service)}</span>`:""}${attrs?`<span>${attrs}</span>`:""}`;
       } else {
-        detail.innerHTML = `<span>${visible} span${visible === 1 ? "" : "s"} · total ${fmtNum(total, 2)} ms</span>`;
+        detail.textContent = visible+' '+langText("項 · 總耗時","项 · 总耗时","spans · total")+' '+fmtNum(total,2)+' ms';
       }
-      root.append(detail);
+      detail.setAttribute("aria-live","polite");
+      root.insertBefore(detail,list);
       this.replaceChildren(root);
       if (opts.keepFocus) {
-        const active = document.activeElement;
-        const sel = active?.getAttribute?.("data-wf-search") ? "[data-wf-search]" : active?.getAttribute?.("data-wf-pan") ? "[data-wf-pan]" : null;
+        const active = previousFocus;
+        const sel = active?.matches("[data-wf-search]") ? "[data-wf-search]" : active?.matches("[data-wf-pan]") ? "[data-wf-pan]" : null;
         if (sel) {
           const el = this.querySelector(sel);
           el?.focus();
@@ -1319,20 +1492,50 @@
 
   // ---------------------------------------------------------------- flame chart
   class VizFlameChart extends HTMLElement {
-    connectedCallback() { if (!this._wired) { this._wired = true; this._bind(); } if (this._frames) this._render(); }
+    connectedCallback() { if (!this._wired) { this._wired = true; this._bind(); } if (this._frames || this._tree) this._render(); }
+    disconnectedCallback(){this._labelObserver?.disconnect()}
+    _fitLabels(canvas) {
+      this._labelObserver?.disconnect();
+      if(canvas.querySelectorAll('.fl-bar').length>400)return;
+      // Reserve only empty pixels in the same row. Never enlarge a measured bar.
+      const fit=()=>{
+        const width=canvas.clientWidth;
+        if(!canvas.isConnected||width<1)return;
+        const placements=[];
+        for(const row of canvas.children){
+          const bars=[...row.children].map(bar=>({
+            bar,start:parseFloat(bar.style.left)*width/100,span:parseFloat(bar.style.width)*width/100,
+            need:Math.ceil(bar.firstElementChild.getBoundingClientRect().width)+11
+          })).sort((a,b)=>a.start-b.start);
+          let end=0;
+          bars.forEach(({bar,start,span,need},i)=>{
+            let side='';
+            const stop=start+span;
+            if(need>span){
+              if(need<=(bars[i+1]?.start??width)-stop)side='after';
+              else if(need<=start-end)side='before';
+            }
+            placements.push([bar,side]);
+            end=stop+(side==='after'?need:0);
+          });
+        }
+        for(const [bar,side] of placements)bar.dataset.labelSide=side;
+      };
+      this._labelObserver=new ResizeObserver(fit);
+      this._labelObserver.observe(canvas);
+      fit();
+    }
     _bind() {
       this.addEventListener("click", e => {
-        const bar = e.target.closest?.(".fl-bar");
+        const bar = e.target.closest?.(".fl-bar,.fl-link");
         if (bar && this._calls) {
           const call = this._calls.find(c => String(c.id) === bar.dataset.id);
           if (call) {
             this._state.selection = call.id;
-            const full = this._fullSpan;
-            if (this._state.zoomEnd - this._state.zoomStart < full) {
-              /* keep existing zoom */
-            }
+            const source=bar.classList.contains("fl-link")?".fl-link":".fl-bar";
             this._emit();
             this._render();
+            this.querySelector(source+'[aria-pressed=true]')?.focus({preventScroll:true});
           }
           return;
         }
@@ -1376,7 +1579,9 @@
     get frames() { return this._frames || []; }
     set frames(v) { this._frames = Array.isArray(v) ? v : []; this._render(); }
     get samples() { return this._samples || []; }
-    set samples(v) { this._samples = Array.isArray(v) ? v : []; this._render(); }
+    set samples(v) { this._tree=null; this._samples = Array.isArray(v) ? v : []; this._render(); }
+    get tree() { return this._tree; }
+    set tree(v) { this._tree=v; this._state=undefined; this._render(); }
     get viewState() { return this._state; }
     set viewState(v) {
       const full = this._fullSpan || 1;
@@ -1389,7 +1594,11 @@
       const c = this._calls?.find(x => x.id === this._state?.selection);
       if (!c) return null;
       const f = this._frameById?.get(c.frameId);
-      return { callId: c.id, frameId: c.frameId, name: f?.name || c.frameId, startMs: c.startMs, durationMs: c.durationMs, selfMs: c.selfMs };
+      const path=[];
+      for(let q=c;q;q=q.parent)path.unshift(this._frameById.get(q.frameId).name);
+      const percent=c.durationMs*100/this._fullSpan;
+      if(this._tree)return {frameId:c.frameId,name:f.name,path,total:c.durationMs,self:c.selfMs,percent};
+      return { path,percent,callId: c.id, frameId: c.frameId, name: f?.name || c.frameId, startMs: c.startMs, durationMs: c.durationMs, selfMs: c.selfMs };
     }
     _emit() {
       this.dispatchEvent(new CustomEvent("viz-state-change", { detail: { state: this._state, selection: this._selectionInfo() }, bubbles: true }));
@@ -1398,7 +1607,32 @@
       this.innerHTML = `<div class="viz-widget-surface"><div class="viz-widget-error" role="alert">${esc(message)}</div></div>`;
       this.dispatchEvent(new CustomEvent("viz-error", { detail: { message }, bubbles: true }));
     }
+    // A pre-aggregated tree has weights and paths but no time ordering or invocation counts.
+    _treeLayout() {
+      const calls=[],frameById=new Map();
+      const visit=(node,startMs,parent,depth)=>{
+        if(depth>=128||calls.length>=20000)throw Error("Tree too large");
+        const [name,total,children=[]]=Array.isArray(node)?node:[node?.name,node?.value??node?.total,node?.children];
+        if(typeof name!=="string"||!name||!Number.isFinite(total)||total<0||!Array.isArray(children))
+          throw Error("Use [name, non-negative total, children?]");
+        const id="node"+calls.length;
+        const c={id,frameId:id,startMs,parent,depth,durationMs:total,selfMs:total};
+        calls.push(c);
+        frameById.set(id,{id,name,category:node.category});
+        let sum=0;
+        for(const child of children)sum+=visit(child,startMs+sum,c,depth+1);
+        if(sum-total>Math.max(1e-10,total*1e-12))throw Error("Children exceed parent total: "+name);
+        c.selfMs=Math.max(0,total-sum);
+        return total;
+      };
+      try{
+        const total=visit(this._tree,0,null,0);
+        if(!total)throw Error("Expected a positive root total");
+        return {frameById,calls,total};
+      }catch(e){return {error:e.message}}
+    }
     _build() {
+      if(this._tree)return this._treeLayout();
       const frames = this._frames || [], samples = this._samples || [];
       if (frames.length > 20000 || samples.length > 20000) return { error: "Invalid input: too many frames or samples" };
       const frameById = new Map();
@@ -1433,7 +1667,7 @@
         while (common < open.length && common < stack.length && open[common].frameId === stack[common]) common++;
         closeTo(common, t);
         for (let d = open.length; d < stack.length; d++) {
-          open.push({ id: calls.length + "_" + d + "_" + t, frameId: stack[d], startMs: t, durationMs: 0, selfMs: 0, depth: d });
+          open.push({ id: calls.length + "_" + d + "_" + t, frameId: stack[d], parent:open[d-1], startMs: t, durationMs: 0, selfMs: 0, depth: d });
         }
         if (open.length) open[open.length - 1].selfMs += s.durationMs;
         t += s.durationMs;
@@ -1451,7 +1685,14 @@
       this._frameById = frameById;
       this._calls = calls;
       const previousFull = this._lastFullSpan;
-      this._fullSpan = Math.max(1, total);
+      this._fullSpan = total>0 ? total : 1;
+      const weighted=!!this._tree;
+      const unit=weighted?(this.getAttribute("unit")||langText("樣本","样本","samples")):"ms";
+      const fmt=v=>fmtNum(v,3)+" "+unit;
+      const inc=langText("包含子層","包含子层","Inclusive"), own=langText("自身","自身","Self");
+      const share=langText("佔比","占比","Share"), search=langText("搜尋函式","搜索函数","Search frames");
+      if(this._state.selection&&!calls.some(c=>c.id===this._state.selection))this._state.selection=null;
+      if(weighted&&!this._state.selection)this._state.selection=calls[0].id;
       if (!this._state.zoomEnd || previousFull == null || Math.abs(previousFull - this._fullSpan) > 0.001) {
         this._state.zoomStart = 0;
         this._state.zoomEnd = this._fullSpan;
@@ -1461,19 +1702,13 @@
       const zStart = clamp(this._state.zoomStart || 0, 0, full);
       const zEnd = clamp(this._state.zoomEnd || full, zStart + 0.0001, full);
       const zSpan = zEnd - zStart;
-      const colors = new Map();
-      const colorFor = f => {
-        const key = f.category || f.name;
-        if (!colors.has(key)) colors.set(key, hashColor(key));
-        return colors.get(key);
-      };
       const query = (this._state.search || "").toLowerCase().trim();
       const root = document.createElement("div");
       root.className = "viz-widget-surface";
       const head = document.createElement("div");
       head.className = "viz-widget-head";
       const h3 = document.createElement("h3");
-      h3.textContent = this.getAttribute("title") || "CPU flame chart";
+      h3.textContent = this.getAttribute("title") || langText("火焰圖","火焰图","Flame chart");
       head.append(h3);
       const sub = this.getAttribute("thread-name") || this.getAttribute("description");
       if (sub) { const s = document.createElement("span"); s.className = "text-small text-muted"; s.textContent = sub; head.append(s); }
@@ -1481,10 +1716,10 @@
       const toolbar = document.createElement("div");
       toolbar.className = "viz-widget-toolbar";
       toolbar.innerHTML =
-        `<input class="form-control" style="max-width:160px" type="search" data-fl-search placeholder="Search frames" aria-label="Search frames" value="${esc(this._state.search || "")}">` +
-        `<button type="button" class="btn btn-sm" data-fl-action="zoom">聚焦所选</button>` +
-        `<button type="button" class="btn btn-sm" data-fl-action="reset">重置缩放</button>` +
-        `<span class="text-small text-muted tabular-nums">${fmtNum(zStart, 1)}–${fmtNum(zEnd, 1)} ms / ${fmtNum(full, 1)} ms</span>`;
+        `<input class="form-control" style="max-width:160px" type="search" data-fl-search placeholder="${search}" aria-label="${search}" value="${esc(this._state.search || "")}">` +
+        `<button type="button" class="btn btn-sm" data-fl-action="zoom">${langText('聚焦所選','聚焦所选','Focus')}</button>` +
+        `<button type="button" class="btn btn-sm" data-fl-action="reset">${langText('重設','重置','Reset')}</button>` +
+        `<span class="text-small text-muted tabular-nums">${weighted?esc(fmt(total)):fmtNum(zStart,2)+"–"+fmtNum(zEnd,2)+" ms / "+fmtNum(total,2)+" ms"}</span>`;
       root.append(toolbar);
       const maxDepth = calls.reduce((m, c) => Math.max(m, c.depth), 0);
       const scroll = document.createElement("div");
@@ -1492,15 +1727,15 @@
       const canvas = document.createElement("div");
       canvas.className = "fl-canvas";
       canvas.style.minWidth = "100%";
-      const minWidth = Math.max(480, (maxDepth + 1) * 80);
-      canvas.style.width = minWidth + "px";
+      canvas.style.width = "100%";
       const rows = [];
       for (const c of calls) {
         if (c.startMs + c.durationMs <= zStart || c.startMs >= zEnd) continue;
         const f = frameById.get(c.frameId);
         const s = clamp((c.startMs - zStart) / zSpan * 100, 0, 100);
         const e = clamp((c.startMs + c.durationMs - zStart) / zSpan * 100, 0, 100);
-        const w = Math.max(0.15, e - s);
+        const w = Math.max(0, e - s);
+        if(!w)continue;
         const hit = query && f.name.toLowerCase().includes(query);
         const dim = query && !hit;
         if (!rows[c.depth]) rows[c.depth] = [];
@@ -1510,15 +1745,20 @@
         const row = document.createElement("div");
         row.className = "fl-row";
         for (const item of rows[d] || []) {
-          const bar = document.createElement("div");
+          const bar = document.createElement("button");
+          bar.type="button";
           bar.className = "fl-bar" + (item.hit ? " is-hit" : "") + (item.dim ? " is-dim" : "");
           bar.dataset.id = String(item.c.id);
           bar.style.left = item.left + "%";
           bar.style.width = item.width + "%";
-          bar.style.setProperty("--fl-color", colorFor(item.f));
+          bar.style.setProperty("--fl-color", d%2 ? series(1) : "var(--primary)");
+          bar.setAttribute("aria-pressed", String(this._state.selection === item.c.id));
           bar.setAttribute("aria-selected", String(this._state.selection === item.c.id));
-          bar.textContent = item.f.name;
-          bar.setAttribute("data-tooltip", `${item.f.name}${item.f.category ? " · " + item.f.category : ""}\n${fmtNum(item.c.startMs, 2)}–${fmtNum(item.c.startMs + item.c.durationMs, 2)} ms · inclusive ${fmtNum(item.c.durationMs, 2)} ms · self ${fmtNum(item.c.selfMs, 2)} ms`);
+          bar.setAttribute("aria-label",item.f.name+" · "+fmt(item.c.durationMs));
+          const label=document.createElement('span');
+          label.className='fl-label';label.textContent=item.f.name;bar.append(label);
+          const interval=weighted?"":fmtNum(item.c.startMs,2)+"–"+fmt(item.c.startMs+item.c.durationMs)+" · ";
+          bar.setAttribute("data-tooltip",item.f.name+" · "+interval+inc+" "+fmt(item.c.durationMs)+" · "+own+" "+fmt(item.c.selfMs));
           row.append(bar);
         }
         canvas.append(row);
@@ -1527,33 +1767,57 @@
       root.append(scroll);
       const overview = document.createElement("div");
       overview.className = "fl-overview";
-      overview.setAttribute("role", "slider");
-      overview.setAttribute("aria-label", "Timeline overview");
+      overview.setAttribute("role","slider");
+      overview.tabIndex=0;
+      overview.setAttribute("aria-label",langText("平移選區","平移选区","Pan the selected range"));
+      overview.setAttribute("aria-valuemin","0");
+      overview.setAttribute("aria-valuemax",String(Math.max(0,full-zSpan)));
+      overview.setAttribute("aria-valuenow",String(zStart));
+      overview.onkeydown=e=>{
+        if(!['ArrowRight','ArrowLeft','Home','End'].includes(e.key))return;
+        e.preventDefault();
+        const off=e.key==='Home'?0:e.key==='End'?full-zSpan:zStart+(e.key==='ArrowRight'?1:-1)*zSpan*.12;
+        this._state.zoomStart=clamp(off,0,full-zSpan);this._state.zoomEnd=this._state.zoomStart+zSpan;
+        this._emit();this._render();this.querySelector('.fl-overview')?.focus();
+      };
       overview.style.cssText = "position:relative;height:14px;border-radius:7px;background:var(--muted);cursor:pointer;overflow:hidden";
       const vx = clamp(zStart / full, 0, 1), vw = clamp(zSpan / full, 0.02, 1);
       overview.innerHTML = `<div style="position:absolute;top:0;bottom:0;left:${vx * 100}%;width:${vw * 100}%;background:color-mix(in srgb,var(--foreground) 25%,transparent)"></div>`;
-      root.append(overview);
+      if(zSpan<full)root.append(overview);
       const table = document.createElement("table");
       table.className = "table table-sm";
       const byFrame = new Map();
       for (const c of calls) {
-        const item = byFrame.get(c.frameId) || { inclusive: 0, self: 0, count: 0 };
+        const item = byFrame.get(c.frameId) || { inclusive: 0, self: 0, count: 0, sample:c.id };
         item.inclusive += c.durationMs; item.self += c.selfMs; item.count++;
         byFrame.set(c.frameId, item);
       }
       const entries = [...byFrame.entries()].sort((a, b) => b[1].inclusive - a[1].inclusive);
-      table.innerHTML = `<thead><tr><th>Function</th><th class="text-end">Inclusive (ms)</th><th class="text-end">Self (ms)</th><th class="text-end">Calls</th></tr></thead><tbody>` +
-        entries.map(([id, v]) => `<tr><td>${esc(frameById.get(id)?.name || id)}</td><td class="text-end tabular-nums">${fmtNum(v.inclusive, 2)}</td><td class="text-end tabular-nums">${fmtNum(v.self, 2)}</td><td class="text-end tabular-nums">${v.count}</td></tr>`).join("") +
-        `</tbody>`;
-      root.append(table);
       const sel = this._selectionInfo();
-      const detail = document.createElement("div");
-      detail.className = "viz-widget-detail";
-      detail.innerHTML = sel
-        ? `<strong>${esc(sel.name)}</strong><span>${fmtNum(sel.startMs, 2)}–${fmtNum(sel.startMs + sel.durationMs, 2)} ms · inclusive ${fmtNum(sel.durationMs, 2)} ms · self ${fmtNum(sel.selfMs, 2)} ms</span>`
-        : `<span>${calls.length} calls · ${fmtNum(full, 1)} ms total</span>`;
+      const detail=document.createElement('div');
+      detail.className='viz-widget-detail';
+      detail.setAttribute('aria-live','polite');
+      if(sel){
+        const strong=document.createElement("strong"),info=document.createElement("span");
+        strong.textContent=sel.path.join(" → ");
+        const span=weighted?"":fmtNum(sel.startMs,2)+"–"+fmt(sel.startMs+sel.durationMs)+" · ";
+        info.textContent=span+inc+" "+fmt(sel.total??sel.durationMs)+" · "+own+" "+fmt(sel.self??sel.selfMs)+" · "+share+" "+fmtNum(sel.percent,2)+"%";
+        detail.append(strong,info);
+      }else detail.textContent=langText("合計","合计","Total")+" "+fmt(total);
       root.append(detail);
+      const last=weighted?share:langText("區段","区段","Intervals");
+      table.innerHTML='<thead><tr><th>'+langText("函式","函数","Function")+'</th><th class="text-end">'+inc+'</th><th class="text-end">'+own+'</th><th class="text-end">'+last+'</th></tr></thead><tbody>'+
+        entries.map(([id,v])=>{
+          const name=esc(frameById.get(id)?.name||id);
+          const button=weighted||v.count===1?'<button type="button" class="fl-link" aria-pressed="'+(this._state.selection===v.sample)+'" data-id="'+esc(v.sample)+'">'+name+'</button>':name;
+          const end=weighted?fmtNum(v.inclusive*100/full,2)+"%":v.count;
+          return '<tr><td>'+button+'</td><td class="text-end tabular-nums">'+fmtNum(v.inclusive,3)+'</td><td class="text-end tabular-nums">'+fmtNum(v.self,3)+'</td><td class="text-end tabular-nums">'+end+'</td></tr>';
+        }).join("")+'</tbody>';
+      const list=document.createElement("div");
+      list.className="table-responsive";list.append(table);
+      root.append(list);
       this.replaceChildren(root);
+      this._fitLabels(canvas);
       if (opts.keepSearchFocus) {
         const input = this.querySelector("[data-fl-search]");
         input?.focus();
@@ -1568,14 +1832,32 @@
     connectedCallback() { if (!this._wired) { this._wired = true; this._bind(); } this._render(); }
     _bind() {
       this.addEventListener("click", e => {
+        const toggle=e.target.closest?.("button[data-runtime-toggle]");
+        if(toggle){
+          this._state.hideRuntime=!this._state.hideRuntime;
+          this._state.showRuntime=!this._state.hideRuntime;
+          if(this._state.hideRuntime&&this.querySelector('.st-group [aria-selected="true"]'))this._state.selection=null;
+          this._state.expandedGroups=[];
+          this._emit();this._render();this.querySelector('[data-runtime-toggle]')?.focus({preventScroll:true});return;
+        }
         const head = e.target.closest?.(".st-frame-head");
         if (!head) return;
         const key = head.closest(".st-frame")?.dataset.key;
         if (key == null) return;
+        this._state.expandedGroups=[...this.querySelectorAll("details.st-group[open]")].map(el=>el.dataset.group);
+        this._state.showRuntime=false;
         this._state.selection = this._state.selection === key ? null : key;
         this._emit();
         this._render();
+        this.querySelector('.st-frame[data-key="'+CSS.escape(key)+'"] button')?.focus({preventScroll:true});
       });
+      this.addEventListener("toggle",e=>{
+        if(!e.target.matches?.("details.st-group")||!e.target.isConnected)return;
+        const groups=[...this.querySelectorAll("details.st-group[open]")].map(el=>el.dataset.group);
+        if(JSON.stringify(groups)!==JSON.stringify(this._state.expandedGroups)){
+          this._state.expandedGroups=groups;this._state.showRuntime=false;this._emit();
+        }
+      },true);
     }
     get error() { return this._error; }
     set error(v) { this._error = v; this._render(); }
@@ -1623,9 +1905,13 @@
         if (f.async) out += `<div class="st-async">↳ async boundary</div>`;
         if (f.kind === "runtime") {
           let j = i;
-          while (j < frames.length && frames[j].kind === "runtime") j++;
+          while (j < frames.length && frames[j]?.kind === "runtime") j++;
+          if(this._state.hideRuntime){i=j;continue;}
           const groupFrames = frames.slice(i, j);
-          out += `<details class="st-group"${this._state.expandedGroups?.includes?.(keyPrefix + ":" + i) ? " open" : ""}><summary>${groupFrames.length} runtime frame${groupFrames.length === 1 ? "" : "s"}</summary>`;
+          const group=keyPrefix+":"+i;
+          const desc=langText("外部框架","外部框架","runtime frames");
+          const open=this._state.showRuntime||this._state.expandedGroups?.includes?.(group);
+          out += `<details class="st-group" data-group="${group}"${open?" open":""}><summary>${groupFrames.length} ${desc}</summary>`;
           for (let k = i; k < j; k++) out += this._renderFrame(frames[k], k, keyPrefix);
           out += `</details>`;
           i = j;
@@ -1648,6 +1934,7 @@
           return `<span class="st-line"${f.line === lineNo ? " data-current" : ""}>${String(lineNo).padStart(4, " ")} | ${esc(line)}</span>`;
         }).join("\n") + `</pre>`;
       }
+      if(!src&&loc)src='<div class="st-detail">'+esc(f.name)+' · '+esc(loc)+'</div>';
       return `<div class="st-frame" data-key="${esc(key)}" aria-selected="${selected}">` +
         `<button type="button" class="st-frame-head" aria-expanded="${selected}">` +
         `<span class="st-frame-name">${esc(f.name)}</span>` +
@@ -1661,6 +1948,7 @@
       if (err instanceof Error) err = { name: err.name, message: err.message, stack: err.stack };
       const frames = this._frames || [];
       const causes = this._causes || [];
+      if(causes.length>32||causes.some(c=>c?.frames&&(!Array.isArray(c.frames)||c.frames.length>2000||c.frames.some(f=>!f||typeof f.name!=='string'||(f.source?.lines?.length||0)>500)))){this._fail("Invalid cause data");return;}
       if (frames.length > 2000) { this._fail("Invalid frames: too many frames"); return; }
       for (const f of frames) {
         if (!f || typeof f.name !== "string") { this._fail("Invalid frames: each frame needs a name"); return; }
@@ -1671,10 +1959,18 @@
       const head = document.createElement("div");
       head.className = "viz-widget-head";
       const h3 = document.createElement("h3");
-      h3.textContent = this.getAttribute("title") || "Error stack trace";
+      h3.textContent = this.getAttribute("title") || langText("錯誤堆疊","错误堆栈","Error stack trace");
       head.append(h3);
       const desc = this.getAttribute("description");
       if (desc) { const s = document.createElement("span"); s.className = "text-small text-muted"; s.textContent = desc; head.append(s); }
+      const count=frames.filter(f=>f.kind==="runtime").length+causes.reduce((v,x)=>v+(Array.isArray(x?.frames)?x.frames.filter(f=>f?.kind==="runtime").length:0),0);
+      if(count){
+        const button=document.createElement("button");
+        button.type="button";button.className="btn btn-sm";button.dataset.runtimeToggle="";
+        const text=this._state.hideRuntime?langText("顯示","显示","Show"):langText("隱藏","隐藏","Hide");
+        button.textContent=text+" "+(this.getAttribute("runtime-label")||langText("外部框架","外部框架","runtime"))+" ("+count+")";
+        head.append(button);
+      }
       root.append(head);
       if (err) root.insertAdjacentHTML("beforeend", this._errorLine(err));
       root.insertAdjacentHTML("beforeend", this._renderFrames(err, frames, "main"));
@@ -1682,7 +1978,7 @@
         const c = cause instanceof Error ? { name: cause.name, message: cause.message, stack: cause.stack } : cause || {};
         const sec = document.createElement("div");
         sec.className = "st-cause";
-        sec.innerHTML = `<h4>Caused by</h4>` + this._errorLine(c) + this._renderFrames(c, c.frames || [], "cause" + ci);
+        sec.innerHTML = `<h4>${langText("原因","原因","Caused by")}</h4>` + this._errorLine(c) + this._renderFrames(c, c.frames || [], "cause" + ci);
         root.append(sec);
       }
       this.replaceChildren(root);
@@ -1713,7 +2009,7 @@
       if (!probe) {
         probe = document.createElement("span");
         probe.setAttribute("aria-hidden", "true");
-        probe.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none";
+        probe.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;transition:none!important";
         document.body.append(probe);
       }
       probe.style.color = `var(${token})`;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rasterize the first inline SVG in a static diagram HTML file with Playwright."""
+"""Export one SVG or a local HTML page to PNG. No remote assets or browser profile required."""
 from __future__ import annotations
 
 import argparse
@@ -19,35 +19,109 @@ def scale_arg(value: str) -> float:
     return scale
 
 
+def capture_page(page, args, errors):
+    """Capture the initial state after layout, including captions and visible controls."""
+    width = args.width or 928
+    page.set_viewport_size({"width": width, "height": 720})
+    page.evaluate("document.fonts.ready")
+    page.evaluate("() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))")
+    rect = page.evaluate("""() => {
+        const body=document.body, root=document.documentElement, box=body.getBoundingClientRect();
+        const hasContent=body.innerText.trim() || [...document.querySelectorAll('svg,canvas,img,video')]
+            .some(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0});
+        const h=Math.max(box.bottom+scrollY,root.scrollHeight>innerHeight?root.scrollHeight:0);
+        return {width:root.scrollWidth,height:Math.ceil(h),visible:!!hasContent,
+                failure:document.querySelector('.viz-widget-error')?.innerText};
+    }""")
+    if errors or rect.get("failure"):
+        raise SystemExit("PNG page script error: " + (errors or [rect["failure"]])[0][:180])
+    if not rect["visible"] or rect["height"]<=0:
+        raise SystemExit("PNG page has no visible content")
+    if rect["width"] > width+1:
+        raise SystemExit("Page overflows horizontally. Pass --page --width with a wider viewport.")
+    height=rect["height"]
+    check_size(width,height,args.scale)
+    # A clip keeps small charts tight while full_page exposes the bottom of tall ones.
+    data=page.screenshot(type="png",full_page=True,animations="disabled",timeout=8000,
+                         clip={"x":0,"y":0,"width":width,"height":height})
+    args.out.parent.mkdir(parents=True,exist_ok=True)
+    args.out.write_bytes(data)
+
+
+def check_size(width, height, scale):
+    w,h=math.ceil(width*scale),math.ceil(height*scale)
+    if w*h > 40_000_000 or max(w,h)>16384:
+        raise SystemExit("PNG too large. Reduce scale, width or content (max 40 MP, 16384 px per side).")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("src", type=Path, help="diagram HTML input")
     parser.add_argument("out", type=Path, help="PNG output")
     parser.add_argument("scale", nargs="?", type=scale_arg, default=2)
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--selector", help="CSS selector of the SVG to rasterize")
+    mode.add_argument("--page", action="store_true", help="capture a complete HTML view, including title and visible controls")
+    parser.add_argument("--width", type=int, help="page width in CSS pixels from 320 to 2560 (default 928)")
+    parser.add_argument("--dark", action="store_true", help="request the dark color scheme")
     args = parser.parse_args()
-
+    if args.width is not None:
+        if args.selector or not 320<=args.width<=2560:
+            parser.error("--width expects 320 to 2560 for a page, without --selector")
+        args.page=True
+    if args.out.is_symlink():
+        parser.error("output must not be a symlink")
+    if args.src.resolve() == args.out.resolve():
+        parser.error("input and output must differ")
+    url = args.src.resolve(strict=True).as_uri()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:
-            page = browser.new_page(device_scale_factor=args.scale)
-            page.goto(args.src.resolve().as_uri(), wait_until="domcontentloaded")
+            page = browser.new_page(device_scale_factor=args.scale, reduced_motion="reduce",
+                                    color_scheme="dark" if args.dark else "light",
+                                    viewport={"width":(args.width or 928) if args.page else 1280,"height":720},
+                                    accept_downloads=False, service_workers="block")
+            page.route("**/*", lambda r: r.continue_() if r.request.url == url or
+                       r.request.url.startswith(("data:", "blob:")) else r.abort())
+            page.on("dialog", lambda dialog: dialog.dismiss())
+            errors=[]
+            page.on("pageerror",lambda e:errors.append(str(e)))
+            page.goto(url, wait_until="load",timeout=15000)
             page.evaluate("document.fonts.ready")
-            if page.locator("svg").count() == 0:
-                raise SystemExit("PNG export requires an inline SVG")
-            svg = page.locator("svg").first
-            svg.evaluate(
-                """el => {
-                    const box = el.viewBox.baseVal;
-                    if (![box.width, box.height].every(n => Number.isFinite(n) && n > 0))
-                        throw new Error('PNG export requires an inline SVG with a nonzero viewBox');
-                    el.style.setProperty('width', box.width + 'px', 'important');
-                    el.style.setProperty('height', box.height + 'px', 'important');
-                    for (let a = el.parentElement; a; a = a.parentElement)
-                        a.style.setProperty('overflow', 'visible', 'important');
-                }"""
-            )
+            if args.page:
+                capture_page(page,args,errors)
+                return 0
+            choice = page.evaluate("""selector => {
+                const list=Array.from(document.querySelectorAll(selector || "svg"));
+                const boxes=list.map((el,i)=>{
+                    if(!(el instanceof SVGSVGElement)||(!selector&&el.ownerSVGElement))return null;
+                    const r=el.getBoundingClientRect(), b=el.viewBox.baseVal;
+                    if(!r.width || !r.height || getComputedStyle(el).visibility==="hidden" ||
+                       ![b.width,b.height].every(n=>Number.isFinite(n)&&n>0))return null;
+                    return {i, width:b.width, height:b.height, area:Math.min(r.width*r.height,b.width*b.height),
+                            preferred:Number(el.hasAttribute('data-viz-export'))};
+                }).filter(Boolean);
+                return boxes.sort((a,b)=>b.preferred-a.preferred||b.area-a.area)[0] || null;
+            }""", args.selector)
+            if not choice:
+                if not args.selector and not page.locator("svg").count():
+                    capture_page(page,args,errors)
+                    return 0
+                raise SystemExit("PNG export requires a visible inline SVG with a nonzero viewBox. Use --page for the full layout.")
+            w, h = (math.ceil(choice[k]) for k in ("width", "height"))
+            check_size(w,h,args.scale)
+            svg = page.locator("css=" + (args.selector or "svg")).nth(choice["i"])
+            page.set_viewport_size({"width": max(w+64,1280), "height": max(h+64,720)})
+            svg.evaluate("""el => {
+                const box = el.viewBox.baseVal;
+                for (const [key,value] of Object.entries({width:box.width+'px',height:box.height+'px',
+                        'max-width':'none','max-height':'none',flex:'none'}))
+                    el.style.setProperty(key,value,'important');
+                for (let a=el.parentElement;a;a=a.parentElement)
+                    a.style.setProperty('overflow','visible','important');
+            }""")
             args.out.parent.mkdir(parents=True, exist_ok=True)
-            svg.screenshot(path=str(args.out), omit_background=True)
+            svg.screenshot(path=str(args.out), type="png", omit_background=True, animations="disabled",timeout=8000)
         finally:
             browser.close()
     return 0

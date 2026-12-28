@@ -1,5 +1,19 @@
 # UI mockup
 
+設定、選項與輸入的快速原型優先用 `--kind form`。例如下列物件描述共用狀態的輸出選項。只有自繪產品外觀時才用下方自訂樣式或輪播。
+
+```js
+{title:"匯出", variants:["基本","詳細"],
+ fields:{kind:{label:"格式",options:["SVG","PNG"],hint:"向量或點陣"},
+ scale:{label:"倍率",options:["1×","2×"],disabled:s=>s.kind==="SVG",reason:"只用於點陣"}},
+ summary:s=>s.kind==="SVG"?s.kind:s.kind+" · "+s.scale,
+ action:["預覽",s=>"已選 "+s.kind]}
+```
+
+常用欄位有 value、type、label、placeholder、hint、hidden、disabled、reason。文字或條件可用 (s,版面下標)=>值。action 為 [按鈕名,回饋文字或函式,禁用條件]，多個按鈕用 actions 陣列。使用者指定產品風格時自訂樣式。
+
+## 自繪原型
+
 - 同一组件/屏幕有多个设计方案时读「变体轮播」，即使用户没要设计控件；不建议在页面里自动打开设计面板。
 - 有帮助时主动给几个经过选择的设计备选，不需用户先开口；用 `Tweak` 绑定有用选项。普通 mockup 交互保持本地；图表、解释器、模拟器不要加设计控件。
 - 使用对话里已有的产品/平台上下文；不要去搜项目文件来画 mockup。匹配产品的 chrome、导航、排版、颜色与内容；拿不到设计时按平台与需求推断。

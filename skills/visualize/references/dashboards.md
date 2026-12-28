@@ -1,8 +1,18 @@
-# 仪表盘（独立页）
+# 儀表板
 
-pi 没有 Codex 的 Dashboard Page 宿主；用单页 HTML 里的运行时布局部件搭一个可筛选、可排序、可联动的工作台。
+`make_explorer.py` 預設輸出片段，加 `--standalone` 直接輸出單頁及同名片段，`--verify` 再驗收單頁。
 
-**最快起步**：`python3 "<skill-dir>/scripts/make_dashboard.py" orders.csv dashboard.fragment.html` 一条命令把 CSV 注入模板，再 `render.py` 合成；模板已包含 KPI+sparkline、前期对照、峰值标注、区域×渠道合并/堆叠柱、占比环、退款瀑布、分页可排序明细与行详情。表头不同时才改 `parseRows` 映射；API 速查见 `runtime-api.md`（不用读 `runtime.js` 源码）。
+一般 CSV 優先使用離線探索頁。用 `--label` 提供沒有「總」字的顯示名。沒有單位就省略 --unit。多欄篩選相交；預設包含全部日期。日期需為 ISO，需合計的欄位使用數字或留空。按天補齊日期，缺測斷線。僅嵌入選用的日期、篩選及數值欄位。匯出前核對選用欄位可供分享。
+
+```bash
+python3 "$S/scripts/make_explorer.py" source.csv view.fragment.html --date day --filter group --sum units cost --trend units --count units --label group=分組 day=日期 units=件數 cost=成本 --unit cost=元 --lang zh-Hant
+python3 "$S/scripts/render.py" view.fragment.html view.html --verify
+```
+
+`--count` 為非空數值筆數。空白不當零。分母為 0 時顯示不可計算，金額結算須先用原資料精度核對。--lang 可用 zh-Hant、zh-CN 或 en。
+
+只有需要完整銷售分析且表頭含 date、region、channel、orders、revenue、refunds 時，才用 `make_dashboard.py orders.csv view.fragment.html`。該範本有前期比較、渠道分析和退款瀑布，預設簡體、CNY、需 CDN，拒絕空白數值。其他語言、幣種或簡單需求用 make_explorer。
+
 
 ## 布局部件
 

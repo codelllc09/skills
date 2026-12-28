@@ -38,7 +38,46 @@ test("visualize ships the skill and license without creating an environment", {
 	writeFileSync(path.join(cwd, "data.csv"), "date,region,channel,orders,revenue,refunds\n2026-01-01,East,Web,2,100.5,2.1\n");
 	const made = run(py, ["-ISB", path.join(dest, "scripts", "make_dashboard.py"), "data.csv", "made.fragment.html"], { cwd, env });
 	assert.equal(made.status, 0, made.stderr);
-	assert.match(readFileSync(path.join(cwd, "made.fragment.html"), "utf8"), /2026-01-01,East,Web,2,100\.5,2\.1/);
+	const data = text => JSON.parse(text.match(/<script id="viz-data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+	const madeText = readFileSync(path.join(cwd, "made.fragment.html"), "utf8");
+	assert.deepEqual(data(madeText), [
+		{ date: "2026-01-01", region: "East", channel: "Web", orders: 2, revenue: 100.5, refunds: 2.1 },
+	]);
+
+	for (const file of ["assets/figures.js", "assets/figures.css", "assets/analytics.js", "assets/analytics.css", "assets/geo.js", "assets/geo.css", "assets/linked.js", "assets/linked.css", "assets/procedures.js", "assets/procedures.css", "assets/operations.js", "assets/operations.css", "references/recipes.md", "scripts/make_explorer.py", "templates/explorer.html"]) {
+		assert.ok(existsSync(path.join(dest, file)), file);
+	}
+	writeFileSync(path.join(cwd, "package.json"), "{}");
+	writeFileSync(path.join(cwd, "extra.csv"), 'date,private,region,channel,orders,revenue,refunds\n2026-01-01,keep-out,"A,</script>",Web,2,100.5,2.1\n');
+	const sales = run(py, ["-ISB", path.join(dest, "scripts", "make_dashboard.py"), "extra.csv", "sales.html"], { cwd, env });
+	assert.equal(sales.status, 0, sales.stderr);
+	const salesText = readFileSync(path.join(cwd, "sales.html"), "utf8");
+	assert.doesNotMatch(salesText, /keep-out|A,<\/script>/);
+	assert.equal(data(salesText)[0].region, "A,</script>");
+	const explore = run(py, ["-ISB", path.join(dest, "scripts", "make_explorer.py"), "extra.csv", "trend.html",
+		"--trend", "orders", "--filter", "region", "--auto-dir", "--standalone"], { cwd, env });
+	assert.equal(explore.status, 0, explore.stderr);
+	const trend = readFileSync(path.join(cwd, "visualizations", "trend.fragment.html"), "utf8");
+	assert.doesNotMatch(trend, /keep-out|A,<\/script>|"private"/);
+	assert.match(trend, /"data":\[\["2026-01-01","A,\\u003c\/script\\u003e",2\]\]/);
+	assert.ok(existsSync(path.join(cwd, "visualizations", "trend.html")));
+
+	const feature = { type: "Feature", geometry: { type: "Point", coordinates: [11, 10] },
+		properties: { name: "A</script>", value: 0, unrelated: "unused property" } };
+	writeFileSync(path.join(cwd, "geo.json"), JSON.stringify(feature));
+	const chart = (kind, args, input) => run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "-", kind + ".html",
+		"--kind", kind, ...args], { cwd, env, input });
+	const map = chart("geo", ["--geojson", "geo.json"], "{}");
+	assert.equal(map.status, 0, map.stderr);
+	const mapSource = readFileSync(path.join(cwd, "geo.fragment.html"), "utf8");
+	assert.doesNotMatch(mapSource, /A<\/script>|unused property/);
+	assert.match(mapSource, /geojson:geoData/);
+	const projected = chart("box", ["--csv", "extra.csv", "--columns", "orders"], "{series:[['A',csvRows.map(r=>+r.orders)]]}");
+	assert.equal(projected.status, 0, projected.stderr);
+	const boxSource = readFileSync(path.join(cwd, "box.fragment.html"), "utf8");
+	assert.doesNotMatch(boxSource, /keep-out|2026-01-01|private/);
+	assert.match(boxSource, /orders/);
+	assert.notEqual(chart("box", ["--csv", "extra.csv", "--columns", "missing"], "{}").status, 0);
 
 	writeFileSync(path.join(cwd, "fragment.html"), '<div id="example"><p id="lead">plot</p></div>');
 	const checked = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "fragment.html", "--check"], { cwd, env });
@@ -70,8 +109,10 @@ test("visualize ships the skill and license without creating an environment", {
 });
 
 test("visualize runtime is valid JavaScript", { skip: run("node", ["-v"]).status === 0 ? false : "needs node" }, () => {
-	const result = run("node", ["--check", path.join(src, "assets", "runtime.js")]);
-	assert.equal(result.status, 0, result.stderr);
+	for (const asset of ["runtime.js", "figures.js", "analytics.js", "geo.js", "linked.js", "procedures.js", "operations.js"]) {
+		const result = run("node", ["--check", path.join(src, "assets", asset)]);
+		assert.equal(result.status, 0, result.stderr);
+	}
 });
 
 test("visualize launcher commands and interpreter isolation", { skip: py ? false : "needs Python" }, () => {

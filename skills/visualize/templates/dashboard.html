@@ -67,7 +67,7 @@
       <div class="text-small text-muted" id="range-caption" aria-live="polite"></div>
     </div>
     <div class="viz-controls">
-      <dash-date-range id="dates" default-range="30d"></dash-date-range>
+      <dash-date-range id="dates" default-range="all"></dash-date-range>
       <dash-filters id="scope"></dash-filters>
     </div>
   </div>
@@ -869,8 +869,11 @@ date,region,channel,orders,revenue,refunds
       return row;
     });
   }
-  // 数据源：把 #viz-data 的 CSV 换掉即可；不要改后面的计算与图表代码
-  const rows = parseRows(document.getElementById("viz-data").textContent);
+  // Use the Python importer for real CSV. The fallback supports the bundled demo only.
+  const block = document.getElementById("viz-data");
+  const rows = (block.type==="application/json"?JSON.parse(block.textContent):parseRows(block.textContent))
+    .map((r,i)=>({...r,id:String(i+1)}));
+  const htmlText=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 
   const fmtC = (n) => VizCharts.fmt.currency(n, 0);
   const fmtC2 = (n) => VizCharts.fmt.currency(n, 2);
@@ -1035,7 +1038,7 @@ date,region,channel,orders,revenue,refunds
     }
     const opt = {
       grid: { left: 8, right: 16, top: 44, bottom: 4, containLabel: true },
-      tooltip: { trigger: "axis", valueFormatter: v => v == null ? "—" : (metric === "orders" ? fmtN(v) + " 单" : fmtC2(v)) },
+      tooltip: { renderMode:"richText", trigger: "axis", valueFormatter: v => v == null ? "—" : (metric === "orders" ? fmtN(v) + " 单" : fmtC2(v)) },
       legend: { top: 0, left: 0, data: series.map(s => s.name) },
       xAxis: { type: "category", boundaryGap: false, data: days.map(d => d.slice(5)), axisLabel: { formatter: v => v.replace("-", "/"), hideOverlap: true } },
       yAxis: { type: "value", axisLabel: { formatter: v => metric === "orders" ? fmtN(v) : VizCharts.fmt.compact(v), fontSize: 11 } },
@@ -1059,7 +1062,7 @@ date,region,channel,orders,revenue,refunds
     document.getElementById("share-total").textContent = fmtC(total);
     chartShare = await VizCharts.mount(document.getElementById("share-chart"), {
       legend: { show: false },
-      tooltip: { trigger: "item", valueFormatter: v => fmtC2(v) },
+      tooltip: { renderMode:"richText", trigger: "item", valueFormatter: v => fmtC2(v) },
       series: [{
         type: "pie", radius: ["58%", "82%"], center: ["50%", "50%"],
         avoidLabelOverlap: true, itemStyle: { borderColor: "var(--card)", borderWidth: 2 },
@@ -1069,7 +1072,7 @@ date,region,channel,orders,revenue,refunds
     });
     document.getElementById("share-legend").innerHTML = items
       .sort((a, b) => b.value - a.value)
-      .map(i => `<div class="share-legend-row"><span class="swatch" style="--sw:${i.color}"></span><span>${i.name}</span><span class="num">${fmtC(i.value)}</span><span class="num">${total ? (i.value / total * 100).toFixed(1) : "0.0"}%</span></div>`)
+      .map(i => `<div class="share-legend-row"><span class="swatch" style="--sw:${i.color}"></span><span>${htmlText(i.name)}</span><span class="num">${fmtC(i.value)}</span><span class="num">${total ? (i.value / total * 100).toFixed(1) : "0.0"}%</span></div>`)
       .join("");
   }
 
@@ -1088,7 +1091,7 @@ date,region,channel,orders,revenue,refunds
     chartCompare = await VizCharts.mount(document.getElementById("compare-chart"), {
       color: palette,
       grid: { left: 8, right: 12, top: 42, bottom: 4, containLabel: true },
-      tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, valueFormatter: v => fmtC2(v) },
+      tooltip: { renderMode:"richText", trigger: "axis", axisPointer: { type: "shadow" }, valueFormatter: v => fmtC2(v) },
       legend: { top: 0, left: 0 },
       xAxis: { type: "category", data: cats, axisTick: { show: false } },
       yAxis: { type: "value", axisLabel: { formatter: v => VizCharts.fmt.compact(v), fontSize: 11 } },
@@ -1104,6 +1107,7 @@ date,region,channel,orders,revenue,refunds
     chartRefund = await VizCharts.mount(document.getElementById("refund-chart"), {
       grid: { left: 8, right: 12, top: 42, bottom: 4, containLabel: true },
       tooltip: {
+        renderMode:"richText",
         trigger: "axis", axisPointer: { type: "shadow" },
         formatter: (params) => {
           const i = params[0]?.dataIndex ?? 0;
@@ -1178,7 +1182,7 @@ date,region,channel,orders,revenue,refunds
     const el = document.getElementById("row-detail");
     el.classList.add("is-active");
     el.innerHTML =
-      `<span><strong>${r.date}</strong> · ${r.region} · ${r.channel}</span>` +
+      `<span><strong>${htmlText(r.date)}</strong> · ${htmlText(r.region)} · ${htmlText(r.channel)}</span>` +
       `<span>订单 <strong>${fmtN(r.orders)}</strong> 单</span>` +
       `<span>营收 <strong>${fmtC2(r.revenue)}</strong></span>` +
       `<span>退款 <strong>${fmtC2(r.refunds)}</strong></span>` +

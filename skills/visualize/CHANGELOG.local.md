@@ -14,3 +14,42 @@
 | 2026-12-27 | — | SKILL.md、references/charts.md | 参考同类 skill 增补：标题/副标题规则、数据量门槛、配色策略与带符号/瀑布色规、主视图主导与反模式自查 |
 | 2026-12-27 | — | templates/dashboard.html、scripts/make_dashboard.py、scripts/render.py、SKILL.md、references/dashboards.md、tests/visualize.py | 加速：模板内嵌 CSV 占位并新增 make_dashboard.py 一条命令生成 fragment；SKILL 收敛读取预算与单次检查流程；render --check 跳过 text/plain 数据脚本 |
 | 2026-12-27 | — | templates/dashboard.html | 固化第二轮实跑修復：全期间无等长前期不显示假 delta、客单价拆分不堆叠、退款瀑布连线与负号、占比过滤零值、明细默认日期倒序与手机列收敛 |
+| 2026-12-27 | 本機迭代 | SKILL.md、assets、scripts、templates、references | 新增十四種設定式圖解、離線 CSV 探索、亮暗配色、互動驗收。修正瀑布自耗、火焰圖權重、日曆重疊、外部堆疊切換、減少動態效果下的取色與 SVG 匯出選圖。 |
+| 2026-12-27 | 本機迭代 | SKILL.md、assets、scripts、references | 加入成對比較、累積增減、分布和區間帶。支援函數、參數曲線、命名點、門檻刻度與小型堆疊預設展開。強化實機視窗的操作驗收與手機讀值。 |
+| 2026-12-27 | 本機迭代 | SKILL.md、assets、scripts、references | 預設套用元件並驗收一次。新增流程圖、滑桿與步驟播放、拖動把手、離散格列、跨日時間、差值、疊圖標註。收斂窄屏排版與停用提示。 |
+| 2026-12-27 | 本機迭代 | SKILL.md、assets、scripts、templates、references | 簡化逐步圖、固定時差與流向輸入。預設辨別焦點色、淡化和排除狀態。一次驗收回傳日曆、排序、分支讀值與成品連結。 |
+| 2026-12-27 | 本機迭代 | SKILL.md、assets、scripts、references | 分支逐步圖可直接填狀態與前後範圍。連續函數預設不密排圓點。驗收檢查多次取樣都重合的曲線。自訂版面說明移至進階參考。 |
+| 2026-12-27 | 本機迭代 | SKILL.md、assets、scripts | 優先用設定式步驟和表單。修正 SVG 文字色與字級優先順序，避免重複時差。驗收涵蓋表單跨版狀態及模擬按鈕回饋。 |
+| 2026-12-27 | 本機迭代 | scripts/make_explorer.py、SKILL.md | CSV 標籤、單位、總量、筆數和篩選可分次給定，合併後保留欄位次序。 |
+| 2026-12-27 | 本機迭代 | SKILL.md、assets/figures.js、references/runtime-api.md | 區間步驟可用 keep 表示保留方向。自動計算各步範圍、標記與排除區間，驗證矛盾的輸入。 |
+| 2026-12-27 | 本機迭代 | SKILL.md、assets、scripts、references | 新增逐列選擇、日曆日甘特圖、互動 SVG 畫布、多選、復位、可排序明細及 CSV 內嵌。 |
+| 2026-12-27 | 本機迭代 | SKILL.md、assets、scripts、references | 新增自動存檔路徑、集合圖、分組統計、共用讀數線、混合單位條形圖和表格分頁。修正縮放後的座標、鍵盤焦點與排序狀態。 |
+| 2026-12-28 | 本機迭代 | assets/figures.js、assets/figures.css、scripts/check_page.py | 固定色階按資料峰值預選，熱圖保留空值與長列名，加入方向鍵與定位。單點、全缺測折線停用選單並明示檢查範圍。 |
+| 2026-12-28 | 本機迭代 | SKILL.md、assets/figures.*、scripts | 新增視窗取景、環形連線、兩兩比較與同尺度剖面。優先按目的選元件，圓框及矩形內的文字隨空間縮小。 |
+| 2026-12-28 | 增量 | SKILL.md、references/runtime-api.md | 指定顏色或 SVG 時沿用可匹配的專屬元件。自繪參考移到進階文件。 |
+| 2026-12-28 | 增量 | SKILL.md | 靜態圖納入預設流程。將元件速查置於指令末尾，解釋以原始輪廓與數值驅動剖面圖。 |
+| 2026-12-28 | 增量 | SKILL.md、assets/figures.*、scripts、references | 新增門檻、比例、疊圖、分類排名、鏡像、家譜、路徑、混色、方格演化與摺疊。靜態流程圖自動排版。驗收覆蓋更多預設和缺圖提示。 |
+| 2026-12-28 | 增量 | assets/figures.*、scripts/check_page.py | 流程連線避讓文字，窄版按實測字寬換行。方格符號按主題調整底色。內建檢查核對步進計數、摺疊位置、展開及復位。 |
+| 2026-12-28 | 增量 | SKILL.md、assets/figures.*、scripts、references | 新增方向路線、角度組合、投影、座位、共同空檔與分組比率。折線支援逐點標值與持平註記，配對圖可自算百分點。 |
+| 2026-12-28 | 增量 | assets/figures.js、SKILL.md、references | 投影缺少高度時一律用倍數，依實際空間決定角標與外引線。保留題目的語言和單位。 |
+| 2026-12-28 | 增量 | SKILL.md、assets/figures.*、scripts、references | 新增邊帶面積、抽樣樹、堆疊柱圖與雙線比較。支援具名集合、排班交集、時鐘軸和連續分格。改善分支標籤。 |
+| 2026-12-28 | v19 | SKILL.md、assets/figures.*、references | 新增自動回路、多選名單、線段交點、可調邊界、跨日分段人數和機率差。 |
+| 2026-12-28 | v20 | SKILL.md、assets/figures.js、scripts/check_page.py | 排班優先顯示整點，改善分支合流和曲線、尺寸標註。檢查標籤裁切及無效讀值。 |
+| 2026-12-28 | v21 | SKILL.md、assets、scripts、references | 新增箱形、區間、漏斗、經緯度及聯動圖，支援選擇性記憶與本機追問草稿。驗收增查 320px，修正隔離匯入、CSV 欄位和觸控。 |
+| 2026-12-28 | v22 | SKILL.md、assets、scripts/check_page.py、references | 支援長條極值、逐步損耗、指針鐘、多方案計價與可調投影。改善控制項名稱和文字對比檢查。 |
+| 2026-12-28 | v23 | SKILL.md、assets、scripts、references | 新增逐筆點圖、非同步請求、任務調序和等候佇列。改善密集格子觸控、窄柱選取及條外標籤檢查。 |
+| 2026-12-28 | v24 | SKILL.md、references、assets、scripts/check_page.py | 共用場景支援自適應分欄、按鍵狀態、單步復原、標尺寸與按真實座標出圖。詳細配方移到附件。 |
+| 2026-12-28 | v24a | assets/figures.js | 修正場景分欄及舊片段用 ui.layers 時的作用域。 |
+| 2026-12-28 | v25 | SKILL.md、assets | 在描述中列明何时主动附图、何时直接回答与耗时边界。隔离分栏样式并补全通用墨色。 |
+| 2026-12-28 | v25a | SKILL.md | 描述只留主动使用原则，具体场景与时间预算留在正文。 |
+| 2026-12-28 | v26 | scripts/render.py、assets、SKILL.md | 趋势和查询表直接读取 CSV，复用现有图表，支持搜索、分类筛选、排序与分页。 |
+| 2026-12-28 | v27 | assets、SKILL.md | 密集标注仅在局部横向滚动，宽表窄屏按行显示，货币符号前置。 |
+| 2026-12-28 | v28 | SKILL.md、assets、tests | 触发描述压缩到一句。修复浅色文字、表头断词和筛选状态残留。 |
+| 2026-12-28 | v30 | scripts/render.py、assets/linked、SKILL.md、references、tests | CSV 支持长表、标准输入、测量点和热图，原值与共同基准走势可切换。 |
+| 2026-12-28 | v31 | scripts/render.py、assets、SKILL.md、references、tests | 支持实际时距、断线、阈值与相对差异，修正来源参数。画布支持局部旋转、圆弧和镂空，场景可倒放。 |
+| 2026-12-28 | v32 | SKILL.md | 缩短入口，统一简体说明，将可运行的互动示例放在接口说明之前。 |
+| 2026-12-28 | v33 | assets/figures.js、scripts/check_page.py、SKILL.md、references/runtime-api.md、tests | 双杆关节、直线滑轨、切线与圆周视角。自检抽查中间姿态，忽略蒙版编号变化。 |
+| 2026-12-28 | v34 | scripts/render.py、assets/figures.js、SKILL.md、references/runtime-api.md、tests | CSV 条件筛选、显式分组聚合与比率，参数轨迹复用动点函数。 |
+| 2026-12-28 | v35 | SKILL.md、scripts/render.py、assets/figures.*、tests | 各类 CSV 视图可附结论，来源另列。精简首版步骤，核对指标和单位。 |
+| 2026-12-28 | v36 | scripts/export_png.py、scripts/run.py、SKILL.md、references/runtime-api.md、tests | 离线整页 PNG，保留组合图、表格、标题和读数。可指定视口宽度与暗色。 |
+| 2026-12-29 | v37 | assets/figures.js、scripts/check_page.py、SKILL.md、references/runtime-api.md、tests | 保留滑杆步长之间的指定停点，抽验布尔约束与切换选项后可能过期的固定说明。 |

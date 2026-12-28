@@ -1,0 +1,71 @@
+<section id="viz-explorer" data-viz-lang="/*LANG*/" class="vf">
+  <h1></h1>
+  <dash-filters></dash-filters>
+  <div id="viz-summary"></div>
+  <div id="viz-daily"></div>
+  <div><h2></h2><dash-table></dash-table></div>
+</section>
+<style>
+  #viz-explorer dash-filters:empty { display:none; }
+  #viz-explorer .vf-values { margin:0; }
+  #viz-explorer h2 { font-size:15px; margin:0 0 8px; font-weight:600; }
+  #viz-explorer .vf-line-info { gap:10px 20px; }
+  #viz-explorer .vf-line-info .vf-values { flex:0 1 auto; }
+  #viz-explorer dash-table { max-width:100%; white-space:nowrap; }
+  #viz-explorer dash-table th button { min-height:28px; }
+  #viz-explorer dash-table th, #viz-explorer dash-table td { padding-block:6px; }
+  #viz-explorer .dash-table-footer { position:sticky; left:0; }
+  #viz-explorer dash-filters select { max-width:100%; }
+  #viz-explorer dash-filters label { min-width:0; max-width:100%; }
+  @media(max-width:540px){
+    #viz-explorer { gap:14px; }
+    #viz-explorer dash-table th,#viz-explorer dash-table td { padding-inline-end:9px; font-size:12px; }
+    #viz-explorer dash-filters { gap:10px; }
+    #viz-explorer dash-filters label { flex:1 1 100px; }
+  }
+</style>
+<script id="viz-explorer-data" type="application/json">/*DATA*/null</script>
+<script type="module">
+  const cfg=JSON.parse(document.getElementById('viz-explorer-data').textContent);
+  const {data,labels,units,lang,date,trend,totals,counts,filters}=cfg;
+  const tr=(t,s,e)=>lang==='zh-Hant'?t:lang==='en'?e:s;
+  const root=document.getElementById('viz-explorer'), find=s=>root.querySelector(s);
+  const scope=find('dash-filters'), chart=find('#viz-daily'), grid=find('dash-table');
+  grid.dataset.trendColumn=String(trend);
+  const heading=find('h1');
+  heading.textContent=document.title=cfg.title||labels[trend]+tr('趨勢','趋势',' trend');
+  find('h2').textContent=tr('明細','明细','Records');
+  const cols=labels.map((label,k)=>({field:'c'+k,label:label+(units[k]?' ('+units[k]+')':''),nowrap:true,decimals:6}));
+  scope.items=filters.map(k=>({id:'c'+k,label:labels[k],options:[...new Set(data.map(r=>r[k]))]
+    .map(s=>({label:s||tr('空白','空白','Blank'),value:'v'+s}))}));
+  const ticks=[...new Set(data.map(r=>r[date]))].sort();
+  const days=[],start=Date.parse(ticks[0]),end=Date.parse(ticks.at(-1));
+  if((end-start)/86400000>10000)throw Error('Date range too large for daily intervals. Aggregate to coarser periods.');
+  for(let t=start;t<=end;t+=86400000)days.push(new Date(t).toISOString().slice(0,10));
+  const sum=(arr,k)=>{
+    let total=null;
+    for(const r of arr)if(r[k]!=null)total=(total??0)+r[k];
+    return total;
+  };
+  let active,selected=days.length-1;
+  function refresh(){
+    const rows=data.filter(r=>filters.every(k=>!scope.value['c'+k]||scope.value['c'+k]==='v'+r[k]));
+    const stats=totals.map(k=>{
+      const v=sum(rows,k);
+      return [tr('總','总','Total ')+labels[k],v==null?'—':Viz.num(v,6)+units[k]];
+    });
+    for(const k of counts)stats.push([labels[k]+tr('筆數','笔数',' count'),Viz.num(rows.filter(r=>r[k]!=null).length)]);
+    find('#viz-summary').replaceChildren(Viz.values(stats));
+    const daily=new Map();
+    for(const r of rows)if(r[trend]!=null)daily.set(r[date],(daily.get(r[date])??0)+r[trend]);
+    active?.dispose?.();
+    chart.replaceChildren();
+    active=Viz.line({axis:labels[date],labels:days,index:selected,unit:units[trend],digits:6,
+      xFormat:i=>days[i].slice(0,4)===days[0].slice(0,4)&&days[0].slice(0,4)===days.at(-1).slice(0,4)?days[i].slice(5):days[i],
+      series:[{name:tr('每日','每日','Daily ')+labels[trend],data:days.map(d=>daily.get(d)??null)}],
+      onSelect:i=>selected=i},chart);
+    grid.config={columns:cols,pageSize:8,emptyText:'—',rows:rows.map(r=>Object.fromEntries(r.map((v,k)=>['c'+k,v])))};
+  }
+  scope.addEventListener('change',refresh);
+  refresh();
+</script>

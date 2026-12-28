@@ -1,6 +1,8 @@
 # 图表选型与构图
 
-先看问题要回答什么，再选图族与实现。默认 ECharts 6.1.0（逐族 option 见 `charts-echarts.md`）；点少、结构简单的图可手写内联 SVG。先读本文件定表达，再读 `charts-echarts.md` 写代码；需要可复制配方与工作样例读 `charts-examples.md`，比较类读 `comparisons.md`，筛选控件读 `controls.md`。
+先依資料關係選擇表達。等距折線、條形、熱圖、散點、分區和流向優先用 SKILL.md 的 --kind。複雜統計圖需要 ECharts 時看 charts-echarts.md。細節依需查 charts-examples.md、comparisons.md 或 controls.md。
+
+離線統計圖、經緯度、聯動游標詳見 [analysis.md](analysis.md)。
 
 ## 选型
 

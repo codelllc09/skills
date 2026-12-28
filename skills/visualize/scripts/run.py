@@ -60,8 +60,14 @@ def main():
     png.add_argument("src")
     png.add_argument("out")
     png.add_argument("scale", nargs="?")
+    scope=png.add_mutually_exclusive_group()
+    scope.add_argument("--selector", help="CSS selector for a specific SVG")
+    scope.add_argument("--page", action="store_true", help="capture the full HTML page")
+    png.add_argument("--width", type=int, help="set the page width in CSS pixels (320 to 2560)")
+    png.add_argument("--dark", action="store_true", help="use dark mode")
     check = commands.add_parser("check", help="smoke-check a rendered HTML page (console, 360px overflow, light/dark)")
     check.add_argument("html")
+    check.add_argument("--shots", help="save viewport screenshots in a directory")
     args = parser.parse_args()
 
     python, env = prepare(args.offline)
@@ -70,10 +76,20 @@ def main():
         return 0
     if args.tool == "check":
         command = [str(CHECK_PAGE), args.html]
+        if args.shots:
+            command.extend(["--shots",args.shots])
     else:
         command = [str(EXPORT_PNG), args.src, args.out]
         if args.scale is not None:
             command.append(args.scale)
+        if args.selector:
+            command.extend(["--selector",args.selector])
+        if args.page:
+            command.append("--page")
+        if args.width is not None:
+            command.extend(["--width",str(args.width)])
+        if args.dark:
+            command.append("--dark")
     return subprocess.run([str(python), *command], env=env).returncode
 
 
