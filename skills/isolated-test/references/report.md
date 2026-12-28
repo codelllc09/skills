@@ -1,26 +1,23 @@
-# 报告模板
+# 结果报告
 
-```markdown
-## 隔离验证：<任务>
+L1/L2 支持 `--json`，标准输出保留给一个控制结果。默认输出键值和末行 `RESULT`。目标的标准输出与错误都进入 stderr。直连终端时转义控制字符，重定向保留原始字节。`logs=incomplete` 表示转发失败，不可判通过。分开保存两路，获取启动器原始退出码。不要合流后搜索 PASS，不把日志过滤器的返回码当作测试结果。
 
-- 档位：L2 bwrap（`bwrap 0.11.0`）
-- 后端：<命令 / run-l2.sh / 镜像 / VM 名>
-- 断言（含 `RESULT=PASS tier=...`）：
-  ```
-  home=/tmp  home_entries=0  home_writable=yes  host_home=<host-home>
-  workspace=present  cwd=/work  egress=blocked  bwrap=...  pid1=bwrap  rootfs=tmpfs
-  ```
-- 执行：<命令 / 脚本，产物路径>
-- 结果：<通过 / 失败 + 关键数字>
-- 限制：<未覆盖项、性能代表性、网络策略>
-- 清理：<临时目录 / 容器 / 快照已删>
-```
+| 字段 | 含义 |
+|---|---|
+| `run_id`、`platform`、`requested` | 本轮标识、平台、所选环境、网络、显示和额外挂载 |
+| `probe`、`checks` | 前置探针与观测，包括命名空间、只读输入、网络、私有显示。`egress=unknown` 不代表断网 |
+| `test_exit`、`failed_stage`、`timeout` | 业务退出码、失败阶段和超时标志。空退出码表示未取得目标结果 |
+| `limits`、`resources`、`elapsed_ms` | 初始 CPU 亲和性核数、超时和单文件上限，子进程 CPU 时间、最大单个子进程 RSS 和启动后耗时。RSS 不是整组内存峰值 |
+| `artifacts`、`cleanup` | 产物去向与本轮清理结果。`external` 仍需验证文件。`kept` 应附保留理由和回收计划 |
+| `cleanup_receipt` | 仅 `cleanup=kept` 时返回，供本任务配合 `run_id` [手动回收](verify.md)。勿贴入报告、共享日志或传给目标 |
 
-报告字段自检：档位 / 后端 / 断言（含 `RESULT`）/ 执行 / 结果 / 限制 / 清理，缺一不可。
+需留证或使用 `--keep` 时，启动前在宿主私有目录为本轮单独保存 stdout 和 stderr，非零退出也保留。目录放在项目、运行区和挂载区外。不要重定向到 `--out`，Shell 会提前创建文件，破坏空目录要求。
 
-Windows 原生：整机写 `platform=windows env=vm|hyperv|windows-sandbox`（L4 流程）；Sandboxie-Plus 或未隔离写 `platform=windows env=windows-host` 并注明。详见 [platform-windows.md](platform-windows.md)。
+参数错误可在生成记录前以 2 退出。预检失败非零，启动或边界失败通常为 125，超时 124，中断按信号返回。目标也可能返回同一个数字，结合阶段判断。缺记录或未取得退出码不判通过。`RESULT=PASS` 只覆盖启动器能观察的检查，命令必须把业务断言失败传出。
 
-## 判定
+给用户的报告只保留必要证据，不粘贴完整环境、凭据、窗口名或原始日志。
 
-- 缺档位、缺断言或缺 `RESULT` → 不算完成。
-- 后端降级或组件缺失 → 结论只能是“未完成隔离验证”，不能写“已验证”。
+- **目标与边界**　被测版本、成功条件、平台与实例、宿主准备步骤、共享网络理由和暴露面。
+- **实测**　探针来源及关键观测、成功数与总数、跳过或失败项、业务结果及必要截图。
+- **资源与收尾**　时间、资源和测量口径、产物校验与位置、清理或保留项。VM 另报恢复依据。
+- **结论**　逐项写通过、失败、未知或不适用。重要断言缺失、部分失败或清理未确认时不报整体成功。

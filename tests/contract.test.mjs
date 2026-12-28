@@ -3,202 +3,336 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { root, sh, ps1, checkDeps, cleanup, fixture, run, bashOk, psRunner } from "./helpers.mjs";
+import { root, scripts, sh, ps1, checkDeps, cleanup, fixture, run, bashOk, psRunner } from "./helpers.mjs";
 
-const shCases = [
-	["host.txt", "L1", 1],
-	["fakehome.txt", "L1", 0],
-	["host.txt", "L2", 1],
-	["bwrap.txt", "L2", 0],
-	["host.txt", "L3", 1],
-	["container.txt", "L3", 0],
-	["host.txt", "L4", 1],
-	["vm.txt", "L4", 0],
-];
+const linux = process.platform === "linux" && bashOk;
+const shell = { skip: bashOk ? false : "bash unavailable" };
+const live = { skip: linux ? false : "needs Linux + bash" };
+const psCmd = psRunner()?.cmd;
+const ps = psCmd && { cmd: psCmd, prefix: ["-NoProfile"] };
+const power = { skip: ps ? false : "PowerShell unavailable" };
+const guest = "12345678-1234-4321-9876-123456789abc";
+const secret = "SYNTHETIC_ONLY_276";
+const runL2 = path.join(scripts, "run-l2.sh");
 
-for (const [file, tier, rc] of shCases) {
-	test(`probe.sh ${file} --expect ${tier} -> rc ${rc}`, { skip: bashOk ? false : "bash not found" }, () => {
-		const r = run("bash", [sh, "--from", fixture(file), "--expect", tier]);
-		assert.equal(r.status, rc, `${r.stdout}\n${r.stderr}`);
-		assert.match(r.stdout, new RegExp(`RESULT=(PASS|FAIL) tier=${tier}`));
+function scratch(t) {
+	const base = mkdtempSync(path.join(os.tmpdir(), "iso-contract-"));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	return base;
+}
+
+function probe(file, ...args) {
+	return run("bash", [sh, "--from", fixture(file), ...args], { timeout: 3000 });
+}
+
+for (const [file, tier, rc] of [
+	["host.txt", "L1", 1], ["fakehome.txt", "L1", 0],
+	["host.txt", "L2", 1], ["bwrap.txt", "L2", 0],
+	["host.txt", "L3", 1], ["container.txt", "L3", 0],
+	["host.txt", "L4", 1], ["vm.txt", "L4", 0],
+]) {
+	test("replay " + file + " as " + tier, shell, () => {
+		const r = probe(file, "--expect", tier, ...(tier === "L4" ? ["--guest-id", guest] : []));
+		assert.equal(r.status, rc, r.stdout + r.stderr);
+		assert.match(r.stdout, /^source=replay$/m);
+		assert.ok(r.stdout.includes("RESULT=" + (rc ? "FAIL" : "PASS") + " tier=" + tier));
 	});
 }
 
-test("probe.sh emits the required keys", { skip: bashOk ? false : "bash not found" }, () => {
-	const r = run("bash", [sh, "--from", fixture("bwrap.txt")]);
-	assert.equal(r.status, 0, r.stderr);
-	for (const key of ["platform", "env", "pid1", "home", "home_entries", "home_writable", "egress", "bwrap"]) {
-		assert.match(r.stdout, new RegExp(`^${key}=`, "m"), `missing ${key}`);
+test("missing values, unknown tiers and missing replay files stop promptly", shell, () => {
+	for (const [script, ...args] of [
+		[sh, "--from"], [sh, "--workspace"], [sh, "--expect"], [sh, "--network"], [sh, "--guest-id"],
+		[sh, "--from", "--expect", "L2"], [sh, "--expect", "XX"], [sh, "--from", fixture("missing.txt")],
+		[checkDeps, "--tier"], [checkDeps, "--tier", "L9"], [runL2, "--ro"], [runL2, "--rw"],
+	]) {
+		const r = run("bash", [script, ...args], { timeout: 1800 });
+		assert.equal(r.status, 2, script + " " + args + ": " + r.stderr.slice(0, 100));
 	}
 });
 
-test("probe.sh rejects a bad tier", { skip: bashOk ? false : "bash not found" }, () => {
-	assert.equal(run("bash", [sh, "--from", fixture("host.txt"), "--expect", "XX"]).status, 2);
-});
-
-test("probe.sh --workspace reports path presence", { skip: process.platform === "win32" ? "probe.sh rejects Windows native" : bashOk ? false : "bash not found" }, () => {
-	const r = run("bash", [sh, "--workspace", root]);
-	assert.equal(r.status, 0, r.stderr);
-	assert.match(r.stdout, /^workspace=present$/m);
-	const missing = path.join(root, "no-such-iso-workspace");
-	const r2 = run("bash", [sh, "--workspace", missing]);
-	assert.equal(r2.status, 0, r2.stderr);
-	assert.match(r2.stdout, /^workspace=absent$/m);
-});
-
-test("probe.sh --expect L2 rejects host home leak", { skip: bashOk ? false : "bash not found" }, () => {
-	const dir = mkdtempSync(path.join(os.tmpdir(), "iso-contract-"));
-	try {
-		const src = readFileSync(fixture("bwrap.txt"), "utf8");
-		const bad = path.join(dir, "leak.txt");
-		writeFileSync(bad, src.replace("home=/tmp", "home=/srv/host-home") + "host_home=/srv/host-home\n");
-		const r = run("bash", [sh, "--from", bad, "--expect", "L2"]);
-		assert.equal(r.status, 1, r.stdout);
-		assert.match(r.stdout, /home differs from host FAIL/);
-		const good = path.join(dir, "good.txt");
-		writeFileSync(good, src + "host_home=/srv/host-home\n");
-		assert.equal(run("bash", [sh, "--from", good, "--expect", "L2"]).status, 0);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
+test("read-only probe never calls a public endpoint or prints ambient secrets", live, (t) => {
+	const dir = scratch(t);
+	const mark = path.join(dir, "called");
+	for (const tool of ["curl", "podman", "virsh", "docker"]) {
+		writeFileSync(path.join(dir, tool), '#!/bin/sh\ntouch "$MARK"\n', { mode: 0o755 });
 	}
-});
-
-test("probe.sh --expect L2 rejects large home and non-tmpfs root", { skip: bashOk ? false : "bash not found" }, () => {
-	const dir = mkdtempSync(path.join(os.tmpdir(), "iso-contract-"));
-	try {
-		const src = readFileSync(fixture("bwrap.txt"), "utf8");
-		const bad = path.join(dir, "bad.txt");
-		writeFileSync(bad, src.replace("home_entries=0", "home_entries=9").replace("rootfs=tmpfs", "rootfs=btrfs"));
-		const r = run("bash", [sh, "--from", bad, "--expect", "L2"]);
-		assert.equal(r.status, 1, r.stdout);
-		assert.match(r.stdout, /L2 home_entries<=5 FAIL/);
-		assert.match(r.stdout, /L2 rootfs=tmpfs FAIL/);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("probe.sh rejects a missing fixture", { skip: bashOk ? false : "bash not found" }, () => {
-	assert.equal(run("bash", [sh, "--from", fixture("nope.txt"), "--expect", "L1"]).status, 2);
-});
-
-test("check-deps.sh rejects a bad tier", { skip: bashOk ? false : "bash not found" }, () => {
-	assert.equal(run("bash", [checkDeps, "--tier", "L9"]).status, 2);
-});
-
-const skipCleanup = process.platform === "win32" ? "cleanup.sh rejects Windows native" : bashOk ? false : "bash not found";
-
-test("cleanup.sh --list prints all sections", { skip: skipCleanup }, () => {
-	const r = run("bash", [cleanup, "--list"]);
-	assert.equal(r.status, 0, r.stderr);
-	for (const section of ["dirs:", "containers:", "processes:", "snapshots:"]) {
-		assert.match(r.stdout, new RegExp(`^${section}`, "m"), `missing ${section}`);
-	}
-});
-
-test("cleanup.sh finds canonical/marked iso dirs and removes them with --rm", { skip: skipCleanup }, () => {
-	const dir = mkdtempSync(path.join(os.tmpdir(), "iso-cleanup-"));
-	const cache = path.join(dir, "cache");
-	const proj = path.join(dir, "proj");
-	try {
-		for (const d of [path.join(cache, "iso-a"), path.join(cache, "mytemp"), path.join(cache, "iso-other"), path.join(proj, ".iso")]) {
-			mkdirSync(d, { recursive: true });
-			writeFileSync(path.join(d, "f.txt"), "x");
-		}
-		writeFileSync(path.join(cache, "iso-a", ".iso-marker"), "");
-		writeFileSync(path.join(cache, "mytemp", ".iso-marker"), "");
-		const env = { PATH: process.env.PATH, HOME: dir, XDG_CACHE_HOME: cache, PWD: proj, ISO_ROOT: "" };
-		const r = run("bash", [cleanup, "--list"], { cwd: proj, env });
+	const local = path.join(dir, "probe.sh");
+	const source = readFileSync(sh, "utf8");
+	const instrumented = source.replace(/^PATH=\/usr\/bin:\/bin$/m, 'PATH="$HOME:/usr/bin:/bin"');
+	assert.notEqual(instrumented, source);
+	writeFileSync(local, instrumented);
+	const env = { PATH: dir + ":/usr/bin:/bin", HOME: dir, MARK: mark, PRIVATE_VALUE: secret };
+	for (const [p, expected] of [[root, "present"], [mark, "absent"]]) {
+		const r = run("bash", [local, "--workspace", p], { env, timeout: 3000 });
 		assert.equal(r.status, 0, r.stderr);
-		for (const name of ["iso-a", "mytemp", "iso-other", "\\.iso"]) {
-			assert.match(r.stdout, new RegExp(name), r.stdout);
-		}
-		const r2 = run("bash", [cleanup, "--rm"], { cwd: proj, env });
-		assert.equal(r2.status, 0, r2.stderr);
-		for (const d of [path.join(cache, "iso-a"), path.join(cache, "mytemp"), path.join(proj, ".iso")]) {
-			assert.equal(existsSync(d), false, `should remove ${d}`);
-		}
-		assert.equal(existsSync(path.join(cache, "iso-other")), true, "unmarked cache dir must not be removed");
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
+		assert.match(r.stdout, new RegExp("^workspace=" + expected + "$", "m"));
+		assert.match(r.stdout, /^egress=unknown$/m);
+		assert.ok(!r.stdout.includes(secret) && !r.stdout.includes(dir));
+	}
+	assert.ok(!existsSync(mark));
+});
+
+test("missing, inconsistent or writable L2 evidence cannot pass", shell, (t) => {
+	const tmp = scratch(t);
+	const file = path.join(tmp, "bad.txt");
+	const src = readFileSync(fixture("bwrap.txt"), "utf8");
+	for (const [key, value] of [
+		["platform", "windows"], ["env", "host"], ["home", ""], ["home_writable", "no"],
+		["home_private", "no"], ["env_clean", "no"], ["workspace_identity", "different"], ["workspace", "absent"], ["workspace_ro", "no"],
+		["mount_ns", "same"], ["pid_ns", "same"], ["ipc_ns", "unknown"],
+		["net_ns", "same"], ["net_ns", "unknown"], ["loopback_only", "no"], ["egress", "open"],
+	]) {
+		const bad = src.replace(new RegExp("^" + key + "=.*$", "m"), key + "=" + value);
+		assert.notEqual(bad, src, "field not covered: " + key);
+		writeFileSync(file, bad);
+		const r = run("bash", [sh, "--from", file, "--expect", "L2"]);
+		assert.equal(r.status, 1, key + "\n" + r.stdout + r.stderr);
+	}
+	const home = src.match(/^home=(.+)$/m)[1];
+	for (const [host, code] of [[home, 1], ["/distinct-host-home", 0]]) {
+		writeFileSync(file, src.trimEnd() + "\nhost_home=" + host + "\n");
+		const r = run("bash", [sh, "--from", file, "--expect", "L2"]);
+		assert.equal(r.status, code, r.stdout + r.stderr);
+		if (code) assert.match(r.stdout, /home differs from host FAIL/);
+	}
+	writeFileSync(file, src.replace("home_entries=0", "home_entries=99").replace("rootfs=tmpfs", "rootfs=overlay"));
+	assert.equal(run("bash", [sh, "--from", file, "--expect", "L2"]).status, 0);
+});
+
+test("host network requires matching evidence, never an egress skip", shell, (t) => {
+	const file = path.join(scratch(t), "host-net.txt");
+	const src = readFileSync(fixture("bwrap.txt"), "utf8");
+	writeFileSync(file, src.replace("net_ns=different", "net_ns=same")
+		.replace("loopback_only=yes", "loopback_only=no").replace("egress=blocked", "egress=unknown"));
+	assert.equal(run("bash", [sh, "--from", file, "--expect", "L2"]).status, 1);
+	for (const args of [["--network", "host"], ["--allow-net"]]) {
+		const r = run("bash", [sh, "--from", file, "--expect", "L2", ...args]);
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.doesNotMatch(r.stdout, /egress=blocked| skip /);
+		assert.equal(probe("bwrap.txt", "--expect", "L2", ...args).status, 1);
 	}
 });
 
-test("cleanup.sh --rm protects protected paths, skips symlinks and finds depth-3 markers", { skip: skipCleanup }, () => {
-	const dir = mkdtempSync(path.join(os.tmpdir(), "iso-cleanup-safe-"));
-	const home = path.join(dir, "home");
+test("nested policy must be verified separately and guest identity must match", shell, () => {
+	assert.equal(probe("container.txt", "--expect", "L3", "--require-nested").status, 1);
+	assert.equal(probe("vm.txt", "--expect", "L4").status, 1);
+	assert.equal(probe("vm.txt", "--expect", "L4", "--guest-id", guest.replace("abc", "def")).status, 1);
+	assert.equal(probe("vm.txt", "--expect", "L4", "--guest-id", guest, "--network", "isolated").status, 1);
+});
+
+test("cleanup never infers ownership from standard paths, markers or user IDs", live, (t) => {
+	const dir = scratch(t);
 	const cache = path.join(dir, "cache");
-	const proj = path.join(dir, "proj");
-	const shared = path.join(dir, "shared");
-	const deep = path.join(cache, "root", "run.1");
-	try {
-		for (const d of [home, cache, proj, shared, deep]) mkdirSync(d, { recursive: true });
-		for (const d of [home, cache, shared, deep]) writeFileSync(path.join(d, "keep.txt"), "x");
-		writeFileSync(path.join(cache, ".iso-marker"), "");
-		symlinkSync(shared, path.join(cache, "iso-link"));
-		const base = { PATH: process.env.PATH, HOME: home, XDG_CACHE_HOME: cache, PWD: proj };
-		for (const root of [home + "/", cache + "/", shared]) {
-			const r = run("bash", [cleanup, "--rm"], { cwd: proj, env: { ...base, ISO_ROOT: root } });
-			assert.equal(r.status, 0, r.stderr);
-			assert.equal(existsSync(path.join(home, "keep.txt")), true, `home survived ISO_ROOT=${root}`);
-			assert.equal(existsSync(path.join(cache, "keep.txt")), true, `cache survived ISO_ROOT=${root}`);
-			assert.equal(existsSync(path.join(shared, "keep.txt")), true, `unmarked ISO_ROOT survived ${root}`);
-		}
-		writeFileSync(path.join(deep, ".iso-marker"), "");
-		const listed = run("bash", [cleanup, "--list"], { cwd: proj, env: { ...base, ISO_ROOT: "" } });
-		assert.match(listed.stdout, /root\/run\.1/, listed.stdout);
-		const removed = run("bash", [cleanup, "--rm"], { cwd: proj, env: { ...base, ISO_ROOT: "" } });
-		assert.equal(removed.status, 0, removed.stderr);
-		assert.equal(existsSync(deep), false, "depth-3 marked run dir removed");
-		assert.equal(existsSync(path.join(cache, "root")), true, "unmarked parent kept");
-		assert.equal(existsSync(shared), true, "symlink target kept");
-		assert.equal(existsSync(path.join(cache, "iso-link")), true, "symlink itself kept");
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
+	const cwd = path.join(dir, "project");
+	const folders = [path.join(cwd, ".iso"), path.join(cache, "iso"), path.join(cache, "pi-iso"),
+		path.join(cache, "iso-task"), path.join(cache, "shared", "marked")];
+	for (const d of folders) {
+		mkdirSync(d, { recursive: true });
+		writeFileSync(path.join(d, "delivery.png"), "keep");
+		if (d.includes("task") || d.includes("marked")) writeFileSync(path.join(d, ".iso-marker"), "");
 	}
+	const env = { HOME: dir, PATH: "/usr/bin:/bin", XDG_CACHE_HOME: cache, ISO_ROOT: path.join(dir, "private") };
+	const listed = run("bash", [cleanup, "--list"], { cwd, env });
+	assert.equal(listed.status, 0, listed.stderr);
+	assert.match(listed.stdout, /legacy/);
+	assert.doesNotMatch(listed.stdout, /processes:|snapshots:|containers:/);
+	for (const args of [["--rm"], ["--rm", "run." + "1".repeat(32)], ["--list", "--rm", "bad", "0".repeat(32)]]) {
+		const r = run("bash", [cleanup, ...args], { cwd, env });
+		assert.equal(r.status, 2, r.stdout + r.stderr);
+	}
+	for (const invalid of ["../project", folders[0], ".", ...folders.slice(1)]) {
+		const r = run("bash", [cleanup, "--rm", invalid, "0".repeat(32)], { cwd, env });
+		assert.equal(r.status, 2, r.stdout + r.stderr);
+		assert.match(r.stderr, /matching cleanup_receipt/);
+	}
+	for (const d of folders) assert.ok(existsSync(path.join(d, "delivery.png")), d);
+	assert.ok(!existsSync(env.ISO_ROOT), "listing must not create directories");
 });
 
-const psCases = [
-	["windows-host.txt", "windows-host", 0],
-	["windows-host.txt", "L4", 1],
-	["windows-host.txt", "L1", 1],
-	["windows-sandbox.txt", "windows-sandbox", 0],
-	["windows-sandbox.txt", "L4", 0],
-	["windows-host.txt", "L2", 1],
-];
+test("invalid requests never create host paths or follow links", live, (t) => {
+	const dir = scratch(t);
+	const cwd = path.join(dir, "project");
+	const root = path.join(dir, "store");
+	const victim = path.join(dir, "other");
+	const link = path.join(dir, "alias");
+	for (const d of [cwd, victim]) mkdirSync(d);
+	symlinkSync(victim, link);
+	symlinkSync(victim, path.join(cwd, ".iso"));
+	const env = { HOME: dir, PATH: "/usr/bin:/bin", ISO_ROOT: root };
+	for (const args of [
+		["--no-probe"], ["--ro", path.join(dir, "absent")], ["--rw", cwd], ["--rw", dir],
+		["--rw", path.join(dir, "missing")], ["--rw", link], ["--ro", "/run"], ["--ro", "/"],
+		["--network", "bad"], ["--network", "isolated", "--share-net"], ["--inherit-proxy"],
+		["--timeout", "0"], ["--network", "host", "--display", "x11"],
+	]) {
+		const r = run("bash", [runL2, ...args, "--", "/bin/true"], { cwd, env, timeout: 3000 });
+		assert.equal(r.status, 2, args + ": " + r.stderr);
+	}
+	assert.ok(!existsSync(root) && !existsSync(path.join(dir, "missing")));
+	const bad = { ...env, ISO_ROOT: path.join(link, "jobs") };
+	assert.equal(run("bash", [runL2, "--", "/bin/true"], { cwd, env: bad }).status, 2);
+	assert.ok(!existsSync(path.join(victim, "jobs")));
+});
 
-const ps = psRunner();
-for (const [file, tier, rc] of psCases) {
-	test(`probe.ps1 ${file} -Expect ${tier} -> rc ${rc}`, { skip: ps ? false : "PowerShell not found" }, () => {
-		const r = run(ps.cmd, [...ps.prefix, "-File", ps1, "-From", fixture(file), "-Expect", tier]);
-		assert.equal(r.status, rc, `${r.stdout}\n${r.stderr}`);
-		assert.match(r.stdout, new RegExp(`RESULT=(PASS|FAIL) tier=${tier}`));
+for (const [file, tier, rc] of [
+	["windows-host.txt", "windows-host", 0], ["windows-host.txt", "L4", 1],
+	["windows-host.txt", "L1", 1], ["windows-host.txt", "L2", 1],
+	["windows-sandbox.txt", "windows-sandbox", 0], ["windows-sandbox.txt", "L4", 0],
+]) {
+	test("PowerShell replay " + file + " as " + tier, power, () => {
+		const args = [...ps.prefix, "-File", ps1, "-From", fixture(file), "-Expect", tier];
+		if (tier !== "windows-host") args.push("-GuestId", guest);
+		const r = run(ps.cmd, args);
+		assert.equal(r.status, rc, r.stdout + r.stderr);
+		assert.match(r.stdout, /^source=replay$/m);
+		assert.ok(r.stdout.includes("RESULT=" + (rc ? "FAIL" : "PASS") + " tier=" + tier));
 	});
 }
 
-test("probe.sh rejects Windows-native live probe", { skip: process.platform !== "win32" ? "windows only" : bashOk ? false : "bash not found" }, () => {
-	const r = run("bash", [sh]);
-	assert.equal(r.status, 2, r.stdout + r.stderr);
-	assert.match(r.stderr, /probe\.ps1/);
+test("PowerShell rejects mismatched platforms, missing identity and invalid tiers", power, (t) => {
+	const from = path.join(scratch(t), "wrong-platform.txt");
+	writeFileSync(from, readFileSync(fixture("windows-host.txt"), "utf8").replace("platform=windows", "platform=linux"));
+	const check = (...args) => run(ps.cmd, [...ps.prefix, "-File", ps1, ...args]);
+	assert.equal(check("-From", from, "-Expect", "windows-host").status, 1);
+	assert.equal(check("-From", fixture("windows-sandbox.txt"), "-Expect", "L4").status, 1);
+	assert.equal(check("-From", fixture("windows-host.txt"), "-Expect", "XX").status, 2);
+	if (process.platform !== "win32") {
+		const r = check("-Expect", "windows-host");
+		assert.equal(r.status, 2, r.stdout + r.stderr);
+		assert.doesNotMatch(r.stdout, /RESULT=PASS/);
+	}
 });
 
-test("check-deps.sh marks Windows-native tiers unsupported", { skip: process.platform !== "win32" ? "windows only" : bashOk ? false : "bash not found" }, () => {
+test("Git Bash refuses native Windows execution", { skip: process.platform !== "win32" || !bashOk }, () => {
+	assert.equal(run("bash", [sh]).status, 2);
 	const r = run("bash", [checkDeps, "--tier", "L1"]);
 	assert.equal(r.status, 1, r.stdout + r.stderr);
-	assert.match(r.stdout, /platform=windows/);
 	assert.match(r.stdout, /L1=unsupported:windows-native/);
-	const r2 = run("bash", [checkDeps]);
-	assert.equal(r2.status, 0, r2.stderr);
-	assert.match(r2.stdout, /L1=unsupported:windows-native/);
+	assert.equal(run("bash", [checkDeps]).status, 0);
 });
 
-test("probe.ps1 rejects a bad tier", { skip: ps ? false : "PowerShell not found" }, () => {
-	assert.equal(run(ps.cmd, [...ps.prefix, "-File", ps1, "-From", fixture("windows-host.txt"), "-Expect", "XX"]).status, 2);
+test("PowerShell recognizes a bound generic VM without emitting identifiers or paths", power, (t) => {
+	const from = path.join(scratch(t), "vm.txt");
+	const check = (...args) => run(ps.cmd, [...ps.prefix, "-File", ps1, "-From", from, "-Expect", "vm", ...args]);
+	const saved = readFileSync(fixture("windows-sandbox.txt"), "utf8").replace("env=windows-sandbox", "env=vm");
+	writeFileSync(from, saved);
+	const r = check("-GuestId", guest.toUpperCase());
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	assert.match(r.stdout, /RESULT=PASS tier=vm/);
+	assert.doesNotMatch(r.stdout, /Users|WDAG|12345678|guest_id/i);
+	assert.equal(check("-GuestId", guest.slice(0, -1) + "0").status, 1);
+	writeFileSync(from, saved + "\nenv=vm\n");
+	assert.equal(check("-GuestId", guest).status, 2);
 });
 
-test("probe.ps1 -Workspace asserts workspace=present", { skip: ps ? false : "PowerShell not found" }, () => {
-	const r = run(ps.cmd, [...ps.prefix, "-File", ps1, "-From", fixture("windows-host.txt"), "-Expect", "windows-host", "-Workspace", "C:\\work"]);
-	assert.equal(r.status, 1, r.stdout + r.stderr);
-	assert.match(r.stdout, /RESULT=FAIL tier=windows-host/);
+test("container private networking and nested tools need independent evidence", shell, (t) => {
+	const file = path.join(scratch(t), "container.txt");
+	const base = readFileSync(fixture("container.txt"), "utf8");
+	const check = (...args) => run("bash", [sh, "--expect", "L3", "--from", file, ...args]);
+	const privateNet = base.replace("loopback_only=yes", "loopback_only=no").replace("egress=blocked", "egress=unknown");
+	writeFileSync(file, privateNet);
+	assert.equal(check().status, 1);
+	assert.equal(check("--network", "host").status, 1);
+	assert.equal(check("--network", "private").status, 0);
+	writeFileSync(file, base.replace(/^(socat|rg|bwrap)=.*/gm, "$1=present").replace(/^nested=.*/m, "") + "\nrg=present\nnested=verified\n");
+	const r = check("--require-nested");
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test("dependency inventory contacts only the explicitly selected local runtime", live, (t) => {
+	const dir = scratch(t);
+	const mark = path.join(dir, "events");
+	const env = { HOME: dir, PATH: dir + ":/usr/bin:/bin", MARK: mark, DOCKER_HOST: "tcp://invalid.invalid" };
+	for (const tool of ["podman", "docker", "virsh"]) {
+		writeFileSync(path.join(dir, tool), '#!/bin/sh\necho "${0##*/} $*" >> "$MARK"\nexit 1\n', { mode: 0o755 });
+	}
+	// Use a private copy whose trusted PATH is the fixture. Never contact real services.
+	const inventory = path.join(dir, "check.sh");
+	writeFileSync(inventory, readFileSync(checkDeps, "utf8").replace(/^PATH=\/usr\/bin:\/bin$/m, 'PATH="$HOME:/usr/bin:/bin"'));
+	assert.match(readFileSync(inventory, "utf8"), /^PATH="\$HOME:\/usr\/bin:\/bin"$/m);
+	const check = (...args) => run("/bin/bash", [inventory, ...args], { env, timeout: 8000 });
+	assert.equal(check().status, 0);
+	assert.match(check("--tier", "L4").stdout, /L4=ok:installed/);
+	assert.equal(check("--connect").status, 2);
+	assert.equal(check("--tier", "L3", "--connect").status, 2);
+	assert.ok(!existsSync(mark));
+	for (const backend of ["podman", "docker"]) {
+		assert.equal(check("--tier", "L3", "--connect", "--backend", backend).status, 1);
+	}
+	assert.equal(check("--tier", "L4", "--connect").status, 1);
+	assert.deepEqual(readFileSync(mark, "utf8").trim().split("\n"), [
+		"podman --remote=false info", "docker --host unix:///var/run/docker.sock system info",
+		"virsh --readonly -c qemu:///session list --all",
+	]);
+});
+
+test("ambiguous network flags never launch or relax the requested scope", live, (t) => {
+	const dir = scratch(t);
+	for (const args of [["--network", "isolated", "--network", "host"], ["--network=isolated", "--network=host"]]) {
+		assert.equal(run("bash", [checkDeps, "--tier", "L2", ...args], { cwd: dir }).status, 2);
+		assert.equal(run("bash", [runL2, ...args, "--", "true"], {
+			cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin", ISO_ROOT: path.join(dir, "runs") },
+		}).status, 2);
+	}
+});
+
+test("L3 cannot pass with host IPC, PID or mount namespaces", shell, (t) => {
+	const file = path.join(scratch(t), "shared.txt");
+	const base = readFileSync(fixture("container.txt"), "utf8");
+	for (const key of ["mount_ns", "pid_ns", "ipc_ns"]) {
+		writeFileSync(file, base.replace(key + "=different", key + "=same"));
+		const r = run("bash", [sh, "--from", file, "--expect", "L3"]);
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+	}
+});
+
+test("PowerShell retains the original workspace diagnostic for callers", power, () => {
+	const r = run(ps.cmd, [...ps.prefix, "-File", ps1, "-From", fixture("windows-host.txt"),
+		"-Expect", "windows-host", "-Workspace", "C:\\work"]);
+	assert.equal(r.status, 1);
 	assert.match(r.stdout, /workspace=present FAIL/);
+});
+
+test("PowerShell replay accepts only local filesystem inputs", power, (t) => {
+	const read = file => run(ps.cmd, [...ps.prefix, "-File", ps1, "-From", file], {
+		env: { ...process.env, ISO_LOCAL_FIXTURE: "platform=windows" }, timeout: 5000,
+	});
+	assert.equal(read("Env:ISO_LOCAL_FIXTURE").status, 2);
+	if (process.platform === "linux") {
+		const name = path.join(scratch(t), "alias");
+		symlinkSync(path.dirname(fixture("windows-host.txt")), name);
+		assert.equal(read(path.join(name, "windows-host.txt")).status, 2);
+	}
+});
+
+test("L3 replay rejects an unbound or mismatched workspace", shell, (t) => {
+	const file = path.join(scratch(t), "workspace.txt");
+	const src = readFileSync(fixture("container.txt"), "utf8").replace(/^workspace_identity=.*$/m, "");
+	for (const id of ["", "workspace_identity=different"]) {
+		writeFileSync(file, src.trimEnd() + "\n" + id + "\n");
+		const r = run("bash", [sh, "--from", file, "--expect", "L3"]);
+		assert.equal(r.status, 1, r.stdout);
+		assert.match(r.stdout, /workspace_identity=same FAIL/);
+	}
+});
+
+test("failed home evidence cannot turn into PASS after path redaction", shell, (t) => {
+	const file = path.join(scratch(t), "redacted.txt");
+	const input = readFileSync(fixture("bwrap.txt"), "utf8");
+	const check = () => run("bash", [sh, "--from", file, "--expect", "L2"]);
+	writeFileSync(file, input.trimEnd() + "\nhost_home=" + input.match(/^home=(.+)$/m)[1] + "\n");
+	const bad = check();
+	assert.equal(bad.status, 1);
+	writeFileSync(file, bad.stdout);
+	assert.equal(check().status, 1);
+});
+
+test("probe rejects repeated identity and evidence selectors", shell, () => {
+	for (const extra of [
+		["--guest-id", guest.replace("abc", "def"), "--guest-id", guest],
+		["--workspace", "/first", "--workspace", "/second"],
+		["--from", fixture("host.txt")],
+	]) {
+		assert.equal(probe("vm.txt", "--expect", "L4", ...extra).status, 2, String(extra));
+	}
 });

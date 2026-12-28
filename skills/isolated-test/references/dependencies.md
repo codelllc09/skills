@@ -1,64 +1,27 @@
-# 依赖
+# 依赖与资源
 
-skill 本体无依赖：Markdown + POSIX bash 脚本。
-
-## 分档
-
-| 档 | 必需 | 可选 | 自检 |
-|---|---|---|---|
-| L1 | `bash`、`env`、`mktemp`、`find` | 被测工具链（git/npm/uv…） | `command -v env mktemp find` |
-| L2 | `bubblewrap` ≥ 0.8 | `Xvfb`（X11）或 `weston`（Wayland）、`mesa-utils` | `bwrap --version` |
-| L3 | `podman` ≥ 4（或 docker） | 本地镜像、`skopeo`（离线搬运） | `podman info` |
-| L4 | `libvirt` + `qemu-kvm`、`virsh` | `virt-install`、`cloud-init`、guest agent | `virsh version` + `guest-ping` |
-| probe.sh | `bash`、`find`、`cat`、`curl` | `bwrap`/`socat`/`podman`/`virsh` | `bash scripts/probe.sh` |
-
-`probe.sh` 对缺失工具降级为 `absent`/`unknown`，不中断。
-
-## 工具箱
-
-| 脚本 | 用途 |
-|---|---|
-| `scripts/check-deps.sh` | 选档前检查；`--tier` 单档非零退出 |
-| `scripts/run-l2.sh` | L2 执行封装：bwrap 挂载 + 只读源码 + run 目录 + 自动 probe |
-| `scripts/probe.sh --expect <档> [--workspace <path>]` | 进入后断言，失败非零 |
-| `scripts/probe.ps1 -Expect <env>` | Windows 原生：无需额外依赖（PS 5.1 自带） |
-| `scripts/cleanup.sh --list` | 收尾列残留；`--rm` 只删带 `.iso-marker` 的目录或 `$PWD/.iso` / `~/.cache/iso` |
-| `tests/`（`npm test`） | 夹具契约 + L1/L2 活体；L3 需 `ISO_TEST_IMAGE` |
-
-## 安装
-
-Fedora：
+从受信任的 Shell 启动。宿主脚本用系统工具，项目工具只供目标程序选择。以本机版本、帮助和最小运行结果为准。同机不同外层沙箱的能力可能不同。
 
 ```bash
-sudo dnf install bubblewrap socat podman libvirt qemu-kvm virt-install xorg-x11-server-Xvfb
+bash "$S/scripts/check-deps.sh"
+bash "$S/scripts/check-deps.sh" --tier L2 --network isolated
 ```
 
-Debian/Ubuntu：
+无参数列清单，某档缺失不影响清单退出码。指定 `--tier` 时检查该档。参数错误返回 2，不可用返回 1。默认不联系 Podman、Docker 或 libvirt，不探公网。
 
-```bash
-sudo apt install bubblewrap socat podman libvirt-daemon-system qemu-system-x86 xvfb
-```
-
-Wayland headless 另装 `weston`。
-
-## 与 pi 扩展的关系
-
-| 扩展 | 额外依赖 |
+| 场景 | 需要与检查 |
 |---|---|
-| `pi-sandbox` / `pi-permission-modes` / `sandbox-runtime` | `bwrap` + `socat` + `rg`（ripgrep） |
-| `pi-enclave` / `pi-gondolin-mount` / `@khimaros/pi-sandbox` | Node ≥ 23.6、QEMU、Gondolin 镜像 |
-| `pi-container-sandbox` / `pi-sandbox-docker` | 容器运行时 + 镜像 |
+| L1/L2 | Linux 或 WSL2、Bash、GNU 常用工具、`/usr/bin/python3` ≥3.9 标准库、procfs、可用私有目录。运行器和清理使用 Python 的目录 FD、文件锁、进程回收与 JSON，无需安装包 |
+| L2 | bubblewrap、timeout。预检尝试短命命名空间。需要同网就明确带 `--network host`。真实启动还需状态 FD、保活锁、私有 PID、IPC、挂载和相符的网络证据。只读输入需 `--ro-bind-fd`，外部写目录需 `--bind-fd` |
+| 独立显示 | 对 L2 加 `--display x11`、`wayland` 或 `nested`。仅预查程序。显示认证、合成器往返、控件或截图需进入实例验证，见 [GUI](gui.md) |
+| L3 | 逐个列出容器客户端。仅获准后用 `--tier L3 --connect --backend podman` 查询本地 Podman，或用 `--backend docker` 查询本机 `/var/run/docker.sock`。只联系指定后端，可能初始化服务 |
+| L4 | 默认仅查 virsh。`--tier L4 --connect` 只读查询用户会话，可能激活服务，先确认范围。连通不代表有可用或获准的机器 |
 
-容器内缺 `bwrap`/`socat` 时 `sandbox-runtime` 静默关闭——见 [verify.md](verify.md)。
+`unusable:network-namespace` 提示外层可能限制网络命名空间。其他失败按实际错误核对用户命名空间、容器策略、AppArmor、SELinux、工具选项及挂载权限。禁止为了过检自动共享网络、提权、关闭策略、安装软件或修改系统设置。
 
-## 平台
+## 预算
 
-- Linux / WSL：`scripts/*.sh` 直接可用。
-- Windows 原生：用 PowerShell；本 skill 暂不提供原生隔离脚本，见 [platform-windows.md](platform-windows.md)。
-- WSL2 需要发行版与 `bubblewrap`/`podman`；`/mnt/c` IO 慢，重活放 WSL 内部路径。
-
-## 权限
-
-- L2：非特权 user namespace（Fedora 默认开启；Debian 需 `kernel.unprivileged_userns_clone=1`）。
-- L3：rootless podman 需 `/run/user/<uid>` 可写；SELinux 主机挂载加 `--security-opt label=disable`（或 `:Z`）。
-- L4：优先能连 `qemu:///session`（`qemu:///system` 可能触发 Polkit 授权弹窗）。
+- 先看 `nproc`、`free -m`、`df -Th` 和当前负载，计入并发、浏览器子进程、来宾配置上限及宿主开销。遵守用户的资源红线，超预算就降载或等待。
+- L1/L2 默认在 `$XDG_CACHE_HOME/isolated-test`，未设置时用 `$HOME/.cache/isolated-test`。`ISO_ROOT` 可指定其父目录，必须是绝对物理路径，清理时沿用。选私有、本地、有余量的磁盘，避开项目树、同步盘、共享写目录和 tmpfs。
+- 项目、交付目录和运行区彼此独立，含绑定挂载别名。挂载源或登记路径中的 `run.` 加 32 位小写十六进制及对应 `.json` 名称保留给运行器。不要移动、替换或挂载运行目录。挂载检查只覆盖当前命名空间，跨实例使用须另验占用。
+- 保留测试需记录大小与期限。CPU 亲和性、单文件限制和超时无法替代硬配额。需硬限制时使用已配置的 cgroup 或容器并核验实际生效值，不改宿主策略。

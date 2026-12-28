@@ -1,24 +1,21 @@
-# 实测记录
+# 验证范围
 
-环境：Fedora 45，内核 7.3.6，8 核 / 15 GB；bubblewrap 0.13.1、socat、podman 6.2.0、libvirt 12.6.0。日期 2026-11-29。
+2026-12-28，Fedora 45、Linux 7.3.6、8 逻辑 CPU、15,424 MiB RAM。下表是指定版本与合成用例的结果，换机器或实例仍须重验。
 
-| 档 | 用例 | 结果 |
-|---|---|---|
-| L1 | 假 HOME + `env -i`，写入文件并跑 probe | `HOME_ISOLATED`；`home_entries≤2`；写入落在假 HOME |
-| L2 | bwrap 绑 cwd，跑 probe、写 cwd、写 `/usr`、看 GPU（2026-11-29 旧模板） | `pid1=bwrap`、`egress=blocked`、`/usr` 只读、`renderD128` 可见、cwd 可写 |
-| L2 | 2026-12-24：`run-l2.sh` 只读源码 + 可写 run 目录 | `RESULT=PASS`；写 cwd 失败、写 run 目录成功、`home != host_home` 通过 |
-| L3 | podman + 基础镜像，断网 + cap-drop，跑 probe | `pid1=bash`、`egress=blocked`、`rootfs=overlay`；`bwrap/socat` 缺失，触发硬检查 |
-| L3 | SELinux 主机直接挂载目录 | `Permission denied`；加 `--security-opt label=disable` 后正常 |
-| L4 | `virsh list` + `guest-ping` + `guest-exec` 只读命令 | 内核 6.18.64 与宿主不同；`egress=blocked`；guest-exec 以 root 运行 |
-| 工具 | `check-deps.sh` / `probe --expect` / `cleanup --list` | 四档依赖检测通过；L1/L2/L3 断言 `PASS`，错误档位 `rc=1`；cleanup 无残留 |
-| 平台识别 | 宿主 / bwrap / 容器 | `env=host` / `env=bwrap` / `env=container`，L2/L3 断言按 `env` 判定 |
-| Windows | Windows 11 家庭版，PS 5.1 + 7.6.5 | `env=windows-host`；`sandbox/hyperv=unavailable`；`wsl=ok:2`；`windows-host` PASS，`L4/L2/L1` 按预期 FAIL，坏档位 rc=2 |
-| Windows | 2026-12-24 Windows 原生实机（Git Bash + Node 22.20） | `npm run check`：79 tests（39 pass / 40 skip / 0 fail）；`cleanup.sh`/`probe.sh` 在 Git Bash 按预期 rc=2；`probe.ps1` live PASS |
-| 测试套件 | `npm test`（node:test，79 例；2026-12-24：74 pass / 5 skip / 0 fail） | 契约夹具全绿；L1/L2 真跑（含 `run-l2.sh`）；L3 需 `ISO_TEST_IMAGE`；Windows 实机用例在 CI 跑 |
+| 环境 | 本轮验证 |
+|---|---|
+| L1/L2，Bash 5.3.15、Python 3.15.2、bubblewrap 0.13.1 | 私有目录、环境、只读源码、额外挂载、显式工具路径、终端名称、管道与二进制输入、退出码、超时、并发、终止、强杀后无回执保留。拒绝重复删除参数、缺失或错配回执、跨登记区占用、路径替换、交付目录移位、活动任务、输入 socket、非空写目录。验证忽略子进程信号、日志转发、登记短写、终端转义。目标不可通过普通输出伪造结果 |
+| 挂载与回收 | 拒绝通过绑定别名或换名登记根写入其他任务、经输入子挂载读取保留文件。有挂载指向任务内容时拒绝回收。缺少 procfs 不把已有登记误报为空 |
+| 网络 | 断网时同实例回环互通、外层服务不可达。显式同网时与实际宿主 netns、解析文件和证书包相符。回环 HTTPS 拒绝未受信证书，显式信任临时证书后响应正确。代理按需继承。未验证公网、VPN 或用户凭据 |
+| 交互 | tmux 3.8 定向输入和关闭。Chromium Headless Shell 156.0.8078.4 经 Playwright 验本地表单、Context 和截图。Xvfb 21.1.26 验授权拒绝、真实按键、滚动、点击和截图。Weston 15.0.1 + AT-SPI 2.62.2 验同名双表单、过期进程和控件拒绝。嵌套 Weston 验截图。显示连接丢失和动作超时分别拒绝 |
+| L3，rootless Podman 6.2.0 | 本地 Fedora 44 镜像、无网、只读输入身份、管道错误与退出码、1 CPU、384 MiB、96 进程、实例退出后不存在。此镜像不满足额外嵌套防护 |
+| 文件和磁盘 | ImageMagick 7.1.2-36 检出不完整 PNG 与非预期纯色。QEMU 11.1.3 在 1 MiB 合成原盘上验证差分写入、旧盘不一致、新盘一致。未启动 VM |
+| 平台 | PowerShell 7.7.0 在 Linux 上回放覆盖来宾身份、错平台与工作目录。未运行真实 Windows 或 Windows 来宾 |
 
-未覆盖：WSL 内实测；Windows Sandbox / Hyper-V / VirtualBox / VMware / Sandboxie-Plus 环境（测试机为家庭版）；L4 快照/回滚与 GUI 验证（避免扰动既有测试机）；L3 正向路径（镜像内装 bwrap）未测：容器内嵌套 bwrap 需额外 seccomp/userns 权限；macOS 后端未测。
+一次整仓回归出现并发 Wayland 间歇失败，未确认唯一根因。细分拒绝原因、调整控件就绪等待后重复实测。GTK 文件门户有告警，文件选择器未验证。焦点采样仅能说明采样时刻。
 
-## 结论
+## 历史与缺口
 
-- 四档在当前机器上均可启动（L4 只测通道）。
-- 两处由实测补进文档：SELinux 挂载要 `--security-opt label=disable`；基础镜像普遍缺 `bwrap/socat`，必须按硬检查停止。
+2026-11-29 至 12-24 的旧版记录包括 Linux 四档基础试验、Windows 11 Home 上 PowerShell 5.1/7 及 Git Bash。后续历史会话还涉及 QGA、来宾桌面、分块截图与快照操作，缺恢复后数据哨兵和业务复验。旧结果不能证明本版在这些机器可用。
+
+待验证 Ubuntu、Debian、WSL2、Windows 原生及来宾、macOS、Docker、L3 私有网络与嵌套防护正例、真实 L4 身份与恢复、GPU、完整桌面和长时泄漏。不要直接套用旧版可写源码、自动 GPU 或关闭 SELinux 的做法。

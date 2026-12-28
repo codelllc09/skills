@@ -22,3 +22,4 @@ sandbox=enabled
 hyperv=unavailable
 egress=blocked
 bwrap=absent
+guest_id=12345678-1234-4321-9876-123456789abc

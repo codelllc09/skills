@@ -1,260 +1,259 @@
-#!/usr/bin/env bash
-# 隔离探针：只读。默认打印 key=value；--expect 档位时断言，失败非零退出。
-# 用法: probe.sh [--expect L1|L2|L3|L4] [--allow-net] [--workspace <path>] [--from <file>]
-# --from 读取已保存的探针输出，只跑断言（用于确定性测试）。
-set -u
+#!/bin/bash
+# Usage: probe.sh [--expect L1|L2|L3|L4] [--workspace DIR] [--from FILE]
+#   [--network isolated|private|host] [--require-nested] [--guest-id UUID]
+# Only the trusted launcher supplies ISO_PARENT_* before starting the target.
+set -uo pipefail
+PATH=/usr/bin:/bin
 
-EXPECT=""
-ALLOW_NET=0
-FROM=""
-WORKSPACE_ARG=""
-while [ $# -gt 0 ]; do
+usage() { sed -n '2,4p' "$0"; }
+invalid() { echo "invalid or missing argument: $1" >&2; exit 2; }
+tier= net= from= workspace= guest= nested=0
+while (($#)); do
 	case "$1" in
-		--expect) EXPECT=${2:-}; shift 2 ;;
-		--allow-net) ALLOW_NET=1; shift ;;
-		--workspace) WORKSPACE_ARG=${2:-}; shift 2 ;;
-		--from) FROM=${2:-}; shift 2 ;;
-		-h|--help) sed -n '2,4p' "$0"; exit 0 ;;
-		*) echo "unknown: $1" >&2; exit 2 ;;
+		--expect|--workspace|--from|--guest-id|--network)
+			[[ -n ${2:-} && $2 != -* ]] || invalid "$1"
+			case "$1" in
+				--expect) [[ -z $tier ]] || invalid "$1"; tier=$2 ;;
+				--workspace) [[ -z $workspace ]] || invalid "$1"; workspace=$2 ;;
+				--from) [[ -z $from ]] || invalid "$1"; from=$2 ;;
+				--guest-id) [[ -z $guest ]] || invalid "$1"; guest=${2,,} ;;
+				--network) [[ -z $net ]] || invalid "$1"; net=$2 ;;
+			esac
+			shift 2 ;;
+		--allow-net) [[ -z $net ]] || invalid "$1"; net=host; shift ;;
+		--require-nested) nested=1; shift ;;
+		--help|-h) usage; exit 0 ;;
+		*) invalid "$1" ;;
 	esac
 done
-case "$EXPECT" in ""|L1|L2|L3|L4) ;; *) echo "bad tier: $EXPECT" >&2; exit 2 ;; esac
-
-emit() { printf '%s=%s\n' "$1" "$2"; }
-
-if [ -n "$FROM" ]; then
-	if [ ! -r "$FROM" ]; then
-		echo "cannot read: $FROM" >&2
-		exit 2
-	fi
-	TIME=""; PLATFORM=""; KERNEL=""; KREL=""; USER_V=""; HOME_V=""; HOME_ENTRIES=""; HOME_WRITABLE=""
-	CWD=""; WORKSPACE=""; PID1=""; ROOTFS=""; ENV=""; BWRAP=""; SOCAT=""; PODMAN=""; VIRSH=""; EGRESS=""; HOST_HOME=""
-	while IFS= read -r line; do
-		line=${line%$'\r'}
-		case "$line" in ''|'#'*) continue ;; esac
-		k=${line%%=*}
-		v=${line#*=}
-		case "$k" in
-			time) TIME=$v ;;
-			platform) PLATFORM=$v ;;
-			kernel) KERNEL=$v ;;
-			kernel_release) KREL=$v ;;
-			user) USER_V=$v ;;
-			home) HOME_V=$v ;;
-			home_entries) HOME_ENTRIES=$v ;;
-			home_writable) HOME_WRITABLE=$v ;;
-			host_home) HOST_HOME=$v ;;
-			cwd) CWD=$v ;;
-			workspace) WORKSPACE=$v ;;
-			pid1) PID1=$v ;;
-			rootfs) ROOTFS=$v ;;
-			env) ENV=$v ;;
-			bwrap) BWRAP=$v ;;
-			socat) SOCAT=$v ;;
-			podman) PODMAN=$v ;;
-			virsh) VIRSH=$v ;;
-			egress) EGRESS=$v ;;
-		esac
-	done < "$FROM"
-else
-	TIME=$(date -Is)
-	PLATFORM=linux
-	case "${OSTYPE:-}" in msys*|cygwin*) PLATFORM=windows ;; esac
-	if [ "$PLATFORM" = windows ]; then
-		echo "✗ probe.sh 不支持 Windows 原生（Git Bash/MSYS）；Windows 原生用 scripts/probe.ps1，Linux 隔离进 WSL 跑 probe.sh" >&2
-		exit 2
-	fi
-	if [ "$PLATFORM" = linux ] && { [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; }; then
-		PLATFORM=wsl
-	fi
-	KERNEL=$(uname -srm)
-	KREL=$(uname -r)
-	USER_V=$(id -un)
-	HOME_V=$HOME
-	HOME_ENTRIES=missing
-	if [ -d "$HOME" ]; then
-		HOME_ENTRIES=$(find "$HOME" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')
-	fi
-	[ -w "$HOME" ] && HOME_WRITABLE=yes || HOME_WRITABLE=no
-	CWD=$(pwd)
-	if [ -n "$WORKSPACE_ARG" ]; then
-		[ -d "$WORKSPACE_ARG" ] && WORKSPACE=present || WORKSPACE=absent
-	else
-		[ -d /workspace ] && WORKSPACE=present || WORKSPACE=absent
-	fi
-	HOST_HOME=${ISO_HOST_HOME:-}
-	PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown)
-	ROOTFS=$(findmnt -rno FSTYPE / 2>/dev/null || echo unknown)
-
-	ENV=host
-	if [ "$PID1" = bwrap ]; then
-		ENV=bwrap
-	elif [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
-		ENV=container
-	elif grep -qaE 'docker|podman|libpod' /proc/1/cgroup 2>/dev/null; then
-		ENV=container
-	elif [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
-		ENV=wsl
-	elif command -v systemd-detect-virt >/dev/null 2>&1; then
-		v=$(systemd-detect-virt 2>/dev/null || true)
-		case "$v" in none|'') ;; *) ENV=vm ;; esac
-	elif [ -r /sys/class/dmi/id/product_name ]; then
-		case "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" in
-			*QEMU*|*KVM*|*VirtualBox*|*VMware*) ENV=vm ;;
-		esac
-	fi
-
-	BWRAP=absent
-	if command -v bwrap >/dev/null 2>&1; then
-		BWRAP=$(bwrap --version 2>/dev/null || echo present-unavailable)
-	fi
-	command -v socat >/dev/null 2>&1 && SOCAT=present || SOCAT=absent
-	if command -v podman >/dev/null 2>&1; then
-		v=$(podman --version 2>/dev/null || true)
-		PODMAN=${v:-present-unavailable}
-	else
-		PODMAN=absent
-	fi
-	if command -v virsh >/dev/null 2>&1; then
-		v=$(virsh --version 2>/dev/null || true)
-		VIRSH=${v:-present-unavailable}
-	else
-		VIRSH=absent
-	fi
-	EGRESS=unknown
-	if command -v curl >/dev/null 2>&1; then
-		if curl -m 2 -sI https://example.com >/dev/null 2>&1; then
-			EGRESS=open
-		else
-			EGRESS=blocked
-		fi
-	elif command -v timeout >/dev/null 2>&1; then
-		if timeout 2 bash -c 'exec 3<>/dev/tcp/example.com/443' >/dev/null 2>&1; then
-			EGRESS=open
-		else
-			EGRESS=blocked
-		fi
-	fi
-fi
-
-emit time "$TIME"
-emit platform "$PLATFORM"
-emit kernel "$KERNEL"
-emit kernel_release "$KREL"
-emit user "$USER_V"
-emit home "$HOME_V"
-emit home_entries "$HOME_ENTRIES"
-emit home_writable "$HOME_WRITABLE"
-[ -n "$HOST_HOME" ] && emit host_home "$HOST_HOME"
-emit cwd "$CWD"
-emit workspace "$WORKSPACE"
-emit pid1 "$PID1"
-emit rootfs "$ROOTFS"
-emit env "$ENV"
-emit bwrap "$BWRAP"
-emit socat "$SOCAT"
-emit podman "$PODMAN"
-emit virsh "$VIRSH"
-emit egress "$EGRESS"
-[ -n "$EXPECT" ] && emit expect "$EXPECT"
-
-fail=0
-ok() { echo "assert: $1 ok"; }
-bad() { echo "assert: $1 FAIL ($2)"; fail=1; }
-skip() { echo "assert: $1 skip ($2)"; }
-
-home_not_host() {
-	if [ -z "$HOST_HOME" ]; then
-		skip "$EXPECT home differs from host" "host_home unset"
-	elif [ "$HOME_V" = "$HOST_HOME" ]; then
-		bad "$EXPECT home differs from host" "home=$HOME_V"
-	else
-		ok "$EXPECT home differs from host"
-	fi
-}
-
-workspace_expect() {
-	[ -n "$WORKSPACE_ARG" ] || return 0
-	if [ "$WORKSPACE" = present ]; then
-		ok "$EXPECT workspace=present"
-	else
-		bad "$EXPECT workspace=present" "got $WORKSPACE"
-	fi
-}
-
-case "$EXPECT" in
-L1)
-	max=${ISO_HOME_MAX:-2}
-	case "$HOME_ENTRIES" in
-		''|missing) bad "L1 home_entries<=$max" "missing" ;;
-		*) if [ "$HOME_ENTRIES" -le "$max" ]; then ok "L1 home_entries<=$max"; else bad "L1 home_entries<=$max" "got $HOME_ENTRIES"; fi ;;
-	esac
-	[ "$HOME_WRITABLE" = yes ] && ok "L1 home writable" || bad "L1 home writable" "$HOME_WRITABLE"
-	home_not_host
-	workspace_expect
-	;;
-L2)
-	if [ "$ENV" = bwrap ]; then
-		ok "L2 env=bwrap (pid1=$PID1)"
-	else
-		bad "L2 env=bwrap" "got $ENV (pid1=$PID1)"
-	fi
-	if [ "$ALLOW_NET" = 1 ]; then
-		skip "L2 egress=blocked" "--allow-net"
-	elif [ "$EGRESS" = blocked ]; then
-		ok "L2 egress=blocked"
-	else
-		bad "L2 egress=blocked" "got $EGRESS"
-	fi
-	case "$HOME_ENTRIES" in
-		''|missing) bad "L2 home_entries<=5" "missing" ;;
-		*) if [ "$HOME_ENTRIES" -le 5 ]; then ok "L2 home_entries<=5"; else bad "L2 home_entries<=5" "got $HOME_ENTRIES"; fi ;;
-	esac
-	[ "$HOME_WRITABLE" = yes ] && ok "L2 home writable" || bad "L2 home writable" "$HOME_WRITABLE"
-	[ "$ROOTFS" = tmpfs ] && ok "L2 rootfs=tmpfs" || bad "L2 rootfs=tmpfs" "got $ROOTFS"
-	[ -n "$WORKSPACE_ARG" ] && { [ "$WORKSPACE" = present ] && ok "L2 workspace=present" || bad "L2 workspace=present" "got $WORKSPACE"; }
-	home_not_host
-	;;
-L3)
-	if [ "$ENV" = container ]; then
-		ok "L3 env=container (pid1=$PID1)"
-	else
-		bad "L3 env=container" "got $ENV (pid1=$PID1)"
-	fi
-	if [ "$ALLOW_NET" = 1 ]; then
-		skip "L3 egress=blocked" "--allow-net"
-	elif [ "$EGRESS" = blocked ]; then
-		ok "L3 egress=blocked"
-	else
-		bad "L3 egress=blocked" "got $EGRESS"
-	fi
-	[ "$WORKSPACE" = present ] && ok "L3 workspace=present" || bad "L3 workspace=present" "got $WORKSPACE"
-	home_not_host
-	workspace_expect
-	[ "$BWRAP" = absent ] && echo "note: bwrap=absent（容器边界仍在；需逐命令沙箱时停止）"
-	;;
-L4)
-	if [ "$ENV" = vm ]; then
-		ok "L4 env=vm"
-	else
-		bad "L4 env=vm" "got $ENV"
-	fi
-	if [ -n "${ISO_HOST_KERNEL:-}" ]; then
-		if [ "$KREL" != "$ISO_HOST_KERNEL" ]; then
-			ok "L4 kernel differs ($KREL)"
-		else
-			bad "L4 kernel differs" "same as host $KREL"
-		fi
-	fi
-	workspace_expect
-	;;
+case "$tier" in ""|L1|L2|L3|L4) ;; *) invalid --expect ;; esac
+case "$net" in ""|isolated|private|host) ;; *) invalid --network ;; esac
+[[ -z $guest || $tier == L4 ]] || invalid --guest-id
+[[ $nested == 0 || $tier == L3 ]] || invalid --require-nested
+case "$tier" in
+	L1) net=${net:-host} ;;
+	L2|L3) net=${net:-isolated} ;;
+	*) net=${net:-unspecified} ;;
 esac
 
-if [ -n "$EXPECT" ]; then
-	if [ "$fail" -eq 0 ]; then
-		echo "RESULT=PASS tier=$EXPECT"
-		exit 0
+declare -A data=()
+fields=(platform env kernel_release pid1 rootfs home home_entries home_writable home_private
+	workspace workspace_ro workspace_identity env_clean mount_ns pid_ns ipc_ns net_ns loopback_only egress bwrap socat rg nested)
+source=live
+
+# Compare the actual namespaces with the parent, even on a host with no Internet.
+namespace() {
+	local id
+	[[ $2 =~ ^[0-9]+$ ]] && id=$(stat -Lc %i "/proc/self/ns/$1" 2>/dev/null) || { echo unknown; return; }
+	if [[ $id == "$2" ]]; then echo same; else echo different; fi
+}
+loopback_only() {
+	local dev line found=no
+	[[ -r /proc/net/dev && -r /proc/net/route ]] || { echo unknown; return; }
+	while IFS=: read -r dev line; do
+		[[ -n $line ]] || continue
+		[[ ${dev//[[:space:]]/} == lo ]] || { echo no; return; }
+		found=yes
+	done < /proc/net/dev
+	[[ $found == yes ]] || { echo unknown; return; }
+	while read -r dev line; do
+		[[ $dev == Iface || $dev == lo ]] || { echo no; return; }
+	done < /proc/net/route
+	if [[ -e /proc/net/ipv6_route ]]; then
+		[[ -r /proc/net/ipv6_route ]] || { echo unknown; return; }
+		while read -r line; do
+			[[ ${line##* } == lo ]] || { echo no; return; }
+		done < /proc/net/ipv6_route
 	fi
-	echo "RESULT=FAIL tier=$EXPECT"
-	exit 1
+	echo yes
+}
+readonly_tree() {
+	local p m opts rest seen=no
+	p=$(realpath -e -- "$1") || return 1
+	[[ $p != / && $p != *$'\n'* && $p != *$'\t'* ]] || return 1
+	p=${p//\\/\\134}
+	p=${p// /\\040}
+	while read -r _ _ _ _ m opts rest; do
+		[[ $m == "$p" || $m == "$p/"* ]] || continue
+		[[ ,$opts, == *,ro,* ]] || return 1
+		if [[ $m == "$p" ]]; then seen=yes; fi
+	done < /proc/self/mountinfo
+	[[ $seen == yes ]]
+}
+clean_env() {
+	local k
+	while IFS= read -r k; do
+		case "$k" in
+			HOME|PATH|TERM|LANG|PWD|OLDPWD|SHLVL|_|TMPDIR|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_STATE_HOME|XDG_CACHE_HOME|XDG_RUNTIME_DIR) ;;
+			ISO_OUT|ISO_PARENT_WORKSPACE|ISO_PARENT_HOME|ISO_PARENT_MNT|ISO_PARENT_PID|ISO_PARENT_IPC|ISO_PARENT_NET|ISO_PROXY|ISO_BACKEND) ;;
+			HTTP_PROXY|http_proxy|HTTPS_PROXY|https_proxy|ALL_PROXY|all_proxy|NO_PROXY|no_proxy)
+				[[ $net == host && ${ISO_PROXY:-} == inherited ]] || return 1 ;;
+			*) return 1 ;;
+		esac
+	done < <(compgen -e)
+}
+private_home() {
+	local id dir
+	[[ -n ${HOME:-} && -d $HOME && -O $HOME && ! -L $HOME && -w $HOME ]] || return 1
+	id=$(stat -Lc '%d:%i' -- "$HOME") || return 1
+	[[ ${ISO_PARENT_HOME:-} =~ ^[0-9]+:[0-9]+$ && $id != "$ISO_PARENT_HOME" ]] || return 1
+	[[ $(stat -Lc %a -- "$HOME") == 700 && $HOME != "${TMPDIR:-}" ]] || return 1
+	for dir in "${TMPDIR:-}" "${XDG_RUNTIME_DIR:-}" "${XDG_CONFIG_HOME:-}" "${XDG_DATA_HOME:-}" "${XDG_STATE_HOME:-}" "${XDG_CACHE_HOME:-}"; do
+		[[ -d $dir && ! -L $dir && -w $dir && -O $dir && $dir != "$HOME" ]] || return 1
+	done
+	[[ $(stat -Lc %a -- "$XDG_RUNTIME_DIR") == 700 ]]
+}
+nested_ok() {
+	local tool
+	for tool in bwrap socat rg timeout; do command -v "$tool" >/dev/null || return 1; done
+	timeout -k 1 4 bwrap --die-with-parent --new-session --unshare-all --clearenv \
+		--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+		--symlink usr/lib64 /lib64 --proc /proc --dev /dev -- /bin/true >/dev/null 2>&1
+}
+
+if [[ -n $from ]]; then
+	[[ -f $from && -r $from ]] || invalid --from
+	source=replay
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		[[ $line == *=* ]] || continue
+		key=${line%%=*}
+		[[ $key =~ ^[a-z0-9_]+$ ]] || continue
+		case " ${fields[*]} host_home guest_id " in
+			*" $key "*)
+				[[ ! -v 'data[$key]' ]] || invalid "duplicate $key"
+				data[$key]=${line#*=} ;;
+		esac
+	done < "$from"
+else
+	[[ $(uname -s) == Linux ]] || { echo "Linux or WSL required; Windows uses probe.ps1" >&2; exit 2; }
+	data[platform]=linux
+	data[kernel_release]=$(uname -r)
+	if [[ ${data[kernel_release],,} == *microsoft* || -n ${WSL_DISTRO_NAME:-} ]]; then data[platform]=wsl; fi
+	data[pid1]=$(cat /proc/1/comm 2>/dev/null || echo unknown)
+	data[rootfs]=$(stat -fc %T / 2>/dev/null || echo unknown)
+	data[env]=host
+	if [[ ${ISO_BACKEND:-} == bwrap || ${data[pid1]} == bwrap ]]; then
+		data[env]=bwrap
+	elif [[ -e /run/.containerenv || -e /.dockerenv ]] || grep -qE 'docker|podman|libpod' /proc/1/cgroup 2>/dev/null; then
+		data[env]=container
+	elif [[ ${data[platform]} == wsl ]]; then
+		data[env]=wsl
+	elif [[ -z $tier || $tier == L4 ]]; then
+		if timeout 2 systemd-detect-virt --container --quiet 2>/dev/null; then
+			data[env]=container
+		elif timeout 2 systemd-detect-virt --vm --quiet 2>/dev/null ||
+			grep -qiE 'QEMU|KVM|VirtualBox|VMware' /sys/class/dmi/id/product_name 2>/dev/null; then
+			data[env]=vm
+		fi
+	fi
+	if [[ $tier == L4 && -r /sys/class/dmi/id/product_uuid ]]; then
+		IFS= read -r 'data[guest_id]' < /sys/class/dmi/id/product_uuid || :
+	fi
+	data[home]=missing
+	data[home_writable]=no
+	if [[ -n ${HOME:-} && -d $HOME ]]; then
+		data[home]=present
+		if [[ -w $HOME ]]; then data[home_writable]=yes; fi
+		if [[ $tier == L1 || $tier == L2 ]]; then
+			data[home_entries]=$(find "$HOME" -mindepth 1 -maxdepth 1 -printf . 2>/dev/null | wc -c) || data[home_entries]=unknown
+		fi
+	fi
+	if private_home; then data[home_private]=yes; else data[home_private]=no; fi
+	if clean_env; then data[env_clean]=yes; else data[env_clean]=no; fi
+	dir=${workspace:-/workspace}
+	data[workspace]=absent
+	if [[ -d $dir ]]; then
+		data[workspace]=present
+		if [[ $(stat -Lc "%d:%i" -- "$dir") == "${ISO_PARENT_WORKSPACE:-missing}" ]]; then
+			data[workspace_identity]=same
+		fi
+		if readonly_tree "$dir"; then data[workspace_ro]=yes; else data[workspace_ro]=no; fi
+	fi
+	data[mount_ns]=$(namespace mnt "${ISO_PARENT_MNT:-}")
+	data[pid_ns]=$(namespace pid "${ISO_PARENT_PID:-}")
+	data[ipc_ns]=$(namespace ipc "${ISO_PARENT_IPC:-}")
+	data[net_ns]=$(namespace net "${ISO_PARENT_NET:-}")
+	data[loopback_only]=$(loopback_only)
+	data[egress]=unknown
+	if [[ ${data[net_ns]} == different && ${data[loopback_only]} == yes ]]; then data[egress]=blocked; fi
+	for tool in bwrap socat rg; do
+		if command -v "$tool" >/dev/null; then data[$tool]=present; else data[$tool]=absent; fi
+	done
+	if ((nested)); then
+		if nested_ok; then data[nested]=verified; else data[nested]=failed; fi
+	fi
 fi
+
+# Preserve the failed fact when personal paths are removed from a saved report.
+if [[ -n ${data[host_home]:-} && ${data[home]:-} == "${data[host_home]}" ]]; then
+	data[home_private]=no
+fi
+printf 'source=%s\nnetwork=%s\n' "$source" "$net"
+for key in "${fields[@]}"; do
+	v=${data[$key]:-unknown}
+	# Saved probes may contain user paths. Do not relay them.
+	if [[ $key == home && $v == /* ]]; then v=present; fi
+	[[ $v =~ ^[A-Za-z0-9._+-]+$ ]] || v=redacted
+	printf '%s=%s\n' "$key" "$v"
+done
+[[ -n $tier ]] || exit 0
+
+fail=0
+bad() { printf 'assert: %s FAIL\n' "$1"; fail=1; }
+require() { [[ ${data[$1]:-} == "$2" ]] || bad "$1=$2"; }
+case "${data[platform]:-}" in linux|wsl) ;; *) bad platform ;; esac
+if [[ -n $workspace || $tier == L2 || $tier == L3 ]]; then require workspace present; fi
+if [[ $tier == L1 || $tier == L2 ]]; then
+	case "${data[home]:-}" in present|/?*) ;; *) bad home ;; esac
+	[[ ${data[home]:-} != "${data[host_home]:-}" ]] || bad "home differs from host"
+	require home_writable yes
+	require home_private yes
+	require env_clean yes
+fi
+case "$tier" in
+	L1)
+		[[ $net == host ]] || bad "L1 shares host network"
+		require net_ns same ;;
+	L2)
+		require env bwrap
+		require workspace_identity same
+		require mount_ns different
+		require ipc_ns different
+		require pid_ns different
+		require workspace_ro yes ;;
+	L3)
+		require env container
+		require workspace_identity same
+		require mount_ns different
+		require pid_ns different
+		require ipc_ns different
+		require workspace_ro yes
+		if ((nested)); then
+			require bwrap present; require socat present; require rg present
+			require nested verified
+		fi ;;
+	L4)
+		require platform linux
+		require env vm
+		observed=${data[guest_id]:-}
+		if [[ ! $guest =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ||
+			$guest == 00000000-0000-0000-0000-000000000000 ||
+			$guest == ffffffff-ffff-ffff-ffff-ffffffffffff || ${observed,,} != "$guest" ]]; then
+			bad "guest identity unverified"
+		fi
+		case "$net" in
+			isolated) require loopback_only yes ;;
+			unspecified) ;;
+			*) bad "verify VM network outside the guest" ;;
+		esac ;;
+esac
+if [[ $tier == L2 || $tier == L3 ]]; then
+	case "$net" in
+		isolated) require net_ns different; require loopback_only yes; require egress blocked ;;
+		host) require net_ns same; [[ ${data[egress]:-} != blocked ]] || bad "shared network mislabeled" ;;
+		private) require net_ns different; require loopback_only no; [[ ${data[egress]:-} != blocked ]] || bad "verify private network policy" ;;
+	esac
+fi
+if ((fail)); then echo "RESULT=FAIL tier=$tier"; exit 1; fi
+echo "RESULT=PASS tier=$tier"

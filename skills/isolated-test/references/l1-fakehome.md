@@ -1,39 +1,16 @@
-# L1：临时 HOME（非安全边界）
+# L1 · 可信配置实验
 
-只隔离文件视角；进程、网络、内核与宿主共享。**报告里不要称它为沙箱。**
+仅用于遵循 HOME 或 XDG 路径的可信程序。进程、网络、绝对路径和文件权限沿用宿主。程序可从用户数据库重新找回原目录。要排除宿主文件、单实例、后台服务或网络干扰，改选 L2。
 
-## 模板
+在干净项目目录运行。启动器将工作目录切到新建空目录，按参数传入所需的绝对路径。修改前先复制合成输入，留意链接和硬编码路径。禁止运行需提权、会修改系统或接管真实桌面的安装器。
 
 ```bash
-SB="${ISO_ROOT:-$PWD/.iso}/run.$(date +%s).$$"
-HOST_HOME=$HOME
-mkdir -p "$SB"/{box,proj,tmp}
-touch "$SB/.iso-marker" "$SB/box/.iso-marker"
-trap 'rm -r -- "$SB" 2>/dev/null || true' EXIT
-
-env -i \
-  PATH=/usr/bin:/bin \
-  HOME="$SB/box" \
-  XDG_CONFIG_HOME="$SB/box/.config" \
-  XDG_DATA_HOME="$SB/box/.local/share" \
-  XDG_CACHE_HOME="$SB/box/.cache" \
-  TMPDIR="$SB/tmp" \
-  ISO_HOST_HOME="$HOST_HOME" \
-  bash -lc "set -eu; cd $SB/proj; test \"\$HOME\" = \"$SB/box\"; test -e \"\$HOME/.iso-marker\"; echo HOME_ISOLATED"
+bash "$S/scripts/check-deps.sh" --tier L1 &&
+bash "$S/scripts/run-l1.sh" --json -- bash -euc '
+  test "$HOME" != "$TMPDIR"
+  printf "synthetic\n" > "$XDG_CONFIG_HOME/config"
+  grep -Fx synthetic "$XDG_CONFIG_HOME/config"
+'
 ```
 
-- `env -i` 是重点：挡掉 `PI_SESSION_*`、API key、代理变量。
-- 需要网络装包时只加必要变量；不要把宿主 token 带进去。
-- 大目录别放 `/tmp`（tmpfs 吃 RAM）：默认 `$PWD/.iso`，跨项目可用 `~/.cache/iso`。
-- `trap` 防中断残留；结束时确认目录已删。
-- `$PWD/.iso` 记得加进 `.gitignore`；跨项目复用时设 `ISO_ROOT=~/.cache/iso`（`cleanup.sh` 可识别）。
-- 若 harness 的命令守卫拦截 `rm -r`：改逐层 `rmdir`，或请用户清理；不要跳过清理。
-
-## 适用
-
-- 仓库自带 `install.sh` 的复现演练：克隆 → 假 HOME 安装 → 与真机逐项比对。
-- 依赖版本对照、配置生成结果比对、升级前演练。
-
-## 不适用
-
-GUI、性能、不可信代码、需要 root 或系统服务的任务。
+不读取登录脚本。默认清空代理，按需传 `--inherit-proxy`。支持与 [L2](l2-bwrap.md) 相同的 `--out`、`--keep`、`--timeout`、`--cpus` 和 `--max-file-mib`。正常收尾处理本次遗留子进程。L1 无独立 PID 空间，启动器被强杀后不能保证收回脱离的进程，避免运行守护服务。

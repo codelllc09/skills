@@ -16,3 +16,6 @@ socat=present
 podman=podman version 6.2.0
 virsh=12.6.0
 egress=open
+home_private=yes
+net_ns=same
+env_clean=yes

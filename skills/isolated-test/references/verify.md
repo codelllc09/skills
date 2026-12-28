@@ -1,37 +1,38 @@
-# 断言与失效模式
+# 验证与回收
 
-## 断言（开工先跑 `scripts/probe.sh --expect <档> --workspace "$PWD"`）
+## 证据
 
-| 项 | 期望 |
-|---|---|
-| `platform` | `linux` / `wsl` / `windows` |
-| `home` / `home_entries` / `home_writable` | 不在宿主家目录；L1 条目 ≤ 2 且可写；L2 条目 ≤ 5 且可写；L3 可能为 `/workspace` |
-| `host_home` | 设了 `ISO_HOST_HOME` 时断言 `home != host_home`（L1-L3；`run-l2.sh` 自动设置） |
-| `workspace` / `cwd` | 传 `--workspace <path>` 时断言存在（L1-L4）；L3 默认断言 `/workspace` 存在 |
-| `env` | L1 `host`/`wsl`；L2 `bwrap`；L3 `container`；L4 `vm` |
-| `kernel` | L4 与宿主不同（辅助证据） |
-| `egress` | 默认 `blocked`；要联网必须写进报告 |
-| `bwrap` / `socat` | 容器、VM 内必查 |
-| `pid1` | L2 `bwrap`；L3 `bash`/容器 init；L4 `systemd` |
-| `rootfs` | L2 `tmpfs`；L3 `overlay`；L4 VM 根文件系统 |
+- 预检、边界检查、业务断言、传输和清理分别判定。必需项未知即停。记录本次输入版本、实例、操作范围和启动参数。换实例、输入、网络或权限都要重验。
+- L1/L2 由启动器创建空白环境，在目标前执行探针。工作目录、私有路径和环境先核对。L2 再用 bwrap 状态 FD 与内外命名空间交叉检查，核验工作区设备号、inode、挂载及子挂载只读。真正的写入反测只碰合成数据。目标使用运行器提供的独立可写区。
+- L3 还要匹配只读暂存目录的设备号和 inode、核对本地父进程的挂载、PID、IPC、网络标识及实际运行时配置。L4 还要核对虚拟硬件、当次挑战、固件身份、目标桌面和恢复。见 [容器](l3-container.md) 与 [虚拟机](l4-vm.md)。
+- `probe.sh` 无 `--expect` 只观测。`--from FILE` 或 `probe.ps1 -From FILE` 只校验记录，标记 `source=replay`。探针不是对恶意目标的可信证明。L2 不能从另一次 Shell 补填父环境后追认。
+- 网络断言不向公网发请求。`isolated` 核对新网络空间及回环接口与路由，`host` 核对相同网络空间，`private` 只检查独立空间与非回环接口。旧探针 `--allow-net` 现表示 `host`。外联和特定服务可达性要用获准的地址另测。
 
-bwrap 绑定工作区会自动创建父目录 stub：`ls /home` 可能看到用户名，不能当隔离判据。
+## 文件与截图
 
-L2 断言含：`env=bwrap`、`pid1=bwrap`、`egress=blocked`（或 `--allow-net` skip）、`home_entries<=5`、`home_writable=yes`、`rootfs=tmpfs`、`workspace=present`（传了 `--workspace` 时）、`home != host_home`（传了 `ISO_HOST_HOME` 时）。
+交付文件应独立可读，不能只留下指向临时区的链接。失败也要取证时，先记下目标退出码，采集后再传出失败。超时或强杀可能中断最后一步，重要证据边运行边保存。
 
-失效模式补充：`home_entries` 很大或 `home == host_home` 说明没换 HOME 或绑了宿主家目录；`rootfs` 非 `tmpfs` 说明根文件系统泄露。
+从发送方独立记录完整字节数和 SHA-256，再向本轮私有目录传输。要求发送程序成功、无截断标志、按规定到达 EOF。仅用接收端生成的摘要无法验证传输。不要自动打开或执行收到的文件。
 
-## 已实测的失效模式
+```bash
+bash "$S/scripts/check-artifact.sh" "$FILE" "$BYTES" "$SHA256"
+bash "$S/scripts/check-artifact.sh" "$SCREEN" "$PNG_BYTES" "$PNG_SHA256" 1024x640 --nonuniform
+```
 
-| 现象 | 原因 | 处置 |
-|---|---|---|
-| 容器内 `curl` 直接通、零审计 | 缺 `bwrap`/`socat`，sandbox-runtime 静默关闭 | 停止并报告；换镜像或装组件 |
-| 假 HOME 仍写到真实配置 | 只换 `HOME`，工具读 `XDG_*` 或硬编码路径 | 一并重定向 `XDG_*`，`env -i` 起步 |
-| GUI 数据全废 | X11/Wayland 后端不匹配（PGTK Emacs + Xvfb） | 用 weston headless 或程序原生导出 |
-| 宿主内存被吃满 | 大目录放 `/tmp`（tmpfs） | 改用 `$PWD/.iso` 或 `~/.cache/iso` |
-| 残留进程/容器 | 中途退出没 `trap` / `--rm` | 收尾 `cleanup.sh --list` 逐项清；目录残留可用 `--rm` |
-| “隔离”其实共享宿主 | L1 被当成边界 | 报告写明“非安全边界” |
+文件须已关闭且稳定，路径各级均用真实目录或文件，不跟随链接。示例截图要求指定尺寸并完整解码，需 ImageMagick 7。仅当场景不应为纯色时使用 `--nonuniform`，仍须验内容。对不可信输入，在新的隔离实例内只读挂载后再解码。
 
-## 降级判定
+## 清理
 
-后端不可用、组件缺失、`RESULT=FAIL` → 结论只能是“未完成隔离验证”；禁止写“已验证”。
+先核对本轮 `cleanup`。正常结束、失败和超时默认只回收本次临时区。查询沿用启动时的存储根，无参数也只列本地记录，不联系后端。
+
+```bash
+/bin/bash "$S/scripts/cleanup.sh" --list
+```
+
+`inactive` 仅表示登记和保活锁未见占用，不证明归属，也未检查子目录和挂载。预计会超时先设 `--timeout`。强杀、旧记录、回收失败、回执丢失或归属不明时保留并报告。禁止按名称、时间、清单顺序或目标日志选任务。
+
+仅在 `cleanup=kept`、确认要删除整个工作区、检查过内容且已保全所需文件后，从**本任务同一次启动器的原始标准输出**取 `run_id` 和 `cleanup_receipt`，按 `scripts/cleanup.sh --rm RUN_ID RECEIPT` 单独执行。只给 ID、重复指定、回执错配都会拒绝。完整复制其他任务的两项仍会选中该任务，切勿复用旧变量。回执用于防误选，无法防范同一用户主动篡改。
+
+- 删除前再查目录身份、活动锁、嵌套登记和挂载。检查或回收失败就停，禁止强删。`absent` 仅表示当前根内未找到该 ID。
+- 保持在运行区外的 `--out`、`--rw`、旧 `.iso` 和旧缓存不参与回收。不要往运行目录移入其他文件，整目录回收会删除其中所有内容。
+- 容器、VM、手工副本和外部服务按各自登记独立核查。无权查询不能报告无残留。
