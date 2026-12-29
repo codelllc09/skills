@@ -13,7 +13,7 @@ from openpyxl import load_workbook
 import xlsxwriter
 
 import fixtures
-from round1 import SCRIPTS, cli
+from round1 import SCRIPTS, change_cell, cli
 
 PART = "xl/worksheets/sheet1.xml"
 
@@ -51,6 +51,35 @@ def text(folder):
         assert str(sheet.merged_cells) == "A1:D1" and sheet["A1"].font.bold
         assert sheet["A3"].value == "0012345678901234567" and sheet["C4"].value == "复核"
     assert src.read_bytes() == original
+
+
+def labels(folder):
+    src, data, dst = folder/"totals.xlsx", folder/"fix.json", folder/"label.xlsx"
+    with xlsxwriter.Workbook(src) as wb:
+        ws = wb.add_worksheet("样本")
+        ws.write("A1", "本周收阳")
+        ws.write_column("B2", [5, 0, 6])
+        ws.write_formula("C2", "=SUM('样本'!$B$2:B4)", None, 11)
+        ws.write_formula("D2", '=IF(C2>0,"A1","")', None, "A1")
+    data.write_text(json.dumps({"样本!A1": "本周收样"}), encoding="utf-8")
+    (stats,), = cli("workbook.py", "edit", src, data, dst, local=True)
+    assert stats["validation"] == "local" and stats["formulas"] == 2
+    before, after = only_sheet(src, dst)
+    path = './/{*}c[@r="A1"]'
+    new = after.find(path)
+    assert new.findtext("{*}is/{*}t") == "本周收样"
+    new.getparent().replace(new, deepcopy(before.find(path)))
+    assert ET.tostring(after) == ET.tostring(before)
+    for i, formula in enumerate(("LEN('样本'!$A$1)", "COUNTA($A1:B4)", 'INDIRECT("A1")',
+                                 "SUMIF(B2:B4,5,C2)", None)):
+        def alter(cell):
+            if formula:
+                cell.find("{*}f").text = formula
+            else:
+                cell.remove(cell.find("{*}v"))
+        other = folder/f"formula{i}.xlsx"
+        change_cell(src, other, 1, "D2", alter)
+        rejected("LibreOffice is required", "workbook.py", "edit", other, data, folder/"bad.xlsx")
 
 
 def column_map(root):
@@ -158,4 +187,4 @@ def charts(folder):
 
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
-        {"text": text, "width": width, "guards": guards, "charts": charts}[sys.argv[1]](Path(tmp))
+        {"text": text, "labels": labels, "width": width, "guards": guards, "charts": charts}[sys.argv[1]](Path(tmp))

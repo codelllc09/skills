@@ -17,7 +17,7 @@ from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, to
 from cells import get_style
 from charts import save_with_charts
 from format_checks import X, array_cells, bounds
-from formulas import drop_chain, fill_blanks, replace
+from formulas import drop_chain, fill_blanks, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
 
 
@@ -118,19 +118,20 @@ def check_ranges(root, values):
                 raise ValueError(f"{key}: cannot edit inside shared formula range {group.get('ref')}")
 
 
-def local_validation(book, part, root):
-    # Known single-sheet packages only. Direct chart references need refreshed
-    # points, but no formula engine when the sheet contains no formulas.
+def local_validation(book, part, root, sheets, values):
+    # Direct chart references still need fresh points even if no formula changes.
     plain = {"[Content_Types].xml", "_rels/.rels", "xl/_rels/workbook.xml.rels", "xl/workbook.xml",
              "xl/styles.xml", "xl/sharedStrings.xml", "xl/theme/theme1.xml", part,
              "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"}
     other = set(book.namelist())-plain-{relpath(part)}
-    if (root.find(".//"+X+"f") is not None or
-            any(not re.fullmatch(r"xl/(?:charts/chart\d+\.xml|drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels))",
-                                 path) for path in other)):
-        return None
+    if any(not re.fullmatch(r"xl/(?:charts/chart\d+\.xml|drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels))",
+                            path) for path in other):
+        return None, 0
+    count = reusable_formula_count(root, sheets, values)
+    if count is None:
+        return None, 0
     check_conversion(book)
-    return "charts" if any(p.startswith("xl/charts/") for p in other) else "local"
+    return ("charts" if any(p.startswith("xl/charts/") for p in other) else "local"), count
 
 
 def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_values=False, fill_missing=False):
@@ -149,7 +150,9 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
         if root.find(X+"sheetProtection") is not None:
             raise ValueError(f"{name}: protected worksheet")
         check_ranges(root, values)
-        local = local_validation(book, part, root) if allow_local and len(sheets) == 1 else None
+        local, cached = None, 0
+        if allow_local and len(sheets) == 1:
+            local, cached = local_validation(book, part, root, sheets, values)
         arrays = {} if local else array_cells(root)
         seen = set()
         count = 0
@@ -161,6 +164,8 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
                 continue
             if key in seen or key in arrays:
                 raise ValueError(f"{name}!{key}: duplicate address or array formula")
+            if cached and cell.get("t") not in ("s", "inlineStr"):
+                local = None
             if cell.get("t") == "s":
                 if strings is None:
                     strings = xml(book, "xl/sharedStrings.xml")
@@ -184,7 +189,7 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
             fill_blanks(root, missing, sheets)
         parts[part] = root
         if local:
-            summary = [dict(sheet=name, state=state, cells=count, formulas=0, missing=0, errors=0,
+            summary = [dict(sheet=name, state=state, cells=count, formulas=cached, missing=0, errors=0,
                             examples=[], validation=local, changed=sorted(seen))]
     return parts, summary
 

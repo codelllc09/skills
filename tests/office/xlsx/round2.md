@@ -27,7 +27,7 @@
 flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 tests/office/xlsx/*.test.mjs
 ```
 
-`local.py` 禁用外部命令。简单单表改值只查目标部件及相关图表，含公式或跨表依赖时仍重算。保护表、无效列号和列宽不生成文件。`repro.py chart` 现返回 0，把缓存 002 改成 2 仍报错。
+`local.py` 禁用外部命令。L3 另测改标题，旧版要求重算，现保留两处无关公式及缓存。直接或范围引用、间接寻址、缺缓存及跨表依赖仍重算。保护表、无效列号和列宽不生成文件。`repro.py chart` 现返回 0，把缓存 002 改成 2 仍报错。
 
 `formula.py` 验证仅移除旧计算链及其声明。共享组内写入、缺参数的 `ROUND`、重复地址、外部引用、隐式覆盖常量均拒绝。LibreOffice 26.8.3.1 可算出 `ROUND(D2)`，但 [Excel 要求第二个参数](https://support.microsoft.com/en-us/excel/functions/round-function)。
 

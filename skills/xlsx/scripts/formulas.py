@@ -26,9 +26,13 @@ ARITY = {
     ) for name in names.split()
 }
 MAIN = "xl/workbook.xml"
+# For a local label edit require every input to be explicit. In particular
+# SUMIF and AVERAGEIF can extend their last range beyond its written bounds.
+EXPLICIT_INPUTS = frozenset("ABS AND AVERAGE COUNT COUNTA COUNTBLANK FALSE IF IFERROR INT ISBLANK "
+                            "ISNUMBER ISTEXT LEN MAX MIN NOT OR ROUND ROUNDDOWN ROUNDUP SUM TRUE".split())
 
 
-def expression(value, sheets):
+def expression(value, sheets, *, exclude=None):
     if not isinstance(value, str) or not value.startswith("=") or not 1 < len(value) <= 8193:
         raise ValueError("supply an ordinary formula starting with =")
     try:
@@ -51,7 +55,9 @@ def expression(value, sheets):
                     raise ValueError("expected a local worksheet reference")
                 if not re.fullmatch(r"\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}(:\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})?", ref):
                     raise ValueError("expected a local A1 reference")
-                bounds(ref)
+                left, top, right, bottom = bounds(ref)
+                if exclude and left <= exclude[0] <= right and top <= exclude[1] <= bottom:
+                    raise ValueError("edited cell is a formula input")
             elif token.subtype == "NUMBER" and not isfinite(float(text)):
                 raise ValueError("invalid numeric literal")
             elif token.subtype not in ("NUMBER", "LOGICAL", "TEXT"):
@@ -61,6 +67,8 @@ def expression(value, sheets):
             name = text[:-1].upper()
             if kind == "FUNC" and name not in ARITY:
                 raise ValueError("unsupported formula function: "+name)
+            if exclude and kind == "FUNC" and name not in EXPLICIT_INPUTS:
+                raise ValueError("cannot prove formula inputs")
             if len(stack) >= 64:
                 raise ValueError("formula nesting too deep")
             stack.append((name, 1))
@@ -86,6 +94,30 @@ def expression(value, sheets):
     if operand or stack:
         raise ValueError("incomplete formula")
     return value[1:]
+
+
+def reusable_formula_count(root, sheets, values):
+    """Count cached ordinary formulas independent of one text correction."""
+    if root.find(".//"+X+"f") is None:
+        return 0
+    if len(values) != 1:
+        return None
+    (key, value), = values.items()
+    if not isinstance(value, str):
+        return None
+    point = bounds(key)[:2]
+    for count, node in enumerate(root.iter(X+"f"), 1):
+        cell = node.getparent()
+        kind = cell.get("t", "n")
+        cache = cell.find(X+"v")
+        if (node.get("t", "normal") != "normal" or set(node.attrib)-{"t"} or cell.get("cm") or cell.get("vm")
+                or kind not in ("n", "str", "b") or cache is None or (not cache.text and kind != "str")):
+            return None
+        try:
+            expression("="+(node.text or ""), sheets, exclude=point)
+        except ValueError:
+            return None
+    return count
 
 
 def replace(cell, value, sheets, replace_values):
