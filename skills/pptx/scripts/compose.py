@@ -245,16 +245,36 @@ class Deck:
                 self.types.remove(e)
         return keep
 
-    def repair_axes(self, keep):
-        """Keep every axis reference in the range shared by the schema and PowerPoint."""
-        count = 0
+    def charts(self, keep):
         for entry in self.types.findall(CT+"Override"):
             if not entry.get("ContentType", "").endswith(".drawingml.chart+xml"):
                 continue
             part = unquote(entry.get("PartName", "").lstrip("/"))
-            if part not in keep:
-                continue
-            root = self.read(part)
+            if part in keep:
+                yield part, self.read(part)
+
+    def repair_label_extensions(self, keep):
+        """Remove only empty MS-ODRAWXML data label extensions left by desktop saves."""
+        count = 0
+        for part, root in self.charts(keep):
+            for node in list(root.iter(C+"ext")):
+                if (node.attrib != {"uri": "{CE6537A1-D6FC-4f65-9D91-7224C49458BB}"}
+                        or len(node) or (node.text or "").strip()):
+                    continue
+                listing = node.getparent()
+                if listing.tag != C+"extLst" or listing.getparent().tag not in (C+"dLbl", C+"dLbls"):
+                    continue
+                listing.remove(node)
+                if not len(listing) and not listing.attrib and not (listing.text or "").strip():
+                    listing.getparent().remove(listing)
+                self.changes[part] = root
+                count += 1
+        return count
+
+    def repair_axes(self, keep):
+        """Keep every axis reference in the range shared by the schema and PowerPoint."""
+        count = 0
+        for part, root in self.charts(keep):
             axes = list(root.iter(C+"axId", C+"crossAx"))
             ids = {int(el.get("val", "")) for el in axes}
             if any(n < -(2**31) or n >= 2**32 for n in ids):
@@ -314,11 +334,14 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--slides", help="one-based order, e.g. 2,1,2 or 3-6; defaults to all")
     parser.add_argument("--repair-axes", action="store_true", help="assign PowerPoint-compatible chart axis IDs")
+    parser.add_argument("--repair-label-extensions", action="store_true",
+                        help="remove empty PowerPoint data label extensions from charts")
     parser.add_argument("--repair-themes", action="store_true", help="separate shared master themes in the output")
     args = parser.parse_args()
     with ZipFile(args.source) as source:
         deck = Deck(source, args)
-        if args.repair_axes and not args.slides and not args.repair_themes and args.source.suffix.lower() == ".pptx":
+        chart_repair = args.repair_axes or args.repair_label_extensions
+        if chart_repair and not args.slides and not args.repair_themes and args.source.suffix.lower() == ".pptx":
             # A chart repair must not reorder relationships or prune unrelated parts.
             numbers = selection(None, len(deck.main.findall(P+"sldIdLst/"+P+"sldId")))
             if not numbers:
@@ -330,8 +353,9 @@ def main():
             split = deck.repair_themes() if args.repair_themes else 0
             keep = deck.reachable()
         fixed = deck.repair_axes(keep) if args.repair_axes else 0
+        removed = deck.repair_label_extensions(keep) if args.repair_label_extensions else 0
         save(source, args.output, deck.changes, keep=keep)
-        print(json.dumps(dict(slides=numbers, axes_fixed=fixed, themes_split=split,
+        print(json.dumps(dict(slides=numbers, axes_fixed=fixed, themes_split=split, label_extensions_removed=removed,
                               dropped_parts=sum(n not in keep and not n.endswith("/")
                                                                for n in deck.names))))
 

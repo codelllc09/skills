@@ -43,6 +43,11 @@ def chart_issues(root):
         refs = set()
         oversized = set()
         for group in plot:
+            if group.tag == C+"valAx":
+                for field in group.iterchildren(C+"auto", C+"lblAlgn", C+"lblOffset", C+"noMultiLvlLbl"):
+                    yield ("category setting on value axis", field.tag[len(C):])
+            if group.tag == C+"lineChart" and group.find(C+"grouping") is None:
+                yield ("missing line grouping",)
             axes = []
             for node in group.iterchildren(C+"axId", C+"crossAx"):
                 try:

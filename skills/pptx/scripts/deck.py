@@ -126,6 +126,20 @@ def picture_geometry(shape):
     return False
 
 
+def data_view(chart):
+    """python-pptx 1.0.2 exposes no 3-D bar plot. Read its standard bar data on a copy."""
+    root = chart.part._element
+    if root.find(".//"+C+"bar3DChart") is None:
+        return chart
+    from copy import deepcopy
+    from pptx.chart.chart import Chart
+    from pptx.oxml import parse_xml
+    view = deepcopy(root)
+    for plot in view.iter(C+"bar3DChart"):
+        plot.tag = C+"barChart"
+    return Chart(parse_xml(ET.tostring(view)), chart.part)
+
+
 def describe(shape, check=False):
     obj = {"id": shape.shape_id, "name": shape.name, "type": getattr(shape.shape_type, "name", "UNKNOWN")}
     props = shape.element.find("./*/{*}cNvPr")
@@ -140,15 +154,18 @@ def describe(shape, check=False):
         obj["rows"] = [[cell.text for cell in row.cells] for row in shape.table.rows]
     elif shape.has_chart:
         chart = shape.chart
+        obj["plots"] = [ET.QName(p).localname for p in chart.part._element.find(".//"+C+"plotArea")
+                        if isinstance(p.tag, str) and p.tag.endswith("Chart")]
+        view = data_view(chart)
         obj["series"] = []
-        for series in chart.series:
+        for series in view.series:
             item = {"name": series.name, "values": list(series.values)}
             for key in ("xVal", "bubbleSize"):
                 axis = series._element.find(C+key)
                 if axis is not None:
                     item[key] = [p.findtext(C+"v") for p in axis.iter(C+"pt")]
             obj["series"].append(item)
-        obj["categories"] = [str(k) for k in chart.plots[0].categories]
+        obj["categories"] = [str(k) for k in view.plots[0].categories]
         if check:
             obj["data_issues"] = check_chart(chart)
     elif shape.has_text_frame:

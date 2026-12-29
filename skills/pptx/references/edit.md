@@ -76,3 +76,11 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 核对文字、表格及显式边线、备注、图片、母版与版式归属、链接、图表引用区域及内嵌工作簿。另比对页内动画和换页标记，播放效果仍需放映确认。
 
 差异或未覆盖对象返回非零。工作簿字节变化需复查，不能直接判作数据丢失。再对重存稿做结构检查。
+
+若重存稿的 XSD 报错定位到图表数据标签下的空 `c:ext`，可另存修复副本。仅移除已知的空[标签扩展](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-odrawxml/80e97775-804a-4f7e-90a1-8e87e1734d83)，保留有内容的扩展。重新检查副本。
+
+```bash
+"${py[@]}" "$S/scripts/compose.py" saved.pptx fixed.pptx --repair-label-extensions
+"${py[@]}" "$S/scripts/validate.py" fixed.pptx --schemas "$XSD_ZIP" --final
+"${py[@]}" "$S/scripts/roundtrip.py" saved.pptx fixed.pptx
+```

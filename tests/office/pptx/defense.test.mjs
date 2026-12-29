@@ -27,3 +27,5 @@ test("pptx default report retains zeroes, three rules, neutral text and editable
 	t => suite(t, "styles.py"));
 test("pptx slide jumps, master bindings, timings and transitions survive reordering",
 	t => suite(t, "navigation.py"));
+test("pptx native chart families retain their axes, labels and editable data",
+	t => suite(t, "charts.py"));

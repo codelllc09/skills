@@ -225,12 +225,30 @@ async function save(deck, output) {
     const notes = all(doc, "p:notesMasterIdLst")[0];
     const slides = all(doc, "p:sldIdLst")[0];
     if (notes && slides) slides.parentNode.insertBefore(notes, slides);
-    // PptxGenJS 4.0.1 puts point colors after labels in bar charts.
-    for (const bar of all(doc, "c:barChart")) {
-      for (const series of children(bar, "c:ser")) {
+    // PptxGenJS 4.0.1 shares a writer across plot types with different schemas.
+    for (const axis of all(doc, "c:valAx")) {
+      // An XY or bubble chart's horizontal axis is numeric, not categorical.
+      for (const tag of ["c:auto", "c:lblAlgn", "c:lblOffset", "c:noMultiLvlLbl"])
+        for (const item of children(axis, tag)) axis.removeChild(item);
+    }
+    const kinds = ["c:barChart", "c:bar3DChart", "c:lineChart", "c:areaChart", "c:radarChart"];
+    for (const plot of kinds.flatMap(kind => all(doc, kind))) {
+      const bar = plot.nodeName === "c:barChart" || plot.nodeName === "c:bar3DChart";
+      if (["c:lineChart", "c:areaChart"].includes(plot.nodeName) && !children(plot, "c:grouping").length) {
+        const grouping = doc.createElementNS(plot.namespaceURI, "c:grouping");
+        grouping.setAttribute("val", "standard");
+        plot.insertBefore(grouping, plot.firstChild);
+      }
+      for (const series of children(plot, "c:ser")) {
         const labels = children(series, "c:dLbls")[0];
+        if (!bar) {
+          for (const flag of children(series, "c:invertIfNegative")) series.removeChild(flag);
+          const marker = children(series, "c:marker")[0];
+          if (marker && labels) series.insertBefore(marker, labels);
+          continue;
+        }
         const style = children(series, "c:spPr")[0];
-        const uniform = children(bar, "c:varyColors")[0]?.getAttribute("val") === "0";
+        const uniform = children(plot, "c:varyColors")[0]?.getAttribute("val") === "0";
         for (const point of children(series, "c:dPt")) {
           if (labels) series.insertBefore(point, labels);
           // PowerPoint drops identical overrides on save, changing the rendering of bar edges.
@@ -240,14 +258,17 @@ async function save(deck, output) {
           }
         }
       }
-      const ids = children(bar, "c:axId");
+      if (plot.nodeName === "c:bar3DChart") continue; // Keep the real series axis.
+      const ids = children(plot, "c:axId");
       const defined = new Set(["c:valAx", "c:catAx", "c:dateAx"].flatMap(kind =>
-        children(bar.parentNode, kind).flatMap(axis => children(axis, "c:axId").map(id => id.getAttribute("val")))));
+        children(plot.parentNode, kind).flatMap(axis => children(axis, "c:axId").map(id => id.getAttribute("val")))));
       const dangling = ids.filter(id => !defined.has(id.getAttribute("val")));
-      if (ids.length === 3 && dangling.length === 1) bar.removeChild(dangling[0]);
+      if (ids.length === 3 && dangling.length === 1) plot.removeChild(dangling[0]);
     }
     put(file.name, doc);
   }
+  // Package entries are files. JSZip's remove() would also remove their contents.
+  for (const path of Object.keys(zip.files)) if (zip.files[path].dir) delete zip.files[path];
   writeFileSync(output, await zip.generateAsync({type: "nodebuffer", compression: "DEFLATE"}), { flag: "wx" });
 }
 

@@ -12,13 +12,14 @@ from zipfile import ZipFile
 from lxml import etree as ET
 from pptx import Presentation
 
+from charts import KINDS, generate_charts
 from edit import batch, cli, copy_result, local
 from samples import P14, navigation, pictures, sections, structured
 from styles import generate, install
 
 PAGES = {"a-generated": 1, "original": 3, "title": 3, "chart": 4, "mixed": 2, "picture": 1,
          "multi": 4, "section": 4, "reverse": 3, "select": 2, "negative": 3, "repaired": 4,
-         "numbers": 1, "report": 1, "labels": 1, "motion": 3, "motion-copy": 4}
+         "numbers": 1, "report": 1, "labels": 1, "motion": 3, "motion-copy": 4, **dict.fromkeys(KINDS, 1)}
 
 MULTI = """
 const Deck = require('pptxgenjs');
@@ -55,6 +56,7 @@ def prepare(out, tmp):
     out.mkdir()
     install(tmp)
     generate(tmp)
+    generate_charts(tmp, out)
     for name in ("numbers.pptx", "report.pptx", "labels.pptx"):
         copyfile(tmp/name, out/name)
     navigation(out/"motion.pptx")
@@ -104,6 +106,27 @@ def verify_state(path, state):
             assert seen[key] == value, (path.name, i, key, value, seen[key])
 
 
+def check_resave(path, schema):
+    """Report raw desktop XSD errors separately from the verified repair copy."""
+    if not schema or path.stem not in ("pie", "doughnut"):
+        cli("validate", path, "--final", *schema)
+        return
+    with TemporaryDirectory() as tmp:
+        copy = Path(tmp)/path.name
+        info, = cli("compose", path, copy, "--repair-label-extensions")
+        removed = info["label_extensions_removed"]
+        if not removed:
+            cli("validate", path, "--final", *schema)
+            return
+        issues = json.loads(cli("validate", path, "--final", *schema, fails=True))["issues"]
+        assert len(issues) == removed and all(
+            issue[1] == "schema" and "/c:dLbls/" in issue[2] and "/c:extLst/c:ext" in issue[2]
+            for issue in issues), issues
+        print(path.name, "raw XSD failed:", removed, "empty label extensions. Checking a separate copy.")
+        cli("validate", copy, "--final", *schema)
+        cli("roundtrip", path, copy)
+
+
 def verify(inputs, results):
     schema = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
     report = json.loads((results/"report.json").read_text(encoding="utf-8-sig"))
@@ -120,8 +143,8 @@ def verify(inputs, results):
             for phase in ("before", "after"):
                 png = results/(stem+"."+phase)/f"slide-{i}.png"
                 assert sha256(png.read_bytes()).hexdigest().upper() == page["png"], png
-        for path in (inputs/name, results/name):
-            cli("validate", path, "--final", *schema)
+        cli("validate", inputs/name, "--final", *schema)
+        check_resave(results/name, schema)
         data, = cli("roundtrip", inputs/name, results/name)
         assert data["slides"] == [count, count], name
         print(name, "OK", flush=True)
