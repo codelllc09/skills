@@ -11,7 +11,7 @@ from pypdf.generic import (
 )
 from forms import (
     appearance_placement, dictionaries, get, inherited, orient_appearance, states,
-    text_style, visibility_issue, widget_layout,
+    REVIEW_PT, review_size, text_style, visibility_issue, widget_layout,
 )
 from placement import entries_by_page, overlaps, sheet
 
@@ -44,7 +44,16 @@ def character_font(font):
     return face
 
 
-def put_text(canvas, font, text, rect, align=0, requested=None, *, selected=False, inset=2):
+def valid_size(size):
+    from reportlab.lib.rl_accel import fp_str
+    if type(size) not in (int, float) or not 0 < size < math.inf:
+        raise ValueError("expected a positive font size")
+    if size < 1 and float(fp_str(size)) == 0:
+        raise ValueError("font size would serialize as zero")
+    return size
+
+
+def put_text(canvas, font, text, rect, align=0, requested=None, *, preferred=0, selected=False, inset=2):
     from reportlab.pdfbase import pdfmetrics
     x, y, w, h = rect
     if not isinstance(text, str) or any(ord(c) < 32 for c in text):
@@ -58,14 +67,17 @@ def put_text(canvas, font, text, rect, align=0, requested=None, *, selected=Fals
     if length <= 0 or ascent <= descent:
         raise ValueError("cannot measure entry")
     limit = min((w-2*inset)/length, (h-2*inset)/(ascent-descent))
-    size = min(limit, 12) if requested is None else float(requested)
-    if not math.isfinite(size) or size < 7 or size > limit+1e-6:
-        raise ValueError("entry would overflow or require type smaller than 7 pt")
+    if limit <= 0:
+        raise ValueError("entry would overflow the box")
+    size = valid_size(min(limit, preferred or 12, 12) if requested is None else requested)
+    if size > limit+1e-6:
+        raise ValueError("entry would overflow the box")
     if align not in (0, 1, 2):
         raise ValueError("unsupported alignment")
     x += inset + (w-2*inset-length*size) * (align/2)
     y += (h - (ascent+descent)*size)/2
     draw_line(canvas, spans, size, x, y, int(selected))
+    return size
 
 
 def draw_line(canvas, spans, size, x, y, ink=0):
@@ -123,15 +135,15 @@ def put_multiline(canvas, font, text, w, h, align, preferred):
     widths = {c: pdfmetrics.stringWidth(c, name, 1) for c, name in faces.items()}
     metrics = [pdfmetrics.getAscentDescent(name, 1) for name in set(faces.values())]
     pitch = max(1.25, max(m[0] for m in metrics)-min(m[1] for m in metrics)+0.15)
-    start = max(7, preferred or 12)
-    for size in [start] + [p/2 for p in range(24, 13, -1) if p/2 < start]:
+    start = preferred or 12
+    for size in [start] + [p/2 for p in range(24, 0, -1) if p/2 < start]:
         leading = pitch*size
         lines = wrapped_lines(text, widths, (w-8)/size, int((h-8)/leading))
         if lines is not None:
             for i, line in enumerate(lines, 1):
                 put_text(canvas, font, line, (4, h-4-i*leading, w-8, leading), align, size, inset=0)
             return size
-    raise ValueError("multiline entry would overflow at 7 pt")
+    raise ValueError("multiline entry would overflow the field")
 
 
 def set_color(canvas, color, fill):
@@ -170,6 +182,8 @@ def field_frame(widget, border=1):
 def appearance(writer, widget, font, text, align, comb=0, *, rows=None):
     canvas, buffer, w, h = field_frame(widget)
     canvas.addLiteral("/Tx BMC")
+    style, match = text_style(get(writer.root_object, "/AcroForm"), widget)
+    preferred = float(match[2]) if match else 0
     if rows is not None:
         count, items = rows
         height = (h-4)/count
@@ -178,10 +192,8 @@ def appearance(writer, widget, font, text, align, comb=0, *, rows=None):
             if selected:
                 canvas.setFillColorRGB(0.12, 0.29, 0.52)
                 canvas.rect(*rect, fill=1, stroke=0)
-            put_text(canvas, font, label, rect, align, selected=selected)
+            put_text(canvas, font, label, rect, align, preferred=preferred, selected=selected)
     elif inherited(widget, "/FT") == "/Tx" and int(inherited(widget, "/Ff", 0)) & 4096:
-        style, match = text_style(get(writer.root_object, "/AcroForm"), widget)
-        preferred = float(match[2]) if match else 0
         size = put_multiline(canvas, font, text, w, h, align, preferred)
         if size and match and size != preferred:
             # Readers reflow edited text using /DA, independently of the stored stream.
@@ -191,9 +203,9 @@ def appearance(writer, widget, font, text, align, comb=0, *, rows=None):
             raise ValueError("invalid comb length or alignment")
         offset = (comb-len(text))*align//2
         for i, ch in enumerate(text, offset):
-            put_text(canvas, font, ch, (i*w/comb, 0, w/comb, h), 1)
+            put_text(canvas, font, ch, (i*w/comb, 0, w/comb, h), 1, preferred=preferred)
     else:
-        put_text(canvas, font, text, (0, 0, w, h), align)
+        put_text(canvas, font, text, (0, 0, w, h), align, preferred=preferred)
     canvas.addLiteral("EMC")
     normal = form_stream(writer, canvas, buffer, w, h)
     orient_appearance(widget, normal)
@@ -391,6 +403,21 @@ def line_ink(value, metrics):
     return left, right
 
 
+def fit_options(requested):
+    modes = ((False, 1), (True, 1), (False, .8), (True, .8))
+    if requested is not None:
+        sizes = [valid_size(requested)]
+    else:
+        sizes = [n/2 for n in range(24, 2*REVIEW_PT-1, -1)]
+    for wrap, scale in modes:
+        yield wrap, scale, sizes
+    if requested is None:
+        # Exhaust normal layouts first. Below the guide, prefer the largest fit.
+        for n in range(2*REVIEW_PT-1, 0, -1):
+            for wrap, scale in modes:
+                yield wrap, scale, (n/2,)
+
+
 def fit_entry(canvas, entry, rect, measure, occupied):
     """Try smaller sizes before wrapping or condensing. Commit only a collision-free plan."""
     x, y, w, h = rect
@@ -409,15 +436,8 @@ def fit_entry(canvas, entry, rect, measure, occupied):
     descent = min(i[1] for i in inks)
     depth = ascent-descent
     pitch = max(1.15, depth+0.15)
-    requested = entry.get("size")
-    if requested is not None:
-        if type(requested) not in (float, int) or not math.isfinite(requested) or requested < 7:
-            raise ValueError("expected a font size of at least 7 pt")
-        sizes = [requested]
-    else:
-        sizes = [n/2 for n in range(24, 13, -1)]
     collision = False
-    for wrap, min_scale in ((False, 1), (True, 1), (False, .8), (True, .8)):
+    for wrap, min_scale, sizes in fit_options(entry.get("size")):
         for size in sizes:
             capacity = 1+math.floor((h/size-depth)/pitch)
             if capacity < (2 if wrap else 1):
@@ -453,10 +473,10 @@ def fit_entry(canvas, entry, rect, measure, occupied):
                     runs = groupby(value, key=lambda c: metrics[c][0])
                     draw_line(canvas, [(name, "".join(chars)) for name, chars in runs], size, 0, 0)
                     canvas.restoreState()
-                return
+                return size
     if collision:
         raise ValueError("overlapping entries after fitting")
-    raise ValueError("entry would overflow or require type smaller than 7 pt")
+    raise ValueError("entry would overflow the box")
 
 
 def overlay(writer, items, paths, *, fit=False):
@@ -476,12 +496,14 @@ def overlay(writer, items, paths, *, fit=False):
             if "text" not in entry:
                 raise ValueError(f"page {number}, entry {index}: missing text")
             rect = l, height-bottom, r-l, bottom-top
-            if fit:
-                try:
-                    fit_entry(canvas, entry, rect, measure, occupied)
-                except ValueError as exc:
-                    raise ValueError(f"page {number}, entry {index}: {exc}") from exc
-            else:
-                put_text(canvas, font, entry["text"], rect, entry.get("align", 0), entry.get("size"))
+            location = f"page {number}, entry {index}"
+            try:
+                if fit:
+                    size = fit_entry(canvas, entry, rect, measure, occupied)
+                else:
+                    size = put_text(canvas, font, entry["text"], rect, entry.get("align", 0), entry.get("size"))
+            except ValueError as exc:
+                raise ValueError(f"{location}: {exc}") from exc
+            review_size(size, location)
         layer = form_stream(writer, canvas, buffer, width, height)
         paint(writer, page, [(layer, matrix)])

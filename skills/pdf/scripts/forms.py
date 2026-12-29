@@ -6,6 +6,19 @@ import re
 from placement import bounds, frame_layout, visible
 
 
+REVIEW_PT = 7
+
+
+def review_size(size, location):
+    if size is None:
+        return
+    if not math.isfinite(size) or size <= 0:
+        raise ValueError(f"{location}: expected a positive font size")
+    if size < REVIEW_PT:
+        logging.warning("%s uses %g pt text (below %d pt). Check legibility at the intended size.",
+                        location, size, REVIEW_PT)
+
+
 def get(obj, name, default=None):
     from pypdf.generic import NullObject
     item = obj.get(name) if obj is not None else None
@@ -349,8 +362,11 @@ def fit_line(doc, record, value):
     form = get(doc.root_object, "/AcroForm", {})
     for i, (_, widget) in enumerate(record.widgets):
         style, match = text_style(form, widget)
-        if not match or not (size := float(match[2])):
-            continue  # Native autosizing, checked on readback.
+        if not match:
+            continue
+        # Leave normal autosizing alone. For narrow fields the native renderer
+        # can stop shrinking before the entire value fits.
+        size = float(match[2]) or REVIEW_PT
         width, height, _ = widget_layout(widget)
         border = max(1, float(get(get(widget, "/BS", {}), "/W", 1)))
         room = width - 4*border
@@ -378,9 +394,9 @@ def fit_line(doc, record, value):
             raise ValueError("cannot measure entry")
         limit = min(room / length, (height-2*border) / 1.2)
         if limit < size:
-            if limit < 7:
-                raise ValueError("entry would require type smaller than 7 pt")
             fitted = math.floor(limit*10)/10
+            if fitted <= 0:
+                raise ValueError("entry would overflow the field")
             yield i, style[:match.start(2)] + str(fitted) + style[match.end(2):]
 
 
@@ -606,10 +622,10 @@ def verify(doc, changes, untouched, *, final, pages):
             if expected and not normal.get_data().strip():
                 raise ValueError("empty appearance: "+name)
             appearance_placement(widget, normal)
-            if name in changes and record.kind == "/Tx" and expected and not record.flags & 4096:
+            if name in changes and record.kind in ("/Tx", "/Ch") and expected:
                 from pypdf.generic import ContentStream
                 ops = ContentStream(normal, doc).operations
-                if any(float(args[1]) < 7 for args, op in ops if op == b"Tf"):
-                    raise ValueError(f"{name}: entry would require type smaller than 7 pt")
+                sizes = (float(args[1]) for args, op in ops if op == b"Tf")
+                review_size(min(sizes, default=None), f"page {number}, field {name}")
     if final:
         verify_saved_text(doc, fields)

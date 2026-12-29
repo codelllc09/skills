@@ -26,13 +26,15 @@ NOTE = ("Bring a copy of the form and label the draft with a project number. "
         + "Inspect all pages in order. "*5 + "Leave the file at the desk. FINAL ")
 
 
-def pages(*args, error=None):
+def pages(*args, error=None, small=None):
     result = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, encoding="utf-8", timeout=45)
     if error:
         assert result.returncode == 1 and error in result.stderr and "Traceback" not in result.stderr, result
         assert not Path(args[-1]).exists()
         return
     assert result.returncode == 0, result
+    if small is not None:
+        assert ("below 7 pt" in result.stderr) == small, result.stderr
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
@@ -191,10 +193,30 @@ class Applications(unittest.TestCase):
         self.assertLessEqual(fit.getbbox()[2], 41*8)
         self.assertEqual("".join(PdfReader("rows-filled.pdf").pages[2].extract_text().split()), "ABAB")
 
+    def test_small_static_text_is_advisory(self):
+        for mode, args in (("plain", []), ("fit", ["--fit"])):
+            entries = [dict(page=1, box=[40, 80, 100, 97], text="C-015", size=6),
+                       dict(page=1, box=[40, 110, 74, 119], text="WWWWWWWW")]
+            plan = write("small.json", entries)
+            dest = mode+"-small.pdf"
+            pages("overlay", "application.pdf", plan, dest, *args, small=True)
+            sizes = {}
+            PdfReader(dest).pages[0].extract_text(
+                visitor_text=lambda s, cm, tm, font, pt: sizes.update({s.strip(): pt}) if s.strip() else None)
+            self.assertEqual(sizes["C-015"], 6)
+            self.assertTrue(0 < sizes["WWWWWWWW"] < 7)
+            for view in [render] + ([print_view] if PRINT else []):
+                ink = ImageChops.difference(view("application.pdf"), view(dest))
+                for entry in entries:
+                    self.assertIsNotNone(ink.crop(tuple(n*2 for n in entry["box"])).getbbox())
+            plan = write("guide.json", [dict(entries[0], size=7)])
+            pages("overlay", "application.pdf", plan, mode+"-guide.pdf", *args, small=False)
+
     def test_tight_static_failures(self):
         item = dict(page=1, box=[30, 30, 130, 44], text="Code", align=1)
-        for items, message in (([item, item], "overlapping"), ([dict(item, size=6)], "7 pt"),
-                               ([dict(item, text="W"*90)], "overflow"),
+        for items, message in (([item, item], "overlapping"), ([dict(item, size=0)], "positive"),
+                               ([dict(item, size=1e-9)], "zero"),
+                               ([dict(item, text="W"*90, size=6)], "overflow"),
                                ([dict(item, text="名字")], "--font"),
                                ([dict(item, box=[-1, 30, 130, 44])], "outside"),
                                ([dict(page=1, box=item["box"])], "missing text")):
@@ -675,12 +697,25 @@ class Applications(unittest.TestCase):
             self.assertIsNotNone(delta)
             x, y, r, b = delta
             self.assertTrue(190 < x < r < 642 and 230 < y < b < 296, delta)
-        for flag in ([], ["--final"], ["--flatten"]):
-            pages("fill", "notes.pdf", write("long.json", {"notes": "W"*1200}), *flag,
-                  "cut-tail.pdf", error="overflow")
+        text = "W"*1200
+        plan = write("long.json", {"notes": text})
+        for mode, flags in (("edit", []), ("final", ["--final"]), ("print", ["--flatten"])):
+            dest = mode+"-long-note.pdf"
+            pages("fill", "notes.pdf", plan, *flags, dest, small=True)
+            page = PdfReader(dest).pages[0]
+            if mode == "print":
+                self.assertIn(text, "".join(page.extract_text().split()))
+            else:
+                field = page["/Annots"][0].get_object()
+                self.assertEqual(field["/V"], text)
+                self.assertEqual("".join(page.extract_xform_text(field["/AP"]["/N"]).split()), text)
+        writer = PdfWriter(clone_from="notes.pdf")
+        writer.pages[0]["/Annots"][0].get_object()[Key("/Rect")] = RectangleObject([93, 150, 323, 156])
+        writer.write("no-room.pdf")
+        pages("fill", "no-room.pdf", plan, "--flatten", "cut-tail.pdf", error="overflow")
 
     def test_multiline_edit_size(self):
-        for size in (0, 8, 12):
+        for size in (0, 6, 8, 12):
             writer = PdfWriter(clone_from="notes.pdf")
             field = writer.pages[0]["/Annots"][0].get_object()
             field[Key("/DA")] = TextStringObject(f"/Helv {size} Tf 0 g")
@@ -693,7 +728,7 @@ class Applications(unittest.TestCase):
             page.extract_xform_text(field["/AP"]["/N"],
                                     visitor_text=lambda s, cm, tm, font, pt: sizes.add(pt) if s.strip() else None)
             self.assertEqual(sizes, {float(field["/DA"].split()[1])})
-            self.assertTrue(7 <= sizes.pop() <= (size or 12))
+            self.assertTrue(min(7, size or 12) <= sizes.pop() <= (size or 12))
             self.assertTrue(field["/DA"].endswith(" Tf 0 g"))
 
     def test_existing_note_ink(self):
@@ -1289,7 +1324,24 @@ class Applications(unittest.TestCase):
             x, y, r, b = delta
             self.assertTrue(490 < x < r < 530 and 326 < y < b < 378, delta)
         plan = write("long.json", {"serial": "W"*36})
-        pages("fill", "registration.pdf", plan, "tiny.pdf", error="7 pt")
+        pages("fill", "registration.pdf", plan, "--final", "tiny.pdf", small=True)
+        self.assertEqual(PdfReader("tiny.pdf").get_fields()["serial"]["/V"], "W"*36)
+
+    def test_keep_small_field_when_changing_font(self):
+        import reportlab
+        font = Path(reportlab.__file__).parent/"fonts/Vera.ttf"
+        writer = PdfWriter(clone_from="registration.pdf")
+        writer.pages[0]["/Annots"][3].get_object()[Key("/DA")] = TextStringObject("/Helv 6 Tf 0 g")
+        writer.write("small-source.pdf")
+        plan = write("small-code.json", {"serial": "ID-23"})
+        for suffix, args in (("native", []), ("custom", ["--font", font])):
+            dest = "small-"+suffix+".pdf"
+            pages("fill", "small-source.pdf", plan, "--final", *args, dest, small=True)
+            page = PdfReader(dest).pages[0]
+            normal = page["/Annots"][3].get_object()["/AP"]["/N"]
+            sizes = set()
+            page.extract_xform_text(normal, visitor_text=lambda s, cm, tm, font, pt: sizes.add(pt) if s.strip() else None)
+            self.assertEqual(sizes, {6})
 
     def test_literal_text_and_auto_size(self):
         value = "/Entry 1 Tf"
@@ -1302,7 +1354,17 @@ class Applications(unittest.TestCase):
         writer = PdfWriter(clone_from="registration.pdf")
         writer.pages[0]["/Annots"][3].get_object()[Key("/DA")] = TextStringObject("/Helv 0 Tf 0 g")
         writer.write("autosize.pdf")
-        pages("fill", "autosize.pdf", write("too-long.json", {"serial": "W"*36}), "auto-tiny.pdf", error="7 pt")
+        for suffix in "AB":
+            value = "W"*48 + suffix
+            dest = "auto-tiny-"+suffix+".pdf"
+            pages("fill", "autosize.pdf", write("long-auto.json", {"serial": value}),
+                  "--flatten", dest, small=True)
+            self.assertIn(value, PdfReader(dest).pages[0].extract_text())
+        for view in [render] + ([print_view] if PRINT else []):
+            delta = ImageChops.difference(view("auto-tiny-A.pdf"), view("auto-tiny-B.pdf")).getbbox()
+            self.assertIsNotNone(delta)
+            x, y, r, b = delta
+            self.assertTrue(490 < x < r < 530 and 326 < y < b < 378, delta)
 
     def test_shared_contents(self):
         for action in ("overlay", "fill"):

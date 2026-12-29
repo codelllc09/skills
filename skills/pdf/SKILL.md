@@ -43,6 +43,7 @@ pdf=("${py[@]}" "$S/scripts/pages.py")
 - 交互表单准备 UTF-8 JSON 如 `{"姓名":"李明","同意":"/Yes"}`。下拉和列表用导出值，多选用完整数组，多行可用 `\n` 分段。用 `"${pdf[@]}" fill input.pdf "$T/values.json" filled.pdf`。中文加 `--font body.ttf`，须覆盖非 ASCII 字符。
 - 静态页已知位置直接叠字。按可见页左上角起算，单位 pt。准备 `[{"page":1,"box":[60,80,180,102],"text":"李明"}]`，用 `"${pdf[@]}" overlay input.pdf "$T/boxes.json" filled.pdf --font body.ttf`。位置未知才用 `layout input.pdf --pages 1`，找方框或行界加 `--guides`。扫描页可用 `preview input.pdf "$T/grid" --grid --pages 1` 读坐标。
 - 窄格或多行可加 `--fit --proof "$T/after"`，按[字形与行距](references/workflows.md#创建和定位)排版。检查行尾、邻格和底图。
+- 低于 7 pt 只提醒。按用户要求、原表和实际阅读尺寸判断。确需小字就保留，否则优先调整换行或可用空间。勿为放大字号删改内容。
 
 ## 完整验收
 
