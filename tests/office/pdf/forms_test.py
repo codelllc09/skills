@@ -13,8 +13,8 @@ from PIL import Image, ImageChops
 import pypdfium2 as pdfium
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (
-    ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, NameObject as Key, NumberObject, RectangleObject,
-    TextStringObject,
+    ArrayObject, BooleanObject, ContentStream, DecodedStreamObject, DictionaryObject, NameObject as Key,
+    NumberObject, RectangleObject, TextStringObject,
 )
 
 import samples
@@ -246,7 +246,7 @@ class Applications(unittest.TestCase):
         widget[Key("/Parent")] = parent_ref
         repeat = DictionaryObject(widget)
         repeat[Key("/P")] = second.indirect_reference
-        repeat[Key("/Rect")] = RectangleObject([30, 60, 250, 85])
+        repeat[Key("/Rect")] = RectangleObject([30, 60, 180, 85])
         duplicate = writer._add_object(repeat)
         parent[Key("/Kids")] = ArrayObject([ref, duplicate])
         writer.root_object["/AcroForm"]["/Fields"][0] = parent_ref
@@ -263,10 +263,41 @@ class Applications(unittest.TestCase):
             diff = ImageChops.difference(render("repeat.pdf", i), render("both.pdf", i))
             x, y, r, b = diff.getbbox()
             self.assertTrue(60 <= x < r <= 500 and top <= y < b <= top+50)
+        long_code = "W"*14 + "-A"
+        pages("fill", "repeat.pdf", write("wide.json", {"ticket": long_code}), "two-sizes.pdf")
+        edited = PdfReader("two-sizes.pdf")
+        sizes = []
+        for page in edited.pages:
+            normal = page["/Annots"][-1].get_object()["/AP"]["/N"]
+            ops = ContentStream(normal, edited).operations
+            sizes.extend(operands[1] for operands, command in ops if command == b"Tf")
+        self.assertEqual(sizes[0], 12)
+        self.assertTrue(7 <= sizes[1] < 12, sizes)
         # Same name on an unrelated field must not be mistaken for another widget.
         second["/Annots"][0].get_object()[Key("/T")] = TextStringObject("ticket")
         writer.write("collision.pdf")
         pages("fill", "collision.pdf", changes, "collision-out.pdf", error="ambiguous")
+
+    def test_shared_appearance(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        first, second = writer.pages
+        src = first["/Annots"][0].get_object()
+        src[Key("/AP")] = writer._add_object(src["/AP"])
+        other = DictionaryObject(src)
+        other[Key("/T")] = TextStringObject("other")
+        other[Key("/P")] = second.indirect_reference
+        ref = writer._add_object(other)
+        writer.root_object["/AcroForm"]["/Fields"][1] = ref
+        second["/Annots"][0] = ref
+        writer.write("twins.pdf")
+        changes = write("twin.json", {"ticket": "C-305"})
+        pages("fill", "twins.pdf", changes, "one-twin.pdf")
+        doc = PdfReader("one-twin.pdf")
+        a, b = [page["/Annots"][0].get_object() for page in doc.pages]
+        self.assertEqual([a["/V"], b["/V"]], ["C-305", "OLD"])
+        self.assertIn(b"C-305", a["/AP"]["/N"].get_data())
+        self.assertIn(b"OLD", b["/AP"]["/N"].get_data())
+        self.assertIsNone(ImageChops.difference(render("twins.pdf", 1), render("one-twin.pdf", 1)).getbbox())
 
     def test_readback_scope(self):
         # Count actual widget reads, not elapsed time on a shared CI worker.
@@ -316,6 +347,40 @@ class Applications(unittest.TestCase):
             self.assertEqual(image.size, (1000, 600))
             red, green, blue = image.convert("RGB").getpixel((636, 357))
             self.assertTrue(red < 10 and 80 < green < 100 and 185 < blue < 205)
+
+    def test_visible_suffix(self):
+        for mode in ("editable", "print"):
+            outputs = []
+            for suffix in "AB":
+                serial = "W"*14 + "-" + suffix
+                plan = write("suffix.json", {"serial": serial})
+                dest = f"{mode}-{suffix}.pdf"
+                pages("fill", "registration.pdf", plan, dest, *(["--flatten"] if mode == "print" else []))
+                pdf = PdfReader(dest)
+                if mode == "editable":
+                    self.assertEqual(pdf.get_fields()["serial"]["/V"], serial)
+                else:
+                    self.assertIn(serial, pdf.pages[0].extract_text())
+                outputs.append(render(dest))
+            delta = ImageChops.difference(*outputs).getbbox()
+            self.assertIsNotNone(delta, mode)
+            x, y, r, b = delta
+            self.assertTrue(490 < x < r < 530 and 326 < y < b < 378, delta)
+        plan = write("long.json", {"serial": "W"*36})
+        pages("fill", "registration.pdf", plan, "tiny.pdf", error="7 pt")
+
+    def test_literal_text_and_auto_size(self):
+        value = "/Entry 1 Tf"
+        pages("fill", "registration.pdf", write("literal.json", {"serial": value}), "literal.pdf")
+        pdf = PdfReader("literal.pdf")
+        widget = pdf.pages[0]["/Annots"][3].get_object()
+        self.assertEqual(widget["/V"], value)
+        ops = ContentStream(widget["/AP"]["/N"], pdf).operations
+        self.assertEqual([operands for operands, op in ops if op == b"Tf"], [["/Helv", 12]])
+        writer = PdfWriter(clone_from="registration.pdf")
+        writer.pages[0]["/Annots"][3].get_object()[Key("/DA")] = TextStringObject("/Helv 0 Tf 0 g")
+        writer.write("autosize.pdf")
+        pages("fill", "autosize.pdf", write("too-long.json", {"serial": "W"*36}), "auto-tiny.pdf", error="7 pt")
 
     def test_shared_contents(self):
         for action in ("overlay", "fill"):

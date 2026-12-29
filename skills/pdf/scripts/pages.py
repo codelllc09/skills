@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 
 from forms import (
-    check_signatures, get, has_form, index, readback_pages, reconnect, snapshot, states, verify, visibility_issue,
+    check_signatures, fit_line, get, has_form, index, readback_pages, reconnect, shared_appearances,
+    snapshot, states, verify, visibility_issue,
 )
 
 
@@ -75,6 +76,7 @@ def save(writer, output, expected_pages, *, review=None, static=False):
 
 def fill(args):
     from pypdf import PdfWriter
+    from pypdf.generic import DictionaryObject, NameObject, TextStringObject
     reader = read(args.source, editing=True)
     original = index(reader)
     if xfa(reader) or any(row.kind == "/Sig" for row in original.values()):
@@ -104,10 +106,13 @@ def fill(args):
     ordinary = {k: v for k, v in values.items() if k not in custom}
     if ordinary.keys() & shadowed:
         raise ValueError("ambiguous short field name")
+    sizes = [(k, i, style) for k, v in ordinary.items() for i, style in fit_line(reader, original[k], v)]
+    shared = shared_appearances(original, ordinary)
     # Custom appearances disable viewer regeneration for the entire document.
     # A simple text edit can preserve it and leave unrelated pages alone.
     regenerate = get(get(reader.root_object, "/AcroForm", {}), "/NeedAppearances")
-    final = args.final or args.flatten or (bool(custom) and getattr(regenerate, "value", False))
+    fixed = bool(custom or sizes)
+    final = args.final or args.flatten or (fixed and getattr(regenerate, "value", False))
     selected = None if final else readback_pages(original, values)
     untouched = {k: snapshot(row) for k, row in original.items() if k not in values and
                  (selected is None or any(n in selected for n, _ in row.widgets))}
@@ -116,9 +121,17 @@ def fill(args):
         verify(doc, values, untouched, final=final, pages=selected)
 
     writer = PdfWriter(clone_from=reader)
-    if custom or any(not original[k].linked for k in values):
-        items = index(writer)
+    if fixed or shared or any(not original[k].linked for k in values):
+        items = index(writer, selected=selected)
         reconnect(writer, items, values)
+        for name, i in shared:
+            widget = items[name].widgets[i][1]
+            ap = DictionaryObject(widget["/AP"])
+            ap[NameObject("/N")] = ap["/N"].clone(writer, force_duplicate=True).indirect_reference
+            widget[NameObject("/AP")] = ap
+        for name, i, style in sizes:
+            widget = items[name].widgets[i][1]
+            widget[NameObject("/DA")] = TextStringObject(style)
 
     # A font warning can include private text and still yield a valid /V with a broken appearance.
     class FormWarnings(logging.Handler):

@@ -1,5 +1,7 @@
 """Cross-check AcroForm field identities with actual page annotations."""
 from dataclasses import dataclass, field as member
+import math
+import re
 from placement import bounds, visible
 
 
@@ -205,6 +207,66 @@ def snapshot(record):
     return (inherited(record.raw, "/V"), tuple((n, widget.get("/AS")) for n, widget in record.widgets))
 
 
+def shared_appearances(fields, ordinary):
+    """The native writer replaces /AP /N by object number, even if shared."""
+    refs = {}
+    if ordinary:
+        for name, record in fields.items():
+            for i, (_, widget) in enumerate(record.widgets):
+                normal = get(widget, "/AP", {}).get("/N")
+                if normal is not None:
+                    refs.setdefault(identity(normal), []).append((name, i))
+    return [(k, i) for group in refs.values() if len(group) > 1 for k, i in group if k in ordinary]
+
+
+def fit_line(doc, record, value):
+    """Yield only the single-line widgets that need a smaller fixed size."""
+    if not value or record.kind != "/Tx" or record.flags & (4096 | 8192 | 1048576 | 33554432):
+        return
+    if any(ord(c) < 32 for c in value):
+        raise ValueError("expected single-line text")
+    form = get(doc.root_object, "/AcroForm", {})
+    for i, (number, widget) in enumerate(record.widgets):
+        style = str(inherited(widget, "/DA", get(form, "/DA", "")))
+        match = re.search(r"(/\S+)\s+(\d+(?:\.\d*)?|\.\d+)\s+Tf\b", style)
+        if not match or not (size := float(match[2])):
+            continue  # Native autosizing, checked on readback.
+        left, bottom, right, top = bounds(widget["/Rect"])
+        width, height = right-left, top-bottom
+        if doc.pages[number-1].rotation % 180:
+            width, height = height, width
+        border = max(1, float(get(get(widget, "/BS", {}), "/W", 1)))
+        room = width - 4*border
+        resources = inherited(widget, "/DR", get(form, "/DR", {}))
+        resource = get(get(resources, "/Font", {}), match[1], {})
+        base = str(resource.get("/BaseFont", match[1])).lstrip("/")
+        widths = get(resource, "/Widths", [])
+        if widths and value.isascii():
+            first = int(get(resource, "/FirstChar", 0))
+            codes = [ord(c)-first for c in value]
+            if not all(0 <= code < len(widths) for code in codes):
+                continue
+            length = sum(float(widths[code].get_object()) for code in codes)/1000
+        elif not widths and base.startswith(("Helvetica", "Courier", "Times-")):
+            # Short ASCII entries in these standard fonts need no typesetter.
+            if value.isascii() and len(value)*size*1.1 <= room and size*1.2 <= height-2*border:
+                continue
+            from reportlab.pdfbase import pdfmetrics
+            if base not in pdfmetrics.standardFonts:
+                continue
+            length = pdfmetrics.stringWidth(value, base, 1)
+        else:
+            continue
+        if length <= 0:
+            raise ValueError("cannot measure entry")
+        limit = min(room / length, (height-2*border) / 1.2)
+        if limit < size:
+            if limit < 7:
+                raise ValueError("entry would require type smaller than 7 pt")
+            fitted = math.floor(limit*10)/10
+            yield i, style[:match.start(2)] + str(fitted) + style[match.end(2):]
+
+
 def readback_pages(original, changes):
     """Shared widgets and parent fields can affect pages outside a local edit."""
     touched = {n for name in changes for n, _ in original[name].widgets}
@@ -255,3 +317,8 @@ def verify(doc, changes, untouched, *, final, pages):
                 raise ValueError("missing appearance: "+name)
             if expected and not normal.get_data().strip():
                 raise ValueError("empty appearance: "+name)
+            if name in changes and record.kind == "/Tx" and expected and not record.flags & 4096:
+                from pypdf.generic import ContentStream
+                ops = ContentStream(normal, doc).operations
+                if any(float(args[1]) < 7 for args, op in ops if op == b"Tf"):
+                    raise ValueError(f"{name}: entry would require type smaller than 7 pt")
