@@ -100,7 +100,12 @@ def compare(path, expected, tolerance):
             name, key = address(ref)
             if name not in book.sheetnames:
                 raise ValueError("unknown output: "+ref)
-            value = book[name][key].value
+            cell = book[name][key]
+            value = cell.value
+            # recalc has already rejected missing caches. openpyxl reads
+            # t="str" with an empty <v/> as None, just like a blank cell.
+            if value is None and cell.data_type == "str":
+                value = ""
             if not isinstance(value, (int, float, str, type(None))):
                 raise ValueError(f"{ref}: use a text, boolean or numeric output")
             actual[ref] = value

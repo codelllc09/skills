@@ -34,13 +34,14 @@ sheet["B2"] = 4
 book.save("draft.xlsx")
 ```
 
-- openpyxl 回存可能清空公式缓存。仅改已有格的字形或填充用 `cells.py`。改值后按影响范围重算，重开 `data_only=True` 版本核对结果。公式返回空串时用 XML 中的 `t="str"` 与 `<v/>` 区分缺失缓存。
+- openpyxl 回存可能清空缓存、展开共享公式。仅改字形或填充用 `cells.py`。需保留分组时，在可信副本中局部填普通公式，避开共享组和数组区。若计算链已失效，同步移除链、关系及类型声明，再用 `recalc` 回填，核对分组 `si`、范围 `ref` 和结果。
+- 改值后按影响范围重算，重开 `data_only=True` 版本核对结果。公式空串在 XML 中为 `t="str"` 和 `<v/>`，缺少 `<v>` 表示无缓存。
 - XLTX 用 `"${py[@]}" "$S/scripts/package_io.py" input.xltx input.xlsx` 转副本。XLSM 用 `keep_vba=True` 另存同类文件，核对控件、签名和图形。增删行列后核对名称、数据验证、公式和图表范围。
 - CSV / TSV 用 `csv.reader` 和 `newline=""`，确认编码和分隔符。保留前导零、长标识符和时区。外来文字用 `write_string`，避免被执行为公式。
 
 ## 输入试算
 
-`"${book[@]}" trial model.xlsx cases.json` 在独立副本中逐组试改输入，重算后比对预期输出，失败返回 1。先根据原始数据独立计算预期值。覆盖关键依赖、零值和空白，可加非负绝对误差 `tolerance`。只改样式时跳过。
+`"${book[@]}" trial model.xlsx cases.json` 在独立副本中逐组试改输入，重算后比对预期输出，失败返回 1。先按原始数据独立验算，至少选一组能让结果变化的输入，防止常数冒充公式。`expect` 区分空白 `null`、公式空串 `""`、零和布尔值。可加非负绝对误差 `tolerance`。只改样式时跳过。
 
 ```json
 [
