@@ -1,5 +1,6 @@
 """Read PDF pages, render form appearances, assemble pages or fill AcroForms."""
 import argparse
+from contextlib import ExitStack
 from io import BytesIO
 import json
 import logging
@@ -69,7 +70,7 @@ def encode(writer, expected_pages):
     return buf, check
 
 
-def save(writer, output, expected_pages, *, review=None, static=False):
+def save(writer, args, expected_pages, *, review=None, static=False, proof_pages=None):
     buf, check = encode(writer, expected_pages)
     if review:
         review(check)
@@ -79,8 +80,24 @@ def save(writer, output, expected_pages, *, review=None, static=False):
         buf, check = encode(writer, expected_pages)
         if has_form(check):
             raise ValueError("form field remains after flattening")
-    with output.open("xb") as f:
-        f.write(buf.getbuffer())
+    # Render the checked bytes, including any flattening. Only undo paths created here.
+    with ExitStack() as rollback:
+        if getattr(args, "proof", None):
+            if args.proof.resolve().is_relative_to(args.output.resolve()):
+                raise ValueError("proof directory conflicts with PDF output path")
+            if args.output.exists():
+                raise FileExistsError(f"output already exists: {args.output}")
+            args.proof.mkdir(mode=0o700, parents=True)
+            rollback.callback(args.proof.rmdir)
+            for n, image in images(buf, args.dpi, selected=proof_pages):
+                path = args.proof / f"page-{n:04}.png"
+                with path.open("xb") as f:
+                    rollback.callback(path.unlink, missing_ok=True)
+                    image.save(f, format="PNG")
+        with args.output.open("xb") as f:
+            rollback.callback(args.output.unlink, missing_ok=True)
+            f.write(buf.getbuffer())
+        rollback.pop_all()
 
 
 def editable_fields(reader):
@@ -169,7 +186,10 @@ def fill(args):
             custom_fields(writer, items, custom, args.font)
     finally:
         logger.removeHandler(guard)
-    save(writer, args.output, len(reader.pages), review=review, static=args.flatten)
+    proof_pages = None
+    if args.proof and not final:
+        proof_pages = sorted({n-1 for field in available.values() for n in field["pages"]})
+    save(writer, args, len(reader.pages), review=review, static=args.flatten, proof_pages=proof_pages)
 
 
 def rotate(args):
@@ -191,7 +211,7 @@ def rotate(args):
         if affected:
             verify(doc, {}, affected, final=False, pages=readback_pages(fields, affected))
 
-    save(writer, args.output, len(reader.pages), review=review)
+    save(writer, args, len(reader.pages), review=review)
 
 
 def assemble(args):
@@ -208,23 +228,23 @@ def assemble(args):
     if args.rotate:
         for page in writer.pages:
             page.rotation += args.rotate
-    save(writer, args.output, count)
+    save(writer, args, count)
 
 
-def images(args, selected=None):
+def images(source, dpi, spec=None, *, selected=None):
     import pypdfium2 as pdfium
-    if not 36 <= args.dpi <= 600:
+    if not 36 <= dpi <= 600:
         raise ValueError("dpi must be between 36 and 600")
     try:
-        doc = pdfium.PdfDocument(args.source)
+        doc = pdfium.PdfDocument(source)
     except pdfium.PdfiumError as exc:
         raise ValueError(f"cannot render PDF: {exc}") from None
     with doc:
         doc.init_forms()
-        pages = selection(args.pages, len(doc)) if selected is None else selected
+        pages = selection(spec, len(doc)) if selected is None else selected
         for i in dict.fromkeys(pages):
             page = doc[i]
-            scale = args.dpi / 72
+            scale = dpi / 72
             w, h = page.get_size()
             if math.ceil(w * scale) * math.ceil(h * scale) > 32_000_000:
                 raise ValueError("large page: use a lower --dpi")
@@ -240,7 +260,7 @@ def images(args, selected=None):
 
 def output_images(args, selected=None):
     # Invalid selections must not leave a directory that blocks a retry.
-    for i, frame in enumerate(images(args, selected)):
+    for i, frame in enumerate(images(args.source, args.dpi, args.pages, selected=selected)):
         if i == 0:
             args.directory.mkdir(parents=True, exist_ok=False)
         yield frame
@@ -307,7 +327,7 @@ def ocr(args):
         mode = tesserocr.PSM
         engine.SetPageSegMode({"page": mode.AUTO, "block": mode.SINGLE_BLOCK,
                                 "line": mode.SINGLE_LINE, "sparse": mode.SPARSE_TEXT}[args.layout])
-        for number, image in images(args):
+        for number, image in images(args.source, args.dpi, args.pages):
             engine.SetImage(image)
             engine.SetSourceResolution(args.dpi)
             text = engine.GetUTF8Text()
@@ -339,6 +359,9 @@ def main():
             cmd.add_argument("values", type=Path)
             cmd.add_argument("output", type=Path)
             cmd.add_argument("--font", type=Path, help="TrueType font for single-line entries")
+            cmd.add_argument("--proof", type=Path, metavar="DIR",
+                             help="render changed pages in a new directory, all pages for final forms")
+            cmd.add_argument("--dpi", type=int, help="proof resolution (default 144)")
         if action == "fill":
             cmd.add_argument("--flatten", action="store_true", help="explicit static print copy")
             cmd.add_argument("--final", action="store_true", help="also check existing values and appearances")
@@ -357,6 +380,11 @@ def main():
         if action not in ("fill", "overlay"):
             cmd.add_argument("--pages", help="1-based selection, e.g. 3,1-2; applied per input")
     args = parser.parse_args()
+    if args.action in ("fill", "overlay"):
+        if args.dpi is not None and not args.proof:
+            parser.error("--dpi requires --proof for this command")
+        if args.dpi is None:
+            args.dpi = 144
     if args.action == "render":
         for number, image in output_images(args):
             image.save(args.directory / f"page-{number:04}.png")
@@ -395,8 +423,10 @@ def document(args):
         if has_form(reader):
             raise ValueError("use fill for interactive forms")
         writer = PdfWriter(clone_from=reader)
-        overlay(writer, read_plan(args.values), args.font)
-        save(writer, args.output, len(reader.pages))
+        items = read_plan(args.values)
+        overlay(writer, items, args.font)
+        proof_pages = sorted({item["page"]-1 for item in items}) if args.proof else None
+        save(writer, args, len(reader.pages), proof_pages=proof_pages)
     elif args.action == "preview":
         preview(args)
     else:

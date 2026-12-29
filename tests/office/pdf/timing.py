@@ -15,7 +15,7 @@ from PIL import Image
 from pypdf import PdfReader
 
 import samples
-from forms_test import SCRIPT, render, write
+from forms_test import SCRIPT, check_proof, render, write
 
 
 def check_ticket(path, value):
@@ -68,20 +68,28 @@ def measure_session():
 def measure(baseline, task):
     times = {"base": [], "current": []}
     scripts = [("base", baseline), ("current", SCRIPT)]
-    original = Path({"render": "schedule.pdf", "fill": "packet.pdf", "radio": "registration.pdf"}[task])
+    original = Path({"render": "schedule.pdf", "radio": "registration.pdf"}.get(task, "packet.pdf"))
     data = original.read_bytes()
     reference = None
     for i in range(8):  # One warmup pair, then seven measured pairs.
         for label, script in scripts if i % 2 else reversed(scripts):
             dest = Path(f"{task}-{label}-{i}")
             if task == "render":
-                args = [task, original, dest, "--pages", "17", "--dpi", "200"]
+                commands = [[task, original, dest, "--pages", "17", "--dpi", "200"]]
             else:
+                proof = dest
                 dest = dest.with_suffix(".pdf")
-                args = ["fill", original, f"{task}.json", dest]
+                plan = "radio.json" if task == "radio" else "fill.json"
+                commands = [["fill", original, plan, dest]]
+                if task == "proof":
+                    if label == "base":
+                        commands.append(["render", dest, proof, "--pages", "1", "--dpi", "144"])
+                    else:
+                        commands[0].extend(["--proof", proof, "--dpi", "144"])
             started = perf_counter()
-            subprocess.run([sys.executable, "-X", "utf8", script, *args],
-                           stdout=subprocess.PIPE, check=True, timeout=45)
+            for args in commands:
+                subprocess.run([sys.executable, "-X", "utf8", script, *args],
+                               stdout=subprocess.PIPE, check=True, timeout=45)
             elapsed = 1000 * (perf_counter() - started)
             assert original.read_bytes() == data
             if task == "render":
@@ -101,6 +109,8 @@ def measure(baseline, task):
                 assert image.getpixel((248, 154)) > 150 and image.getpixel((428, 154)) < 80
             else:
                 check_ticket(dest, "C-305")
+                if task == "proof":
+                    check_proof(proof, dest, 1)
             if i:
                 times[label].append(elapsed)
     report(task, times)
@@ -114,7 +124,7 @@ def report(task, times):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", nargs="?", type=Path, help="previous pages.py with its sibling scripts")
-    parser.add_argument("--task", choices=("render", "fill", "radio", "session"))
+    parser.add_argument("--task", choices=("render", "fill", "radio", "proof", "session"))
     args = parser.parse_args()
     if args.task != "session" and not args.baseline:
         parser.error("provide a baseline pages.py or use --task session")

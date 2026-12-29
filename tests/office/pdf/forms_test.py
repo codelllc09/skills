@@ -47,6 +47,16 @@ def render(path, index=0):
         return doc[index].render(scale=2).to_pil().convert("RGB")
 
 
+def check_proof(folder, path, *numbers):
+    expected = {f"page-{n:04}.png" for n in numbers}
+    assert {p.name for p in Path(folder).iterdir()} == expected
+    for n in numbers:
+        with Image.open(Path(folder)/f"page-{n:04}.png") as image:
+            actual = image.convert("RGB")
+            reference = render(path, n-1)
+            assert actual.size == reference.size and not ImageChops.difference(actual, reference).getbbox()
+
+
 def print_view(path):
     """Rasterize page one via PostScript without accessing a print queue."""
     with TemporaryDirectory() as folder:
@@ -111,7 +121,8 @@ class Applications(unittest.TestCase):
         self.assertEqual(info["boxes"][0]["box"], box)
         self.assertEqual(list(Path("plan").iterdir()), [Path("plan/page-0002.png")])
         check_mark("plan/page-0002.png", original, box)
-        pages("overlay", "application.pdf", plan, "named.pdf", *(["--font", FONT] if FONT else []))
+        pages("overlay", "application.pdf", plan, "named.pdf", "--proof", "named", *(["--font", FONT] if FONT else []))
+        check_proof("named", "named.pdf", 2)
         pdf = PdfReader("named.pdf")
         self.assertEqual(len(pdf.pages), 2)
         self.assertIn(name, pdf.pages[1].extract_text())
@@ -417,7 +428,8 @@ class Applications(unittest.TestCase):
         info, = pages("inspect", "repeat.pdf", "--pages", "1")
         self.assertEqual(info["fields"]["ticket"]["pages"], [1, 2])
         changes = write("repeat.json", {"ticket": "C-305"})
-        pages("fill", "repeat.pdf", changes, "both.pdf")
+        pages("fill", "repeat.pdf", changes, "both.pdf", "--proof", "both")
+        check_proof("both", "both.pdf", 1, 2)
         after = PdfReader("both.pdf")
         self.assertEqual(after.get_fields()["ticket"]["/V"], "C-305")
         self.assertEqual(after.get_fields()["venue"]["/V"], "Hall 1")
@@ -485,6 +497,47 @@ class Applications(unittest.TestCase):
             self.assertEqual(values.pop("ticket"), "C-305")
             self.assertEqual(list(values.values()), ["Hall 1"] * 23)
 
+    def test_proof_scope(self):
+        changes = write("proof.json", {"venue": "Hall 2"})
+        for name, flags, numbers in [("local", [], [2]), ("review", ["--final"], [1, 2]),
+                                     ("flat", ["--flatten"], [1, 2])]:
+            with self.subTest(mode=name):
+                path = name+"-proof.pdf"
+                pages("fill", "ticket.pdf", changes, path, "--proof", name, *flags)
+                check_proof(name, path, *numbers)
+        self.assertIsNone(PdfReader("flat-proof.pdf").get_fields())
+
+    def test_proof_output_guards(self):
+        plan = write("proof-id.json", {"ticket": "C-305"})
+        args = ["fill", "ticket.pdf", plan, "--proof", "proof-check"]
+        pages(*args, "--dpi", "0", "proof-fail.pdf", error="dpi")
+        self.assertFalse(Path("proof-check").exists())
+        pages("fill", "ticket.pdf", plan, "--proof", "nested.pdf/images", "nested.pdf", error="output path")
+        pages(*args, "--dpi", "72", "proof-retry.pdf")
+        png = Path("proof-check/page-0001.png")
+        with Image.open(png) as image:
+            self.assertEqual(image.size, (380, 240))
+        before = png.read_bytes()
+        pages(*args, "proof-again.pdf", error="exists")
+        self.assertEqual(png.read_bytes(), before)
+        source = Path("ticket.pdf").read_bytes()
+        result = subprocess.run([sys.executable, SCRIPT, "fill", "ticket.pdf", plan, "ticket.pdf",
+                                 "--proof", "proof-existing"], capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(Path("ticket.pdf").read_bytes(), source)
+        self.assertFalse(Path("proof-existing").exists())
+
+    def test_proof_late_failure(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        writer.pages[1].mediabox = RectangleObject([0, 0, 3000, 3100])
+        writer.write("poster.pdf")
+        plan = write("poster.json", {"ticket": "C-308"})
+        args = ["fill", "poster.pdf", plan, "--proof", "poster", "--final"]
+        pages(*args, "poster-proof.pdf", error="large page")
+        self.assertFalse(Path("poster").exists())
+        pages(*args, "--dpi", "36", "poster-proof.pdf")
+        self.assertEqual(len(list(Path("poster").glob("*.png"))), 2)
+
     def test_selected_preview(self):
         plan = write("subset.json", [dict(page=1, box=[40, 70, 180, 90], text="Draft"),
                                      dict(page=2, box=[710, 0, 720, 18], text="Pending")])
@@ -533,7 +586,7 @@ class Applications(unittest.TestCase):
         page = render("slot.pdf").convert("L")
         self.assertGreater(page.getpixel((248, 154)), 150)
         self.assertLess(page.getpixel((428, 154)), 80)
-        self.assertNotIn("reportlab", imports)
+        self.assertFalse(imports & {"reportlab", "pypdfium2"})
 
     def test_rotate_in_document(self):
         pages("rotate", "handout.pdf", "--pages", "2", "--degrees", "270", "-o", "upright.pdf")
