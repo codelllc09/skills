@@ -86,15 +86,73 @@ def chart_issues(root):
                 yield ("duplicate axis ID", number)
 
 
+def unsigned(value):
+    digits = (value or "").strip().removeprefix("+")
+    if not digits.isascii() or not digits.isdecimal():
+        return None
+    digits = digits.lstrip("0") or "0"
+    if len(digits) <= 10 and (number := int(digits)) <= 0xFFFFFFFF:
+        return number
+    return None
+
+
+def connector_info(shape):
+    """A free tip is valid. Only an explicit binding must resolve on this slide."""
+    def end(tag):
+        item = shape.find(P+"nvCxnSpPr/"+P+"cNvCxnSpPr/"+A+tag)
+        if item is not None:
+            return dict(shape=unsigned(item.get("id")), site=unsigned(item.get("idx")))
+        return None
+
+    def arrow(tag):
+        item = shape.find(P+"spPr/"+A+"ln/"+A+tag)
+        return item.get("type", "none") if item is not None else "none"
+
+    geom = shape.find(P+"spPr/"+A+"prstGeom")
+    route = geom.get("prst") if geom is not None else None
+    if route in ("line", "straightConnector1"):
+        route = "straight"
+    return dict(start=end("stCxn"), end=end("endCxn"), route=route,
+                head=arrow("headEnd"), tail=arrow("tailEnd"))
+
+
+def connector_issues(shapes):
+    for sid, shape in shapes.items():
+        if shape is None or shape.tag != P+"cxnSp":
+            continue
+        info = connector_info(shape)
+        for key in ("start", "end"):
+            if not (tip := info[key]):
+                continue
+            target = shapes.get(tip["shape"])
+            if target is None or target.tag == P+"spTree":
+                yield ("missing connector target", sid, key, tip["shape"])
+                continue
+            if target is shape:
+                yield ("connector targets itself", sid, key)
+                continue
+            geom = target.find(P+"spPr/"+A+"prstGeom")
+            four = geom is not None and geom.get("prst") in ("rect", "roundRect", "diamond")
+            if tip["site"] is None or (four and tip["site"] >= 4):
+                yield ("invalid connector site", sid, key, tip["site"])
+
+
 def slide_issues(root):
     # A compatibility choice and its fallback may deliberately reuse IDs.
-    ids = Counter(node.get("id") for node in root.iter(P+"cNvPr")
-                  if next(node.iterancestors(MC+"Fallback"), None) is None)
-    for key, count in ids.items():
-        if count > 1:
-            yield ("duplicate shape ID", key)
+    shapes = {}
+    for meta in root.iter(P+"cNvPr"):
+        if next(meta.iterancestors(MC+"Fallback"), None) is not None:
+            continue
+        sid = unsigned(meta.get("id"))
+        if sid is None:
+            yield ("invalid shape ID", meta.get("id"))
+        elif sid in shapes:
+            yield ("duplicate shape ID", str(sid))
+        else:
+            shapes[sid] = meta.getparent().getparent()
+    yield from connector_issues(shapes)
     for node in root.iter(P+"spTgt", P+"bldP", P+"bldDgm", P+"bldOleChart", P+"bldGraphic"):
-        if node.get("spid") not in ids:
+        if unsigned(node.get("spid")) not in shapes:
             yield ("missing animation target", node.get("spid"))
 
 

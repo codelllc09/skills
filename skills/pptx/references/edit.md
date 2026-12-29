@@ -87,7 +87,9 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 
 只读、无窗口打开，禁用宏，不请求修复。另存、关闭、重开，检查 `report.json` 中的母版数、分节、页码、隐藏状态及对象数。`-Preview` 含隐藏页，重复导出不一致会保留首张并标记 `unstable`。不据此断言软件未做内部修正。
 
-回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 核对文字、表格及显式边线、备注、图片、母版与版式归属、链接、图表引用区域及内嵌工作簿。另比对页内动画和换页标记，播放效果仍需放映确认。
+要实测拖动可加 `-CheckConnectors`。在重开的只读副本里逐端移动，检查线条跟随及原节点绑定，丢弃移动。核对 `unbound` 中两端自由的线是否为分隔线等。仅一端绑定或没有可测连线会报错。不测试组内拖动，独立标注另看位置。
+
+回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 核对文字、表格及显式边线、备注、图片、母版与版式归属、链接、图表引用区域及内嵌工作簿。`connectors` 比对两端对象、连接点、线型和箭头。另比对页内动画和换页标记，播放效果仍需放映确认。
 
 差异或未覆盖对象返回非零。工作簿字节变化需复查，不能直接判作数据丢失。再对重存稿做结构检查。
 

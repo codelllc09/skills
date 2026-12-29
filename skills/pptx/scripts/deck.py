@@ -18,7 +18,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.opc.constants import CONTENT_TYPE as CT
 from pptx.package import Package
 from pptx.util import Inches
-from format_checks import A, MAX_AXIS_ID, MC, P, partial_content
+from format_checks import A, MAX_AXIS_ID, MC, P, connector_info, partial_content
 from package_io import RID, check_conversion, parse
 
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
@@ -140,7 +140,7 @@ def data_view(chart):
     return Chart(parse_xml(ET.tostring(view)), chart.part)
 
 
-def describe(shape, check=False):
+def describe(shape, check=False, *, connectors=True):
     obj = {"id": shape.shape_id, "name": shape.name, "type": getattr(shape.shape_type, "name", "UNKNOWN")}
     props = shape.element.find("./*/{*}cNvPr")
     if props is not None and props.get("descr"):
@@ -148,8 +148,14 @@ def describe(shape, check=False):
     dims = (shape.left, shape.top, shape.width, shape.height)
     if None not in dims:
         obj["xywh"] = [round(v / Inches(1), 4) for v in dims]
+        if shape.element.tag == P+"cxnSp" and shape.rotation % 180 == 90:
+            # Vertical elbows have an unrotated drawing frame around the same center.
+            x, y, w, h = obj["xywh"]
+            obj["xywh"] = [round(x+(w-h)/2, 4), round(y+(h-w)/2, 4), h, w]
+    if connectors and shape.element.tag == P+"cxnSp":
+        obj["connector"] = connector_info(shape.element)
     if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-        obj["children"] = [describe(item, check) for item in shape.shapes]
+        obj["children"] = [describe(item, check, connectors=connectors) for item in shape.shapes]
     elif shape.has_table:
         obj["rows"] = [[cell.text for cell in row.cells] for row in shape.table.rows]
     elif shape.has_chart:

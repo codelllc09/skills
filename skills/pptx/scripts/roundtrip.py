@@ -11,7 +11,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from chart_edit import parse_range
 from deck import describe
-from format_checks import A, C, P, P14, partial_content, sections
+from format_checks import A, C, P, P14, connector_info, partial_content, sections
 from package_io import RID
 
 
@@ -122,7 +122,9 @@ def snapshot(path):
                for j, layout in enumerate(master.slide_layouts)}
     for n, slide in enumerate(deck.slides, 1):
         page = dict(id=slide.slide_id, hidden=slide.element.get("show") in ("false", "0", "off"),
-                    objects=[describe(s) for s in slide.shapes], notes=None,
+                    objects=[describe(s, connectors=False) for s in slide.shapes], notes=None,
+                    connectors=[(s.shape_id, connector_info(s.element))
+                                for s in shapes(slide.shapes) if s.element.tag == P+"cxnSp"],
                     layout=layouts.get(slide.slide_layout.part), animations=timeline(slide.element),
                     transitions=[signature(t) for t in slide.element.findall(P+"transition")],
                     table_borders=[table_borders(t) for t in slide.element.iter(A+"tbl")],

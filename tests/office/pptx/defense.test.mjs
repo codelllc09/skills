@@ -31,3 +31,5 @@ test("pptx native chart families retain their axes, labels and editable data",
 	t => suite(t, "charts.py"));
 test("pptx font checks distinguish missing families, missing glyphs and rendered substitutions",
 	t => suite(t, "typography.py"));
+test("pptx connectors retain both targets, connection sites and arrows after editing",
+	t => suite(t, "connectors.py"));

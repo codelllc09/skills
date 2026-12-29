@@ -4,7 +4,8 @@
 param(
     [Parameter(Mandatory)][string[]]$Source,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [switch]$Preview
+    [switch]$Preview,
+    [switch]$CheckConnectors
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,6 +63,54 @@ function Read-DeckState($Deck, $ImageFolder) {
         sections = $groups; pages = $pages }
 }
 
+function Test-NodeMove($Line, $Node) {
+    $x = $Node.Left
+    $y = $Node.Top
+    $bounds = $Line.Left, $Line.Top, $Line.Width, $Line.Height
+    try {
+        $Node.IncrementLeft(9)
+        $Node.IncrementTop(5)
+        $c = $Line.ConnectorFormat
+        if (-not ($c.BeginConnected -and $c.EndConnected)) { return $false }
+        $after = $Line.Left, $Line.Top, $Line.Width, $Line.Height
+        for ($i = 0; $i -lt $bounds.Count; $i++) {
+            if ([math]::Abs($after[$i] - $bounds[$i]) -gt 0.01) { return $true }
+        }
+        return $false
+    } finally {
+        $Node.Left = $x
+        $Node.Top = $y
+    }
+}
+
+function Read-Connectors($Deck, $Unbound) {
+    for ($i = 1; $i -le $Deck.Slides.Count; $i++) {
+        $shapes = $Deck.Slides.Item($i).Shapes
+        for ($j = 1; $j -le $shapes.Count; $j++) {
+            $line = $shapes.Item($j)
+            if ($line.Connector -ne -1) { continue }
+            $c = $line.ConnectorFormat
+            if (-not ($c.BeginConnected -or $c.EndConnected)) {
+                # Plain separators are also connector shapes. Keep them visible for review.
+                $Unbound.Add([ordered]@{ slide = $i; id = $line.Id })
+                continue
+            }
+            if (-not ($c.BeginConnected -and $c.EndConnected)) {
+                throw "Slide $i connector $($line.Id) has a free end."
+            }
+            $a = $c.BeginConnectedShape
+            $b = $c.EndConnectedShape
+            $edge = [ordered]@{ slide = $i; id = $line.Id; start = $a.Id; end = $b.Id
+                startSite = $c.BeginConnectionSite; endSite = $c.EndConnectionSite
+                startMoved = Test-NodeMove $line $a
+                endMoved = Test-NodeMove $line $b }
+            $edge.attached = $c.BeginConnected -and $c.EndConnected -and
+                $c.BeginConnectedShape.Id -eq $edge.start -and $c.EndConnectedShape.Id -eq $edge.end
+            $edge
+        }
+    }
+}
+
 function Test-DeckRoundTrip($App, $File) {
     $out = Join-Path $folder $File.Name
     $original = (Get-FileHash -LiteralPath $File.FullName).Hash
@@ -79,11 +128,27 @@ function Test-DeckRoundTrip($App, $File) {
             if ($phase -eq 'before') {
                 $stage = 'save'
                 $deck.SaveAs($out, 24) # ppSaveAsOpenXMLPresentation
+            } elseif ($CheckConnectors) {
+                $stage = 'move connector ends'
+                $copyHash = (Get-FileHash -LiteralPath $out).Hash
+                try {
+                    $result.unbound = [Collections.Generic.List[object]]::new()
+                    $result.connectors = @(Read-Connectors $deck $result.unbound)
+                } finally {
+                    # Discard edits to the reopened read-only copy.
+                    $deck.Saved = -1
+                }
+                if (-not $result.connectors.Count -or $result.connectors.Where({
+                    -not ($_.startMoved -and $_.endMoved -and $_.attached)
+                }).Count) { throw 'Missing or unresponsive connectors.' }
             }
             $stage = "close $phase"
             $deck.Close()
             [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($deck)
             $deck = $null
+        }
+        if ($CheckConnectors -and $copyHash -ne (Get-FileHash -LiteralPath $out).Hash) {
+            throw 'The move test changed the saved copy.'
         }
         $result.unstable = @(
             foreach ($state in $result.before, $result.after) {
@@ -106,11 +171,14 @@ function Test-DeckRoundTrip($App, $File) {
 
 $app = $null
 $security = $null
+$alerts = $null
 try {
     $app = New-Object -ComObject PowerPoint.Application
     if ($app.Presentations.Count -ne 0) { throw 'Unexpected open presentations.' }
     $security = $app.AutomationSecurity
     $app.AutomationSecurity = 3 # msoAutomationSecurityForceDisable
+    $alerts = $app.DisplayAlerts
+    $app.DisplayAlerts = 1 # ppAlertsNone
     $report = [ordered]@{ application = $app.Name; version = $app.Version; build = $app.Build
         preview = [bool]$Preview; results = @(foreach ($file in $files) { Test-DeckRoundTrip $app $file }) }
     $json = $report | ConvertTo-Json -Depth 10
@@ -119,6 +187,7 @@ try {
 } finally {
     if ($app) {
         try {
+            if ($null -ne $alerts) { $app.DisplayAlerts = $alerts }
             if ($null -ne $security) { $app.AutomationSecurity = $security }
         } finally {
             if ($app.Presentations.Count -eq 0) { $app.Quit() }
