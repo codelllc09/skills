@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -223,14 +223,257 @@ test("mirror.sh sync reports failure when mirror is missing", { skip: bashSkip }
 	}
 });
 
-test("install-hook rejects non-root/bare/submodule paths and resolves a linked worktree to the main repo", { skip: bashSkip }, () => {
+test("ensure repairs only private standard hooks and leaves a healthy installation untouched", { skip: gateSkip }, t => {
+	const home = mkdtempSync(path.join(os.tmpdir(), "guard-ensure-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const repo = path.join(home, "fixture");
+	const hooks = path.join(repo, ".git", "hooks");
+	const push = path.join(hooks, "pre-push");
+	const staged = path.join(hooks, "pre-commit");
+	const cfg = path.join(home, "ledger.json");
+	const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(home, "empty"),
+		GIT_GUARD_HOME: path.dirname(scripts), PRIVACY_CFG: cfg };
+	writeFileSync(cfg, '{"repos":{}}');
+	assert.equal(run("git", ["init", "-q", repo], { env }).status, 0);
+	const check = (...flags) => {
+		const r = run(bashCmd, [path.join(scripts, "install-hook.sh"), "--ensure", ...flags, repo], { env });
+		const result = JSON.parse(r.stdout);
+		assert.equal(r.status, result.ok ? 0 : 1, r.stderr);
+		return result;
+	};
+	assert.equal(check().reason, "repaired");
+	assert.equal(existsSync(staged), false);
+	const original = readFileSync(push, "utf8");
+	const stat = statSync(push);
+	assert.deepEqual(check(), { index: 0, ok: true, reason: "" });
+	assert.equal(statSync(push).ino, stat.ino);
+	assert.equal(statSync(push).mtimeMs, stat.mtimeMs);
+	assert.equal(check("--staged").reason, "repaired");
+	const stagedOriginal = readFileSync(staged, "utf8");
+	writeFileSync(staged, stagedOriginal.replace("|| exit 1", "|| exit 2"));
+	assert.equal(check().reason, "repaired");
+	assert.equal(readFileSync(staged, "utf8"), stagedOriginal);
+	if (process.platform !== "win32") {
+		chmodSync(push, 0o600);
+		assert.equal(check().reason, "repaired");
+		assert.equal(readFileSync(push, "utf8"), original);
+	}
+	for (const custom of ["#!/bin/sh\nexit 0\n", original.replace("|| exit 1", "|| exit 2") + "echo custom\n"]) {
+		writeFileSync(push, custom);
+		assert.equal(check().ok, false);
+		assert.equal(readFileSync(push, "utf8"), custom);
+	}
+	rmSync(push);
+	writeFileSync(cfg, "{");
+	assert.equal(check().reason, "selftest_failed");
+	assert.equal(existsSync(push), false);
+	writeFileSync(cfg, '{"repos":{}}');
+	assert.equal(run("git", ["-C", repo, "config", "core.hooksPath", "custom"], { env }).status, 0);
+	assert.equal(check().reason, "missing");
+	assert.equal(existsSync(path.join(repo, "custom")), false);
+	assert.equal(existsSync(push), false);
+});
+
+test("install.sh checks registered repositories only on a changed Git Guard upgrade", {
+	skip: gateSkip || process.platform === "win32" || run(py, ["-c", "import yaml"]).status !== 0,
+}, t => {
+	const home = mkdtempSync(path.join(os.tmpdir(), "guard-upgrade-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const repo = path.join(home, "private fixture");
+	const hook = path.join(repo, ".git", "hooks", "pre-push");
+	const cfg = path.join(home, "ledger.json");
+	const bin = path.join(home, "bin");
+	const installed = path.join(home, ".agents", "skills", "git-guard");
+	const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(home, "empty"),
+		GIT_GUARD_HOME: installed, PRIVACY_CFG: cfg, PI_SKILLS_PY: py, PATH: bin + path.delimiter + process.env.PATH };
+	mkdirSync(bin);
+	const git = (...args) => assert.equal(run("git", args, { env, cwd: home }).status, 0);
+	git("init", "-q", ".");
+	git("init", "-q", repo);
+	const ledger = JSON.stringify({ repos: { a: { path: repo }, duplicate: { path: repo }, offline: { path: path.join(home, "absent") } } });
+	writeFileSync(cfg, ledger);
+	copyFileSync(path.join(root, "install.sh"), path.join(home, "install.sh"));
+	mkdirSync(path.join(home, "skills"));
+	symlinkSync(path.dirname(scripts), path.join(home, "skills", "git-guard"));
+	writeFileSync(path.join(home, "skills.yaml"), JSON.stringify({ npx: [{ source: ".", skills: ["git-guard"] }] }));
+	writeFileSync(path.join(bin, "npx"), '#!/bin/bash\nset -e\nmkdir -p "$GIT_GUARD_HOME"\ncp -R skills/git-guard/. "$GIT_GUARD_HOME/"\n', { mode: 0o755 });
+	const install = () => {
+		const r = run("bash", ["install.sh"], { env, cwd: home, timeout: 12000 });
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.ok(!r.stdout.includes(repo));
+		return r.stdout;
+	};
+	assert.doesNotMatch(install(), /checked=/);
+	assert.doesNotMatch(install(), /checked=/);
+	assert.ok(!existsSync(hook));
+	writeFileSync(path.join(installed, "SKILL.md"), "old release");
+	const upgraded = install();
+	assert.match(upgraded, /checked=2/);
+	assert.match(upgraded, /repaired/);
+	assert.match(upgraded, /invalid_repo/);
+	assert.ok(existsSync(hook));
+	assert.equal(readFileSync(cfg, "utf8"), ledger);
+	assert.doesNotMatch(install(), /checked=/);
+});
+
+test("install-hook verifies fresh and existing hooks without executing repository code", { skip: gateSkip }, t => {
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-verify-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const repo = path.join(home, "target repo");
+	const installer = path.join(scripts, "install-hook.sh");
+	const cfg = path.join(home, "ledger.json");
+	const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(home, "empty"),
+		GIT_GUARD_HOME: path.dirname(scripts), PRIVACY_CFG: cfg };
+	const git = (...args) => assert.equal(run("git", args, { cwd: home, env }).status, 0);
+	git("init", "-q", repo);
+	git("-C", repo, "config", "core.hooksPath", "custom hooks");
+	const hooks = path.join(repo, "custom hooks");
+	const hook = path.join(hooks, "pre-push");
+	const call = (...args) => run(bashCmd, [installer, ...args], { cwd: home, env });
+	function verify(reason, ...args) {
+		const r = call("--verify", repo, ...args);
+		assert.equal(r.status, reason ? 1 : 0, r.stdout + r.stderr);
+		assert.deepEqual(JSON.parse(r.stdout), { index: 0, ok: !reason, reason });
+		assert.equal(r.stderr, "");
+	}
+	verify("missing");
+	assert.ok(!existsSync(hooks));
+	env.OLDPWD = home;
+	const dash = call("--verify", "-");
+	assert.equal(dash.status, 1);
+	assert.deepEqual(JSON.parse(dash.stdout), { index: 0, ok: false, reason: "invalid_repo" });
+	for (let i = 0; i < 2; i++) {
+		const r = call(repo);
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		assert.match(r.stderr, /selftest_failed/);
+	}
+	verify("selftest_failed");
+	for (const bad of ["{", "[]", '{"repos":[]}', '{"identityRegex":["("]}']) {
+		writeFileSync(cfg, bad);
+		verify("selftest_failed");
+	}
+	writeFileSync(cfg, '{"repos":{}}');
+	verify("");
+	assert.equal(call(repo).status, 0);
+	verify("pre-commit:missing", "--staged");
+	assert.equal(call("--staged", repo).status, 0);
+	verify("", "--staged");
+	assert.equal(call("--verify", "--remove", repo).status, 2);
+	const original = readFileSync(hook, "utf8");
+	const other = path.join(home, "other");
+	git("init", "-q", other);
+	git("-C", repo, "config", "core.hooksPath", hooks);
+	env.GIT_DIR = path.join(repo, ".git");
+	assert.equal(JSON.parse(call("--verify", other).stdout).reason, "missing");
+	assert.equal(call(other).status, 0);
+	assert.ok(existsSync(path.join(other, ".git", "hooks", "pre-push")));
+	delete env.GIT_DIR;
+	git("-C", repo, "config", "core.hooksPath", "custom hooks");
+	const delegate = path.join(repo, "tools", "privacy-gate.sh");
+	mkdirSync(path.dirname(delegate));
+	writeFileSync(delegate, "#!/bin/sh\ntouch executed\nexit 0\n", { mode: 0o755 });
+	verify("delegate_unverified");
+	assert.ok(!existsSync(path.join(repo, "executed")));
+	copyFileSync(path.join(scripts, "privacy-gate.sh"), delegate);
+	verify("");
+	const localScan = path.join(repo, "tools", "scan_history.py");
+	writeFileSync(localScan, "");
+	verify("scanner_mismatch");
+	rmSync(localScan);
+	rmSync(delegate);
+	const extra = original + "touch executed\n";
+	writeFileSync(hook, extra);
+	verify("");
+	assert.ok(!existsSync(path.join(repo, "executed")));
+	assert.equal(readFileSync(hook, "utf8"), extra);
+	writeFileSync(hook, original.replace("\n", "\nexit 0\n"));
+	verify("invalid_block");
+	writeFileSync(hook, original.replace('|| exit 1', '|| exit 0'));
+	verify("invalid_block");
+	assert.equal(call(repo).status, 1);
+	assert.equal(call("--refresh", repo).status, 0);
+	assert.equal(readFileSync(hook, "utf8"), original);
+	verify("");
+	writeFileSync(hook, original + "if\n");
+	verify("invalid_syntax");
+	writeFileSync(hook, original);
+	if (process.platform !== "win32") {
+		chmodSync(hook, 0o644);
+		verify("not_executable");
+		chmodSync(hook, 0o755);
+	}
+	const batch = call("--verify", home, repo);
+	assert.equal(batch.status, 1);
+	assert.deepEqual(batch.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line)), [
+		{ index: 0, ok: false, reason: "invalid_repo" }, { index: 1, ok: true, reason: "" },
+	]);
+	env.GIT_GUARD_HOME = path.join(home, "absent");
+	verify("runtime_missing");
+	delete env.GIT_GUARD_HOME;
+	const installed = path.join(home, ".agents", "skills", "git-guard", "scripts");
+	mkdirSync(installed, { recursive: true });
+	const gate = path.join(installed, "pre-push-privacy");
+	copyFileSync(path.join(scripts, "pre-push-privacy"), gate);
+	chmodSync(gate, 0o755);
+	verify("selftest_failed");
+	const installedScan = path.join(installed, "scan_history.py");
+	for (const text of ["", "pass\n"]) {
+		writeFileSync(installedScan, text);
+		verify("scanner_mismatch");
+		assert.equal(run(bashCmd, [gate, "--selftest"], { cwd: repo, env }).status, 1);
+	}
+	copyFileSync(scanner, installedScan);
+	verify("");
+	writeFileSync(gate, "#!/bin/sh\nexit 0\n");
+	verify("runtime_mismatch");
+});
+
+test("install-hook preserves unsupported scripts and refuses ambiguous marker boundaries", { skip: gateSkip }, t => {
+	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-preserve-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const repo = path.join(home, "repo");
+	const cfg = path.join(home, "config.json");
+	const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(home, "empty"),
+		GIT_GUARD_HOME: path.dirname(scripts), PRIVACY_CFG: cfg };
+	writeFileSync(cfg, '{"repos":{}}');
+	assert.equal(run("git", ["init", "-q", repo], { env }).status, 0);
+	assert.equal(run("git", ["-C", repo, "config", "core.hooksPath", "~/custom"], { env }).status, 0);
+	const hooks = path.join(home, "custom");
+	mkdirSync(hooks);
+	const hook = path.join(hooks, "pre-push");
+	const msg = path.join(hooks, "commit-msg");
+	const call = (...args) => run(bashCmd, [path.join(scripts, "install-hook.sh"), ...args, repo], { cwd: home, env });
+	const python = "#!/usr/bin/env python3\npass\n";
+	writeFileSync(msg, python, { mode: 0o755 });
+	assert.equal(call("--staged").status, 1);
+	assert.equal(readFileSync(msg, "utf8"), python);
+	assert.ok(!existsSync(hook));
+	assert.ok(!existsSync(path.join(repo, "~")));
+	writeFileSync(hook, "#!/bin/sh -e\necho original-code\n", { mode: 0o755 });
+	assert.equal(call().status, 0);
+	const valid = readFileSync(hook, "utf8");
+	const end = valid.split("\n").find(line => line.startsWith("# <<<"));
+	assert.ok(end);
+	for (const bad of [valid.replace(end, ""), valid + end + "\n", valid.replace(end, "").replace("\n", "\n" + end + "\n")]) {
+		writeFileSync(hook, bad);
+		for (const flag of ["--verify", "--refresh", "--remove"]) {
+			assert.equal(call(flag).status, 1, flag);
+			assert.equal(readFileSync(hook, "utf8"), bad);
+		}
+	}
+	writeFileSync(hook, valid);
+	assert.equal(call("--remove").status, 0);
+	assert.match(readFileSync(hook, "utf8"), /echo original-code/);
+});
+
+test("install-hook rejects non-root/bare/submodule paths and resolves a linked worktree to the main repo", { skip: gateSkip }, () => {
 	const dir = initRepo({ "README.md": "hello\n" }, addr("test", "example.com"));
 	const home = mkdtempSync(path.join(os.tmpdir(), "git-guard-home-"));
 	try {
 		const cfgDir = path.join(home, ".pi", "agent");
 		mkdirSync(cfgDir, { recursive: true });
 		writeFileSync(path.join(cfgDir, "privacy-scan.json"), JSON.stringify({ repos: {}, identityRegex: [], allowRegex: [] }));
-		const env = { ...process.env, HOME: home };
+		const env = { ...process.env, HOME: home, GIT_GUARD_HOME: path.dirname(scripts) };
 		const installer = path.join(scripts, "install-hook.sh");
 		rmSync(path.join(dir, ".git", "hooks", "pre-push"), { force: true });
 
@@ -262,6 +505,7 @@ test("install-hook rejects non-root/bare/submodule paths and resolves a linked w
 		assert.equal(rWt.status, 0, rWt.stdout + rWt.stderr);
 		assert.match(rWt.stdout + rWt.stderr, /linked worktree/);
 		assert.match(rWt.stdout + rWt.stderr, new RegExp(path.basename(dir)));
+		assert.equal(run(bashCmd, [installer, "--verify", wt], { cwd: home, env }).status, 0);
 		assert.equal(existsSync(hook), true);
 		assert.ok(readFileSync(hook, "utf8").includes("privacy-gate"));
 
@@ -286,6 +530,14 @@ test("install-hook rejects non-root/bare/submodule paths and resolves a linked w
 		const absHook = path.join(absHooks, "pre-push");
 		assert.equal(existsSync(absHook), true);
 		assert.ok(readFileSync(absHook, "utf8").includes("privacy-gate"));
+		const privateHooks = path.join(home, "wt-hooks");
+		assert.equal(run("git", ["-C", dir, "config", "extensions.worktreeConfig", "true"]).status, 0);
+		assert.equal(run("git", ["-C", wt, "config", "--worktree", "core.hooksPath", privateHooks]).status, 0);
+		rmSync(absHook);
+		const privateInstall = run(bashCmd, [installer, wt], { cwd: home, env });
+		assert.equal(privateInstall.status, 0, privateInstall.stderr);
+		assert.ok(existsSync(path.join(privateHooks, "pre-push")));
+		assert.ok(!existsSync(absHook));
 
 		const sep = path.join(home, "sep-repo");
 		const sepInit = run("git", ["init", "-q", `--separate-git-dir=${path.join(home, "sep.git")}`, sep]);

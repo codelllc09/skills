@@ -44,7 +44,7 @@ blob、提交信息、作者身份、tag、悬空对象，一个都不放过。�
 1. force push 需用户确认后执行（顺序纪律见 [rewrite.md](rewrite.md#6-推送顺序纪律)）
 2. 已公开过的仓库：GitHub 残留三选项见 [rewrite.md](rewrite.md#7-github-残留与三选项)
 3. 更新配置：`repos.<repo> = {lastVerified: 推送的HEAD, remotes: [origin], note}`；
-   **登记的同时跑 `install-hook.sh <repo>`**（登记与装 hook 永远成对，此后例行门禁归 hook）；
+   沿用本对话的[接手检查](../SKILL.md#接手检查)结果，缺失时安装并确认核验通过；
    向用户汇报用中性词（具体串只进配置和对话）
 
 ## 3. 提交信息规范（日常通用，不限于清洗期）

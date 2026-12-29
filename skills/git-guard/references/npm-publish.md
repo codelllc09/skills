@@ -14,7 +14,7 @@
 1. **确认目标版本**：用户指定则用之；否则按变更内容判 semver
    （破坏性=major / 新功能=minor / 修复与杂项=patch），默认 patch。
    **先查 registry 确认该版本号未被占用**：`curl -s https://registry.npmjs.org/<pkg>` 看 `versions`
-2. **预检**：`git status` 干净；确认目标仓已装隐私门禁 hook（未装先跑 `install-hook.sh`）；
+2. **预检**：`git status` 干净，沿用本对话的[接手检查](../SKILL.md#接手检查)结果，未通过先排查；
    **新仓库或首次发版**：先走 [full-scan.md](full-scan.md) 全量流程
 3. **升版本**：改 `package.json` 的 version；**有 `package-lock.json` 的必须同步**：
    `npm install --package-lock-only --silent`（不同步 = CI 的 `npm ci` 直接红，真实翻过车）

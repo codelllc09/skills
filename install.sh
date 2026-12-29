@@ -111,7 +111,8 @@ for e in cfg.get("npx") or []:
         names = [n for n in (names or local) if n not in private]
         if not names:
             continue
-    print(US.join(["npx", src, " ".join(names), e.get("expect_license") or ""]))
+    guard = e["source"] == "." and (not names or "git-guard" in names)
+    print(US.join(["npx", src, " ".join(names), e.get("expect_license") or "", "guard" if guard else ""]))
 for e in cfg.get("sparse") or []:
     print(US.join(["sparse", e["source"], e["path"], e["name"]]))
     for p in e.get("patches") or []:
@@ -144,7 +145,19 @@ while IFS=$'\x1f' read -r -a f <&3; do   # 计划走 FD 3：子进程（npx/git�
     uv-skill) sync_uv_skill "$HERE/skills/${f[1]}" "$TARGET/${f[1]}" ;;
     npx)    src="${f[1]}"; skills="${f[2]:-}"; lic="${f[3]:-}"
             args=(); for s in $skills; do args+=(-s "$s"); done
+            before=""
+            if [ "${f[4]:-}" = guard ]; then
+                upgrade="$HERE/skills/git-guard/scripts/upgrade.py"
+                before="$("$PY" -I "$upgrade" --fingerprint "$TARGET/git-guard")"
+            fi
             npx -y skills add "$src" -g -y -a "$AGENT" "${args[@]}" </dev/null
+            if [ -n "$before" ]; then
+                after="$("$PY" -I "$upgrade" --fingerprint "$TARGET/git-guard")"
+                if [ -n "$after" ] && [ "$before" != "$after" ]; then
+                    "$PY" -I "$upgrade" --registered --bash "$BASH" ||
+                        echo "警告: git-guard 升级巡检有未解决项，见上方结果" >&2
+                fi
+            fi
             [ -z "$lic" ] || for s in $skills; do
                 grep -q "$lic" "$TARGET/$s/LICENSE.txt" 2>/dev/null || echo "警告: $s 的 LICENSE.txt 不含「$lic」，请人工核对" >&2
             done ;;

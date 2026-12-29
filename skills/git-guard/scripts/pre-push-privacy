@@ -27,7 +27,7 @@ canon_path() {
 PY="${PRIVACY_PY:-}"
 if [ -z "$PY" ]; then
   for cand in python3 python py; do
-    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then PY="$cand"; break; fi
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -I -c 'import sys' >/dev/null 2>&1; then PY="$cand"; break; fi
   done
 fi
 
@@ -61,8 +61,39 @@ if [ "${1:-}" = "--selftest" ]; then
       done ;;
   esac
   [ -n "$PY" ] && echo "✓ python ($PY)" || { echo "✗ python 缺失（python3/python/py 均不可用）"; OK=1; }
-  [ -f "$SCAN" ] && echo "✓ 扫描器 $SCAN" || { echo "✗ 扫描器缺失 $SCAN"; OK=1; }
-  if [ -n "$PY" ] && "$PY" -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$CFG" 2>/dev/null; then
+  if [ -f "$SCAN" ] && [ -s "$SCAN" ] && [ -n "$PY" ] && "$PY" -I - "$SCAN" 2>/dev/null <<'PY'
+import ast, sys
+with open(sys.argv[1], "rb") as f:
+    tree = ast.parse(f.read())
+compile(tree, "<scanner>", "exec")
+if not any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body):
+    sys.exit(1)
+if not any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "main"
+           for stmt in tree.body if isinstance(stmt, ast.If) for node in ast.walk(stmt)):
+    sys.exit(1)
+PY
+  then
+    echo "✓ 扫描器 $SCAN"
+  else
+    echo "✗ 扫描器缺失、入口不完整或语法错误 $SCAN"; OK=1
+  fi
+  if [ -f "$CFG" ] && [ -n "$PY" ] && "$PY" -I - "$CFG" 2>/dev/null <<'PY'
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    cfg = json.load(f)
+for field in ("identityRegex", "allowRegex", "allowedEmails"):
+    items = cfg.get(field, [])
+    if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+        sys.exit(1)
+    if field != "allowedEmails":
+        for item in items:
+            re.compile(item)
+for entry in cfg.get("repos", {}).values():
+    remotes = entry.get("remotes", [])
+    if not isinstance(remotes, list) or not all(isinstance(x, str) for x in remotes):
+        sys.exit(1)
+PY
+  then
     echo "✓ 台账 $CFG"
   else
     echo "✗ 台账不可解析 $CFG"; OK=1
