@@ -290,6 +290,21 @@ class Applications(unittest.TestCase):
             self.assertIn(f"({label}) Tj".encode(), field["/AP"]["/N"].get_data())
             self.assertEqual(pdf.get_fields()["ticket"]["/V"], "OLD")
 
+    def test_duplicate_instructions(self):
+        plan = Path("repeated.json")
+        for action, source, payload, output in [
+            ("fill", "registration.pdf", r'{"serial":"REF-318","seri\u0061l":"REF-452"}', "double.pdf"),
+            ("overlay", "application.pdf", '[{"page":2,"page":1,"box":[70,56,216,86],"text":"A"}]', "wrong.pdf"),
+            ("preview", "application.pdf", '[{"page":2,"box":[70,56,216,86],"box":[70,98,216,124]}]', "marks-dup"),
+        ]:
+            with self.subTest(action=action):
+                plan.write_text(payload, encoding="utf-8-sig")
+                args = ["--boxes", plan] if action == "preview" else [plan]
+                pages(action, source, *args, output, error="duplicate JSON key")
+        plan.write_text('{"serial":"REF-318"}', encoding="utf-8-sig")
+        pages("fill", "registration.pdf", plan, "double.pdf")
+        self.assertEqual(PdfReader("double.pdf").get_fields()["serial"]["/V"], "REF-318")
+
     def test_output_guards(self):
         plan = write("overlap.json", [dict(page=1, box=[40, 60, 120, 84], text="First"),
                                       dict(page=1, box=[110, 62, 155, 82], text="Second")])

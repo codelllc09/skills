@@ -39,6 +39,16 @@ def read(path, *, editing=False):
     return reader
 
 
+def read_plan(path):
+    def unique(pairs):
+        item = dict(pairs)
+        if len(item) != len(pairs):
+            raise ValueError("duplicate JSON key; specify each field or property once")
+        return item
+
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+
+
 def fields(records, selected=None):
     for name, item in records.items():
         if selected is None or any(n in selected for n, _ in item.widgets):
@@ -89,7 +99,7 @@ def fill(args):
     for name, item in original.items():
         if item.issues or not (item.linked or item.recoverable):
             raise ValueError(f"{name}: "+", ".join(item.issues or ["unresolved widget"]))
-    values = json.loads(args.values.read_text(encoding="utf-8-sig"))
+    values = read_plan(args.values)
     if not isinstance(values, dict) or not values:
         raise ValueError("expected a nonempty JSON object mapping field names to strings")
     available = {k: original[k].describe() for k in values if k in original}
@@ -245,7 +255,7 @@ def preview(args):
     if args.boxes:
         if has_form(reader):
             raise ValueError("omit --boxes to preview form widgets")
-        items = json.loads(args.boxes.read_text(encoding="utf-8-sig"))
+        items = read_plan(args.boxes)
         for n, entries in entries_by_page(reader, items, {i+1 for i in chosen}).items():
             marks[n-1] = [dict(box=list(map(float, e["box"]))) for e in entries]
     else:
@@ -385,7 +395,7 @@ def document(args):
         if has_form(reader):
             raise ValueError("use fill for interactive forms")
         writer = PdfWriter(clone_from=reader)
-        overlay(writer, json.loads(args.values.read_text(encoding="utf-8-sig")), args.font)
+        overlay(writer, read_plan(args.values), args.font)
         save(writer, args.output, len(reader.pages))
     elif args.action == "preview":
         preview(args)
