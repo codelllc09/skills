@@ -38,7 +38,7 @@
 - **水位、升降、遮沒** 用 threshold 加 `layout:"height",label:"水位",rows:[[名稱,高度],…],range:[下限,上限,步長],target:初值,op:">"` 計算嚴格高於線者。label 是滑桿標籤，hit、miss 定義狀態。像素風加 style:"pixel" 和 icon 像素字串，/ 換行、點透明、a b c d 為內建色。
 - **line 折線** `{labels,unit,series:[{name,data}],target,targetName,index}`。內建選單、點選、缺測斷線。只需看圖加 static:true，標各點加 showValues:true，標出持平區段加 flat:true。y 是範圍。difference:"百分點" 算第一線減第二線。extra:(各線值,i)=>標籤值對。
 - **paired 前後、兩組比例、百分點差** `{rows:[[名稱,原值,新值],…],labels:[前期名,後期名]}`。件數轉率只加 totals:[原分母,新分母]，已是百分數則 unit:"%"。自算百分點和持平。可加 static:true、better:"lower"。
-- **bridge 增減瀑布** `{start,changes:[[名稱,帶正負的變動量],…],unit}`。自算結餘。
+- **bridge 增減瀑布** `{start,changes:[[名稱,帶正負的變動量],…],unit}`。輸入絕對值時先求相鄰差。自算期末和淨變化，常駐圖上方。
 - **linked 多圖聯動、不等距日期、不同單位** `{dates:["2025-01-01","2025-01-04"],panels:[{name:"讀值",data:[6,4],unit:"m"}]}`。各圖共用選單、拖曳游標與鍵盤。數值軸換 x，等距換 labels。可加 index、compare:"first"、各圖 target。缺測填 null。
 - **process 多階段依次扣減、損耗、良率試算** `{input:[最少,最多,預設,步幅],stages:[[名稱,0.05],…],unit,startName,endName,lossName}`。各步按當前餘量計算，比例 0–1，自帶各步開關、流向條與改善量。固定量用 input 數字，固定損耗用 switches:false。
 - **funnel 漏斗、轉化與流失** `{rows:[[階段名,數量],…],unit}`。依序填數量或 null，自算相對起點、上一步、流失與回升。
@@ -67,7 +67,7 @@
 - **field 方格演化** `{size:[行數,欄數],states:["空","亮"],seeds:[[行,欄,1]],rule:(v,N)=>[新狀態,短原因]}`。座標從 1 起，狀態 0 表空，各項可填 [名稱,顏色,字形]。N 依上右下左，域外 0。unit 是步數的單位。自動處理深淺色對比。同步更新、前後步、計數和點格查上步四鄰原因內建。
 - **walk 方格路徑、轉向、移動與軌跡回放** `{commands:["F3","L90","B2"],start:[1,1,0]}`。F 前進、B 後退、L 左轉、R 右轉。預設 [0,0,0] 置中朝上，順時針為正。也可用 frames:[[x,y,朝向度數,短註],…]。
 - **lineage 家譜、譜系、祖先與後代** 只填 `{families:[[["甲","乙"],["丙","丁"]],[["丙"],["戊"]]],selected:"丁"}`。每組 [父母陣列,子女陣列]。含共同親代、選點、遞迴追溯和去重計數。
-- **graph 流程、分支、依賴、樹、架構** 只填 `{links:[["來源","甲","即時"],["來源","乙","排隊"]]}`。第三項為分支條件。靜態圖加 static:true。自動分層、合流、手機轉向。靜態圖自動區分判斷、終點和回路，不需 columns。動態含環才加 columns:[["來源"],["甲","乙"]]。
+- **graph 流程、分支、依賴、回路、架構** `{links:[["來源","甲","即時"],["來源","乙","排隊"]],selected:null}`。第三項為箭頭標籤。自動分層、回線與手機轉向。點節點區分進出，按全圖還原。靜態圖改用 static:true，自動區分判斷與終點。
 - **sequence 訊息時序** `{actors:[["用戶","phone"],["服務","server"]],paths:{"傳送":[[0,1,"送出"],[1,0,"收到",true]]}}`。依次為起點、終點、動作、回程虛線。圖示 phone/screen/server/store/stack。可加 summary:(訊息陣列,路徑名)=>標籤值對。
 - **gantt 專案排程、甘特圖** `{month:"YYYY-MM",tasks:[[任務名,起日,末日,前置名稱陣列],…],extend:[可延長的任務名,最多天數]}`。含首尾，跨月全用 ISO 日期。前置與 extend 可省。
 - **calendar 排程** `{view:"week",date:"YYYY-MM-DD",workweek:true,start:"HH:MM",end:"HH:MM",events:[[日期,開始HH:MM,結束HH:MM,標題,詳情],…]}`。重疊並排。view 也有 day、month。

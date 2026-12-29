@@ -57,7 +57,8 @@
       title.append($('h1','',cfg.title));
       if(!document.querySelector('.vf'))document.title=cfg.title;
     }
-    if(typeof cfg.takeaway==='string'&&cfg.takeaway.trim())title.append($('p','vf-summary',cfg.takeaway.trim()));
+    const takeaway=typeof cfg.takeaway==='string'?cfg.takeaway.trim():'';
+    if(takeaway&&takeaway!==String(cfg.title??'').trim())title.append($('p','vf-summary',takeaway));
     if(cfg.note)title.append($('p','',cfg.note));
     if(title.childElementCount)root.append(title);
     root.append(controls,out);
@@ -918,6 +919,7 @@
         rows[i].forEach((v,k)=>{
           const cell=tr.insertCell();
           if(filterable||table.classList.contains('vf-compact-records'))cell.dataset.field=headers[k];
+          if(filterable && String(v??'').length>24)cell.classList.add('vf-long-value');
           if(!k&&typeof opts.select==='function'){
             const b=$('button','',v??noData);b.type='button';
             b.setAttribute('aria-pressed',String(active));
@@ -1655,8 +1657,8 @@
     return rows;
   }
   function graph(cfg,host){
-    const {root,out}=frame(cfg,host);
-    const links=cfg.links||[], layers=cfg.columns??graphRanks(links,cfg.static===true), fixed=cfg.static===true;
+    const {root,controls,out}=frame(cfg,host);
+    const links=cfg.links||[], layers=cfg.columns??graphRanks(links,true), fixed=cfg.static===true;
     if(!Array.isArray(layers)||!layers.length||layers.some(c=>!Array.isArray(c)||!c.length))
       throw Error('graph: columns must be non-empty arrays of nodes');
     const nodes=new Map(), edges=[];
@@ -1689,29 +1691,45 @@
       }
     }
     scroller.append(board);out.append(scroller,status);
-    let selected=cfg.selected??nodes.keys().next().value;
+    // Null explicitly opts into an overview. Existing graphs still start on their first node.
+    let selected=cfg.selected===undefined?nodes.keys().next().value:cfg.selected;
+    const all=!fixed&&selected===null?$('button','btn vf-undo',tr('全圖','全图','Show all')):null;
+    const fallback=$('ul','vf-graph-key');
+    if(all){
+      all.type='button';all.dataset.vizProbe='overview';
+      all.onclick=()=>choose(null);
+      controls.append(all,$('span','vf-note',tr('選節點查看連線方向','选节点查看连线方向','Select a node to inspect its links')));
+    }
     const choose=(name,notify=true)=>{
       if(fixed)return;
       const center=nodes.get(name);
-      if(!center)throw Error('graph: unknown selection');
+      if(!center&&!(all&&name===null))throw Error('graph: unknown selection');
+      if(all)all.setAttribute('aria-pressed',String(!center));
       selected=name;
       const neighbors=new Set([center]);
       const caption=$('div'),list=$('ul');
-      caption.append($('strong','',name));
-      if(center.detail)caption.append($('span','',center.detail));
+      if(center)caption.append($('strong','',name));
+      if(center?.detail)caption.append($('span','',center.detail));
       for(const edge of edges){
         const {a,b,title}=edge;
-        const active=a===center||b===center;
+        const active=!center||a===center||b===center;
+        const color=center?tone(a===center?0:1):tone(edge.back?1:0);
         if(edge.shape){
-          edge.shape.setAttribute('color',active?tone(a===center?0:1):'var(--muted-foreground)');
-          edge.shape.setAttribute('opacity',active?'1':'.54');
-          edge.shape.setAttribute('stroke-width',active?'2.1':'1.5');
+          edge.shape.setAttribute('color',active?color:'var(--muted-foreground)');
+          edge.shape.setAttribute('opacity',active?'1':'.45');
+          edge.shape.setAttribute('stroke-width',!center?'1.8':active?'2.2':'1.5');
           edge.shape.setAttribute('data-active',String(active));
+          if(edge.label)edge.label.style.fill=!active?'var(--muted-foreground)':center?color:'';
         }
-        if(!active)continue;
+        if(!center||!active)continue;
         neighbors.add(a);neighbors.add(b);
         const item=$('li','',a.name+' → '+b.name);
+        if(all){
+          const direction=a===b?tr('自環','自环','Loop'):a===center?tr('傳出','传出','Outgoing'):tr('傳入','传入','Incoming');
+          item.prepend($('b','',direction+'  '));
+        }
         if(title)item.append($('span','',' · '+title));
+        item.style.borderInlineStart='3px solid '+color;
         list.append(item);
       }
       for(const node of nodes.values()){
@@ -1719,31 +1737,32 @@
         button.setAttribute('aria-pressed',String(node===center));
         button.classList.toggle('vf-related',neighbors.has(node));
       }
-      status.replaceChildren(caption,list);
+      if(center)status.replaceChildren(caption,list);
+      else status.replaceChildren(...(fallback.children.length?[fallback]:[]));
       if(notify)cfg.onSelect?.(name);
     };
     const draw=available=>{
       const n=layers.length,m=Math.max(...layers.map(c=>c.length));
       // Spend horizontal space where a branch actually has a label.
       const gaps=Array(n-1).fill(41);
-      if(fixed)for(const {a,b,title,long} of edges){
+      for(const {a,title,long} of edges){
         if(!long&&title)gaps[a.layer]=Math.max(gaps[a.layer],Math.min(152,Math.ceil(measure(title,13))+40));
       }
       const spaces=gaps.reduce((s,v)=>s+v,0);
       const nameSpace=Math.min(124,Math.max(78,...[...nodes.keys()].map(k=>Math.ceil(measure(k,13)*.74)+17)));
-      const vertical=available<(fixed?Math.max(440,spaces+n*nameSpace+12):Math.max(520,n*130));
+      const vertical=available<Math.max(440,spaces+n*nameSpace+12);
       const hasArt=[...nodes.values()].some(d=>d.button.querySelector('svg'));
-      const h=(hasArt?77:46)+(fixed?6:0),gap=fixed?68:vertical?48:66;
-      const padding=fixed&&!vertical?spaces:gap*(n-1);
+      const h=hasArt?83:52,gap=68;
+      const padding=!vertical?spaces:gap*(n-1);
       const offsets=[0];
-      for(const space of gaps)offsets.push(offsets.at(-1)+(fixed&&!vertical?space:gap));
+      for(const space of gaps)offsets.push(offsets.at(-1)+(!vertical?space:gap));
       // Give the return trip its own outside margin. Reuse the lane for disjoint spans.
       const lanes=[];
       for(const e of edges){
-        e.back=fixed&&e.a.layer>e.b.layer;
+        e.back=e.a.layer>e.b.layer;
         // A long bypass that merges on the right would cross the other inputs from the left.
         // Keep it on the merge side. Adjacent returns can use the same rail between ranks.
-        e.far=e.back||fixed&&e.b.layer>e.a.layer+1&&2*e.b.i+1>layers[e.b.layer].length;
+        e.far=e.back||e.b.layer>e.a.layer+1&&2*e.b.i+1>layers[e.b.layer].length;
         if(!e.far)continue;
         e.low=e.back?e.b.layer:e.a.layer+.25;
         e.high=e.back?e.a.layer:e.b.layer-.25;
@@ -1752,7 +1771,7 @@
         (lanes[k]??=[]).push(e);e.lane=k;
       }
       const side=edges.filter(e=>e.long&&!e.far).length;
-      const firstRail=side?(fixed?26+18*side:12+7*side):0;
+      const firstRail=side?26+18*side:0;
       const lastRail=lanes.length?(vertical?24:42)+18*lanes.length:0,rail=firstRail+lastRail;
       const w=vertical?Math.min(162,Math.max(80,Math.floor((available-rail-12)/m-14))):
         Math.min(154,Math.max(75,(available-12-padding)/n));
@@ -1795,11 +1814,10 @@
         const detours=list.filter(({edge})=>edge.long).length;
         list.forEach(({edge,key},i)=>{
           edge[key]=node.v+(i-(list.length-1)/2)*space;
-          edge[key+'Lead']=9+(fixed&&edge.long?(edge.far?list.length-1-i:i)*Math.min(8,12/Math.max(1,detours-1)):0);
+          edge[key+'Lead']=9+(edge.long?(edge.far?list.length-1-i:i)*Math.min(8,12/Math.max(1,detours-1)):0);
         });
       }
-      let paths='',names='',lane=0;
-      const occupied=[];
+      let paths='',lane=0;
       for(const e of edges){
         const {a,b,title}=e,same=a.layer===b.layer;
         const dir=b.layer>=a.layer?1:-1,to=same?1:-dir;
@@ -1813,7 +1831,7 @@
           d='M'+fmt(a.u+sign*(along/2+4),a2)+'L'+fmt(offset,a2)+' '+fmt(offset,b2)+' '+fmt(b.u+sign*(along/2+5),b2);
           e.side=sign;
         }else if(e.long){
-          const below=e.far?span-(vertical?14:32)-18*e.lane:fixed?16+18*lane++:8+7*lane++;
+          const below=e.far?span-(vertical?14:32)-18*e.lane:16+18*lane++;
           const ax=a1+dir*e.fromLead,bx=b1+to*e.toLead;
           if(e.direct){
             const from=a.v+across/2+4,into=b.v+across/2+5;
@@ -1823,25 +1841,21 @@
         }else{
           const mid=(a1+b1)/2;
           d+='C'+fmt(mid,a2)+' '+fmt(mid,b2)+' '+fmt(b1,b2);
-          const width=measure(title,12)+7;
-          let [x,y]=point(mid,(a2+b2)/2);
-          if(vertical)x+=width/2+6;else y-=10;
-          if(!fixed&&title&&width<(vertical?Math.min(108,(across+14)/2-4):gap-8)&&x+width/2<W&&
-            !occupied.some(([X,Y,R])=>Math.abs(x-X)<width/2+R+2&&Math.abs(y-Y)<19)){
-            names+=text(x,y+4,title,'middle','vf-point-label');occupied.push([x,y,width/2]);
-          }
         }
         const end=same?b.u+e.side*(along/2+5):b1,tail=end+7*(same?e.side:to);
         const arrow=e.direct?e.head:'M'+fmt(tail,b2-4)+'L'+fmt(end,b2)+' '+fmt(tail,b2+4);
         paths+='<g class="vf-edge" stroke="currentColor" fill="none" stroke-linejoin="round" stroke-linecap="round"><title>'+esc(a.name+' → '+b.name+' '+title)+'</title><path d="'+d+'"/><path d="'+arrow+'"/></g>';
       }
-      const diagram=svg(W,H,paths+names,cfg.title||tr('關係圖','关系图','Graph'));
-      diagram.querySelectorAll('.vf-edge').forEach((g,i)=>edges[i].shape=g);
+      const diagram=svg(W,H,paths,cfg.title||tr('關係圖','关系图','Graph'));
+      diagram.querySelectorAll('.vf-edge').forEach((g,i)=>{
+        const edge=edges[i];edge.shape=g;
+        if(all){g.dataset.from=edge.a.name;g.dataset.to=edge.b.name}
+      });
       Object.assign(board.style,{width:W+'px',height:H+'px'});
       board.replaceChildren(diagram,...[...nodes.values()].map(v=>v.button));
-      if(fixed){
-        // Keep conditional edges readable even when labels exceed the available gap.
-        const fallback=$('ul','vf-graph-key');
+      fallback.replaceChildren();
+      if(edges.length){
+        // Anchor labels after routing. Keep a text key for labels that cannot fit.
         const boxes=[...nodes.values()].map(o=>{
           const [x,y]=point(o.u,o.v);return [x,y,w/2+3,h/2+4];
         });
@@ -1880,6 +1894,7 @@
           e.shape.setAttribute('color',tone(e.back?1:0));
           if(e.back){e.shape.dataset.return='';wires[idx].path.setAttribute('stroke-dasharray','6 4')}
           e.shape.setAttribute('stroke-width','1.8');
+          e.label=null;
           if(!e.title)continue;
           const {path,length}=wires[idx];
           const limits=vertical?[Infinity,125,86,60]:[Infinity,119,87,64];
@@ -1917,7 +1932,7 @@
                   tspan.setAttribute('x',x);tspan.setAttribute('y',y+4+(2*j-rows.length+1)*8);
                   tspan.textContent=row;label.append(tspan);
                 }
-                diagram.append(label);break;
+                e.label=label;diagram.append(label);break;
               }
               if(placed)break;
             }
@@ -1925,9 +1940,10 @@
           }
           if(!placed)fallback.append($('li','',e.a.name+' → '+e.b.name+' · '+e.title));
         }
-        status.replaceChildren(...(fallback.children.length?[fallback]:[]));
         diagram.setAttribute('aria-label',edges.map(e=>e.a.name+' → '+e.b.name+(e.title?' · '+e.title:'')).join('; '));
-      }else choose(selected,false);
+      }
+      if(fixed)status.replaceChildren(...(fallback.children.length?[fallback]:[]));
+      else choose(selected,false);
     };
     const dispose=observe(scroller,draw);
     return {root,choose,dispose};
@@ -2213,6 +2229,7 @@
     const digits=cfg.digits??4;
     const fmt=n=>num(n,digits)+unit;
     const label=r=>r.total?num(r.to,digits):signed(r.delta,digits);
+    const netLabel=tr('淨變化','净变化','Net change'),net=signed(balance-start,digits)+unit;
     const endValue=closing+' '+fmt(balance);
     const header=$('div','vf-bridge-head');
     const picked=$('strong'),select=$('select','form-select vf-bridge-select');
@@ -2220,7 +2237,7 @@
     for(const r of rows)select.append(new Option(r.name+' · '+label(r)+unit));
     select.onchange=()=>choose(select.selectedIndex);
     select.hidden=true;
-    header.append(picked,select,$('span','',endValue));
+    header.append(picked,select,$('span','vf-bridge-net',netLabel+' '+net),$('span','',endValue));
     chart.setAttribute('role','group');chart.setAttribute('aria-label',cfg.title||tr('增減','增减','Changes'));
     scroller.append(chart);out.append(header,scroller,detail);
     let index=Math.min(rows.length-1,Math.max(0,Number.isInteger(cfg.index)?cfg.index:1));
@@ -2232,7 +2249,7 @@
       select.selectedIndex=i;
       [...chart.querySelectorAll('button')].forEach((b,k)=>b.setAttribute('aria-pressed',String(k===i)));
       detail.replaceChildren(values(row.total?
-        [[opening,fmt(start)],[tr('淨變化','净变化','Net'),signed(balance-start,digits)+unit],[closing,fmt(balance)]]:
+        [[opening,fmt(start)],[netLabel,net],[closing,fmt(balance)]]:
         [[tr('變動前','变动前','Before'),fmt(row.from)],[tr('變動量','变动量','Change'),signed(row.delta,digits)+unit],[tr('變動後','变动后','After'),fmt(row.to)]]));
       if(notify)cfg.onSelect?.({...row},index);
     };

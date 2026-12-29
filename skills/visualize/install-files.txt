@@ -2,5 +2,6 @@ NOTICE.md
 CHANGELOG.local.md
 assets/*.css
 assets/*.js
+assets/vendor/*.js
 references/widgets/*.md
 templates/*.html

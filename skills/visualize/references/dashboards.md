@@ -11,7 +11,7 @@ python3 "$S/scripts/render.py" view.fragment.html view.html --verify
 
 `--count` 為非空數值筆數。空白不當零。分母為 0 時顯示不可計算，金額結算須先用原資料精度核對。--lang 可用 zh-Hant、zh-CN 或 en。
 
-只有需要完整銷售分析且表頭含 date、region、channel、orders、revenue、refunds 時，才用 `make_dashboard.py orders.csv view.fragment.html`。該範本有前期比較、渠道分析和退款瀑布，預設簡體、CNY、需 CDN，拒絕空白數值。其他語言、幣種或簡單需求用 make_explorer。
+只有需要完整銷售分析且表頭含 date、region、channel、orders、revenue、refunds 時，才用 `make_dashboard.py orders.csv view.fragment.html`。該範本有前期比較、渠道分析和退款瀑布，預設簡體、CNY，拒絕空白數值。用 render.py 合成時自動內嵌 ECharts。其他語言、幣種或簡單需求用 make_explorer。
 
 
 ## 布局部件

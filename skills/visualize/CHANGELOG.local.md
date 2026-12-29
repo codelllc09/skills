@@ -53,3 +53,12 @@
 | 2026-12-28 | v35 | SKILL.md、scripts/render.py、assets/figures.*、tests | 各类 CSV 视图可附结论，来源另列。精简首版步骤，核对指标和单位。 |
 | 2026-12-28 | v36 | scripts/export_png.py、scripts/run.py、SKILL.md、references/runtime-api.md、tests | 离线整页 PNG，保留组合图、表格、标题和读数。可指定视口宽度与暗色。 |
 | 2026-12-29 | v37 | assets/figures.js、scripts/check_page.py、SKILL.md、references/runtime-api.md、tests | 保留滑杆步长之间的指定停点，抽验布尔约束与切换选项后可能过期的固定说明。 |
+| 2026-12-29 | v38 | SKILL.md、assets、scripts、references、templates、install-files.txt、NOTICE.md、tests | 按需内嵌 Plot、D3 和 ECharts。增加常规 CSV 入口、指定列筛选和单页离线检查。优先沿用原稿与上下文。 |
+| 2026-12-29 | v39 | SKILL.md、assets、scripts、references、tests | 复用聚合、比例与相邻变化。窄屏查询压缩为双列，验收打印实际横轴刻度，图形和说明共用计算。 |
+| 2026-12-29 | v40 | SKILL.md、assets/charts.*、scripts、references、tests | 计算后直接绘图，窄屏保留类别名，并列极值同时标记，多系列兼用点形。Playwright 一次核对布局、读值及可选操作断言，默认不截图。 |
+| 2026-12-29 | v42 | SKILL.md、assets/figures.js、scripts、references、tests | 瀑布图常显净变化，配置式图支持 --summary。页面报错定位到 HTML 与源片段。 |
+| 2026-12-29 | v42.1 | scripts/check_page.py、tests | 识别同排 SVG 标签横向重叠超过 2 像素的情况，保留异行间距容差。 |
+| 2026-12-29 | v43 | SKILL.md、assets/app.*、scripts/render.py、references、tests | --app 复用原生布局、控件读数与画布拖动。修复显式 --lib d3 在重绘时遗漏依赖。 |
+| 2026-12-29 | v43.2 | SKILL.md、scripts/check_page.py、references、tests | 恢复数据图优先，明确交付条件。成对的富文本标记在纯文本摘要中显示时提示复核。 |
+| 2026-12-29 | v44 | SKILL.md、assets/figures.*、scripts、references、tests | 交互图自动排回路并支持返回全图。--app 复用 CSV 输入。自动核对查询筛选与还原。--one-page 按需检查单页打印。 |
+| 2026-12-29 | v44.1 | SKILL.md、assets/figures.js、scripts/check_page.py、tests | 全图模式区分传入与传出，验收核对直接关系、切换和还原，报告已测范围。 |

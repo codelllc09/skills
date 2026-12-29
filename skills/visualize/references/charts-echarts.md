@@ -1,10 +1,10 @@
 # 图表：ECharts 6 实现
 
-选型与构图见 `charts.md`；本文件把各族落到 ECharts option。ECharts 6.1.0（Apache-2.0），经 jsDelivr 引入并在页脚注明。原生族：bar boxplot candlestick chord custom effectScatter funnel gauge graph heatmap line lines map parallel pie radar sankey scatter sunburst themeRiver tree treemap——没有 histogram / waterfall / sparkline，按下面配方做。
+选型与构图见 `charts.md`。ECharts 6.1.0 随成品离线内嵌，包含许可声明。原生族：bar boxplot candlestick chord custom effectScatter funnel gauge graph heatmap line lines map parallel pie radar sankey scatter sunburst themeRiver tree treemap——没有 histogram / waterfall / sparkline，按下面配方做。
 
 ## 统一接线（推荐用 VizCharts）
 
-`VizCharts` 是运行时自带的小助手：第一次 `mount` 自动从 jsDelivr 加载钉版 ECharts 6.1.0，自动用已解析的主题 token 设置字体、色板、tooltip、图例、坐标轴、网格，并监听 `ResizeObserver` 与系统明暗切换重绘。**不需要手写 `<script src>`、`getPropertyValue` 或 `ResizeObserver`。**
+单图用 `--kind echarts` 和 `{title,option}`。默认 SVG，可用 `renderer:"canvas"` 和 `height:400`。多图用下方片段。`render.py` 检测 `VizCharts.mount` 后内嵌库，自动设置主题、字体、色板、图例与网格，并在尺寸或明暗切换时重绘。
 
 ```html
 <footer class="text-small text-muted">Charts: Apache ECharts 6.1.0</footer>

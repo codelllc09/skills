@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Render an HTML fragment as a standalone visualization page (runtime CSS/JS inlined).
 
-Usage: render.py <fragment.html|-> [destination.html] [--kind KIND] [--title T] [--verify]
-       render.py output.html (--trend | --matrix | --points | --lookup | --rates) <input.csv|-> [--columns NAME ...] [--verify]
+Usage: render.py <fragment.html|-> [destination.html] [--kind KIND | --app] [--title T] [--verify]
+       render.py output.html (--line | --bar | --dot | --box | --trend | --matrix | --points | --lookup | --rates) <input.csv|-> [--columns NAME ...] [--verify]
 Contract: fragment is not a full document; see SKILL.md.
 """
 from __future__ import annotations
@@ -29,9 +29,12 @@ if sys.platform == "win32":
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
+APP_MARK = "<!-- visualize-app -->"
 FIGURE_MODULES = {"analytics": ("box", "interval", "funnel", "dots"), "geo": ("geo",), "linked": ("linked",), "procedures": ("process", "clocks", "requests"), "operations": ("queue", "order")}
 KINDS = tuple(k for group in FIGURE_MODULES.values() for k in group) + ("compare", "draws", "stacked", "border", "rates", "seating", "slots", "projection", "angles", "route", "share", "folds", "field", "blend", "walk", "plane", "lineage", "breakdown", "layers", "threshold", "scene", "matchups", "ring", "viewport", "pivot", "sets", "gantt", "line", "sequence", "matrix", "bars", "paired", "bridge", "histogram", "timeline",
          "graph", "flow", "scatter", "regions", "steps", "calendar", "waterfall", "flame", "stack", "form", "pick")
+KIND_CHARTS = ("plot", "echarts")
+LIBRARIES = ("d3", "plot", "echarts")  # dependency order
 MAX_FRAGMENT_BYTES = 1_000_000
 ALLOWED_ORIGINS = {
     "cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "esm.sh",
@@ -218,7 +221,8 @@ def embedded_csv(path: Path, columns: list[str] | None = None) -> str:
 
 def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lang: str | None,
              *, long_fields=None, matrix=False, points_only=False, indexed=False, unit="", source="",
-             gap=None, above=None, below=None, rates=False, where=None, agg=None, summary="") -> str:
+             gap=None, above=None, below=None, rates=False, where=None, agg=None, summary="", filters=None,
+             chart=None, mark=None, label=None, by=None, sort=None) -> str:
     """Map CSV fields directly to existing views. No implicit fill, aggregation or rebasing."""
     import math
     def tr(hant, hans, en):
@@ -236,13 +240,34 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
         threshold = above if above is not None else below
         if not math.isfinite(threshold):
             raise ValueError("threshold must be finite")
-    if not (trend or matrix) and (unit or long_fields):
-        raise ValueError("--long and --unit require --trend or --matrix")
-    if agg and (not long_fields or agg not in ("sum","mean","min","max","count")):
-        raise ValueError("--agg needs --long and one of sum, mean, min, max, count")
-    if rates and (long_fields or trend or matrix or points_only or (columns and len(columns)!=4)):
-        raise ValueError("--rates needs four fields: row column part total")
-    fields, rows = csv_records(path, long_fields or columns, allow_stdin=True, where=where)
+    if long_fields and not (trend or matrix or chart == "line"):
+        raise ValueError("--long requires --line, --trend or --matrix")
+    if unit and not (trend or matrix or chart):
+        raise ValueError("--unit requires --line, --bar, --dot, --box, --trend or --matrix")
+    if mark and chart not in ("line", "dot", "bar"):
+        raise ValueError("use --mark with --line, --bar or --dot")
+    if chart == "bar" and mark not in (None, "min", "max"):
+        raise ValueError("--bar highlights min or max, including ties")
+    if mark in ("rise", "drop") and chart != "line":
+        raise ValueError("rise and drop compare adjacent readings on --line")
+    if sort and not (chart == "bar" or rates):
+        raise ValueError("--sort requires --bar or a three-field --rates")
+    if (by or label) and chart != "dot":
+        raise ValueError("--by and --label require --dot. Use --long for grouped lines")
+    if label and not mark:
+        raise ValueError("--label requires --mark")
+    if agg and ((not long_fields and chart != "bar") or agg not in ("sum","mean","min","max","count")):
+        raise ValueError("--agg needs --bar or --long and one of sum, mean, min, max, count")
+    if rates and (long_fields or trend or matrix or points_only or chart or
+                  (columns and (len(columns) not in (3,4) or len(set(columns)) != len(columns)))):
+        raise ValueError("--rates needs three or four distinct fields: row [column] part total")
+    extra = [k for k in (by, label) if k]
+    selected = long_fields or (columns + extra if columns else None)
+    fields, rows = csv_records(path, selected, allow_stdin=True, where=where)
+    if extra:
+        if any(k not in fields for k in extra):
+            raise ValueError("--by and --label must name CSV columns")
+        fields = columns or [k for k in fields if k not in extra]
     if not rows:
         raise ValueError("no matching rows for --where" if where else "empty CSV")
     prefix = '<div id="fig"></div>\n<script type="module">\n'
@@ -262,10 +287,17 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
             spec['note'] = " · ".join(filter(None,notes))
         return prefix + embedded_data("source", spec) + js + '\n</script>\n'
 
-    if not (trend or matrix or points_only or rates):
+    if not (chart or trend or matrix or points_only or rates):
         data = {"title": title, "fields": fields, "rows": [[r[k] for k in fields] for r in rows]}
+        prefix = f'<div id="fig" data-viz-lookup="{len(rows)}"></div>\n<script type="module">\n'
+        facet = "true"
+        if filters:
+            if any(k not in fields for k in filters):
+                raise ValueError("--filter must name visible --lookup columns")
+            # Pass only column indices to the existing table, never header text as code.
+            facet = str([fields.index(k) for k in dict.fromkeys(filters)])
         return emit(data, 'Viz.scene({title:source.title,note:source.note,takeaway:source.takeaway,draw(_,ui){ui.table(source.fields,source.rows,'
-                          '{search:true,filters:true,sort:true,pageSize:30})}},"#fig");')
+                          '{search:true,filters:' + facet + ',sort:true,pageSize:30})}},"#fig");')
 
     pattern = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
     def number(text):
@@ -276,15 +308,70 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
             raise ValueError("invalid numeric range")
         return value
 
+    def aggregate(groups):
+        import statistics
+        f = {"sum":math.fsum, "mean":statistics.mean, "min":min, "max":max, "count":len}[agg]
+        try:
+            return {k: f(v) if v or agg == "count" else None for k,v in groups.items()}
+        except OverflowError as err:
+            raise ValueError("aggregate exceeds numeric range") from err
+
+    def sorted_points(points):
+        if sort:
+            points.sort(key=lambda p: (p["y"] is None, (p["y"] or 0) * (-1 if sort == "desc" else 1)))
+        return points
+
+    if chart in ("bar", "dot", "box"):
+        if len(fields) != 2 or fields[0] == fields[1]:
+            raise ValueError(f"--{chart} requires two fields. Use --columns X Y")
+        x, y = fields
+        points, categories, groups, batches = [], set(), set(), {}
+        for r in rows:
+            a, b = r[x].strip(), r[y].strip()
+            if not a:
+                raise ValueError(f"--{chart} needs nonempty positions")
+            if agg:
+                entries = batches.setdefault(a, [])
+                if b:
+                    entries.append(1 if agg == "count" else number(b))
+                continue
+            if chart == "bar" and a in categories:
+                raise ValueError("--bar needs unique categories. Choose --agg for repeated categories")
+            categories.add(a)
+            p = {"x": number(a) if chart == "dot" else a, "y": number(b) if b else None}
+            if by:
+                group = r[by].strip()
+                if not group:
+                    raise ValueError("--by requires nonempty groups")
+                p["group"] = group
+                groups.add(group)
+            if label:
+                p["label"] = r[label]
+            points.append(p)
+        if agg:
+            points = [{"x":k, "y":v} for k,v in aggregate(batches).items()]
+        if not any(p["y"] is not None for p in points):
+            raise ValueError(f"--{chart} needs numeric readings")
+        if len(groups) > 6:
+            raise ValueError("--by supports up to six distinct groups. Filter with --where")
+        spec = {"kind":chart, "title":title, "x":x, "y":y, "points":sorted_points(points), "unit":unit,
+                "by":by, "mark":mark, "label":label}
+        if any(p["y"] is None for p in points):
+            spec["note"] = (tr("空缺標為 —", "缺测标为 —", "Missing values shown as —") if chart == "bar"
+                            else tr("不繪空缺值", "不绘缺测值", "Missing values omitted"))
+        return emit(spec, 'VizCharts.quick(source,"#fig");')
+
     if rates:
-        if len(fields)!=4:
-            raise ValueError("--rates expects four fields. Use --columns ROW COLUMN PART TOTAL")
-        row, col, part, total = fields
+        if len(fields) not in (3,4):
+            raise ValueError("--rates needs --columns ROW [COLUMN] PART TOTAL")
+        if sort and len(fields) == 4:
+            raise ValueError("--sort needs three fields for rate bars")
+        row, *group, part, total = fields
         # Keep only aggregate counts in the page. Never average per-row percentages.
         cells = {}
         for rec in rows:
-            k = rec[row].strip(), rec[col].strip()
-            if not all(k):
+            k = rec[row].strip(), rec[group[0]].strip() if group else None
+            if not k[0] or k[1] == "":
                 raise ValueError("--rates requires nonempty category labels")
             raw = [rec[c].strip() for c in (part,total)]
             if any(not re.fullmatch("[0-9]+",x) or len(x)>16 for x in raw):
@@ -297,6 +384,19 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
             cell[1]+=b
         if sum(v[1] for v in cells.values())>2**53-1:
             raise ValueError("--rates: combined counts exceed exact integer range")
+        if not group:
+            points = []
+            for (key,_), (a,b) in cells.items():
+                # Round the displayed percentage once, half-up. Sort and scale on unrounded rates.
+                tenths = (2000*a + b) // (2*b) if b else None
+                points.append({"x":key, "y":100*a/b if b else None, "counts":[a,b],
+                               "display":f"{tenths//10}.{tenths%10}%" if b else "—"})
+            spec = {"kind":"bar", "title":title, "x":row, "y":part+" / "+total,
+                    "rate":True, "points":sorted_points(points)}
+            if any(p["y"] is None for p in points):
+                spec["note"] = tr("分母為零時顯示 —", "分母为零时显示 —", "Zero denominator shown as —")
+            return emit(spec, 'VizCharts.quick(source,"#fig");')
+        col = group[0]
         if len({i for i,j in cells})*len({j for i,j in cells})>4096:
             raise ValueError("--rates grid too large, choose a smaller subset")
         label=tr("合計","合计","Total")
@@ -339,12 +439,7 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
                 cells[i,j] = r[val].strip()
             row_keys[i] = col_keys[j] = None
         if agg:
-            import statistics
-            f={"sum":math.fsum,"mean":statistics.mean,"min":min,"max":max,"count":len}[agg]
-            try:
-                cells={k:str(f(v)) if v or agg=="count" else "" for k,v in cells.items()}
-            except OverflowError as err:
-                raise ValueError("aggregate exceeds numeric range") from err
+            cells={k:str(v) if v is not None else "" for k,v in aggregate(cells).items()}
         raw, names = list(row_keys), list(col_keys)
         if matrix:
             for keys in (raw, names):
@@ -358,7 +453,7 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
         raw = [r[axis].strip() for r in rows]
         def cell(i,k):
             return rows[i][names[k]].strip()
-    if not names or (trend and len(raw)<2):
+    if not names or ((trend or chart == "line") and len(raw)<2):
         raise ValueError("provide a position column and numeric values, with at least two positions for trends")
     if not all(raw) or len(set(raw)) != len(raw):
         raise ValueError("use unique, nonempty positions")
@@ -438,12 +533,44 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
         note.append(fields[2])
     if indexed:
         options['indexed'] = True
-    elif len(names)>1:
+    elif len(names)>1 and not chart:
         note.append(tr("各圖縱軸獨立", "各图纵轴独立", "Each panel has its own vertical scale"))
     if gap is not None:
         note.append(tr("斷線間隔","断线间隔","Breaks for gaps")+" > "+str(gap).removesuffix(".0")+options['durationUnit'])
     if any(None in p['data'] for p in options['panels']):
         note.append(tr("空缺處斷線", "缺测处断线", "Gaps indicate missing readings"))
+    if chart == "line":
+        if len(names)>6:
+            raise ValueError("--line supports up to six series, choose a smaller subset")
+        # Reuse trend parsing, including proportional time intervals and missing cells.
+        coords = options.get("x")
+        if "dates" in options:
+            coords = [date.fromisoformat(v).toordinal() for v in options["dates"]]
+        spec = {"kind":"line", "title":title, "x":axis, "y":val if long_fields else names[0] if len(names)==1 else "",
+                "unit":unit, "mark":mark, "positions":coords, "labels":options["labels"],
+                "series":[[p["name"],p["data"]] for p in options["panels"]],
+                "note":" · ".join(note[(2 if long_fields else 1):])}
+        if mark in ("rise","drop"):
+            # Never jump across an explicit blank or mix adjacent points from different series.
+            from decimal import Decimal
+            sign = 1 if mark == "rise" else -1
+            best = None
+            for s, (_, data) in enumerate(spec["series"]):
+                for i, (a, b) in enumerate(zip(data, data[1:]), 1):
+                    if a is None or b is None:
+                        continue
+                    change = Decimal(str(b)) - Decimal(str(a))
+                    if sign*change > 0 and (best is None or sign*change > best[0]):
+                        best = (sign*change, s, i)
+            if best is None:
+                raise ValueError(f"no adjacent {mark} in the selected series")
+            amount, s, i = best
+            if not math.isfinite(float(amount)):
+                raise ValueError("change exceeds numeric range")
+            spec["change"] = {"series":s, "index":i, "delta":float(amount)*sign,
+                              "name":tr("最大增加","最大增加","Largest rise") if sign>0 else
+                                     tr("最大減少","最大减少","Largest drop")}
+        return emit(spec, 'VizCharts.quick(source,"#fig");')
     options["note"] = " · ".join(note)
     return emit(options, 'Viz.linked(source,"#fig");')
 
@@ -487,7 +614,7 @@ def embedded_geo(path: Path, fields: list[str] | None = None) -> str:
 
 def figure_source(kind: str, code: str, csv_path: Path | None = None, *,
                   columns: list[str] | None = None, geo_path: Path | None = None,
-                  geo_fields: list[str] | None = None, source: str = "") -> str:
+                  geo_fields: list[str] | None = None, source: str = "", summary: str = "") -> str:
     """Accept one authored JS configuration expression. Never evaluate it in Python."""
     code = code.strip().removesuffix(";").strip()
     if not code or re.search(r"</?script\b", code, re.I):
@@ -496,12 +623,16 @@ def figure_source(kind: str, code: str, csv_path: Path | None = None, *,
     if source:
         prefix += embedded_data("sourceCaption", source)
         code = ("(spec=>({...spec,note:[spec.note,sourceCaption].filter(Boolean).join(' · ')}))(" + code + ")")
+    if summary.strip():
+        prefix += embedded_data("summaryCaption", summary.strip())
+        code = "({...(" + code + "),takeaway:summaryCaption})"
     if geo_path:
         prefix += embedded_geo(geo_path, geo_fields)
         if kind == "geo":
             code = "({...(" + code + "),geojson:geoData})"
+    namespace = "VizCharts" if kind in KIND_CHARTS else "Viz"
     return (f'<div id="fig"></div>\n<script type="module">\n{prefix}'
-            f'Viz.{kind}(\n{code}\n,"#fig");\n</script>\n')
+            f'{namespace}.{kind}(\n{code}\n,"#fig");\n</script>\n')
 
 
 def check_fragment(source: str) -> tuple[list[str], list[str]]:
@@ -550,9 +681,45 @@ def check_fragment(source: str) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def chart_libraries(source: str) -> tuple[set[str], bool]:
+    """Inspect active scripts only. Do not choose libraries based on embedded CSV or GeoJSON."""
+    parser = FragmentCheck()
+    parser.feed(source)
+    parser.close()
+    scripts = "\n".join(s["source"] for s in parser.scripts
+                        if s["js"] and not s["inert"] and not s["attrs"].get("src"))
+    scripts = re.sub(r'^const (?:source|csvRows|geoData|sourceCaption)=JSON\.parse\(".*"\);$', "", scripts, flags=re.M)
+    libs = set()
+    for spec in re.findall(r"^<!-- visualize-libs ([a-z0-9 ]+) -->$", source, re.M):
+        libs.update(spec.split())
+    calls = set(re.findall(r"\bVizCharts\s*\.\s*(\w+)\s*\(", scripts))
+    if calls & {"quick", "plot"} or re.search(r"\bPlot\s*\.", scripts):
+        libs.add("plot")
+    if "plot" in libs or re.search(r"\bd3\s*\.", scripts):
+        libs.add("d3")
+    if calls & {"mount", "load", "echarts"} or re.search(r"\becharts\s*\.", scripts):
+        libs.add("echarts")
+    return libs, bool(calls & {"quick", "plot", "echarts"})
+
+
 def render(source: str, title: str, lang: str | None = None) -> str:
+    libs, charts = chart_libraries(source)
+    # Use fixed paths, never a filename from a fragment. Keep licenses in the standalone file.
+    scripts = []
+    for name in LIBRARIES:
+        if name in libs:
+            path = ASSETS / "vendor" / f"{name}.js"
+            if not path.is_file():
+                raise SystemExit(f"missing {name} browser build, reinstall the complete visualize skill")
+            scripts.append(f'<script data-viz-lib="{name}">\n{path.read_text(encoding="utf-8")}\n</script>\n')
     css = (ASSETS / "runtime.css").read_text(encoding="utf-8")
     js = (ASSETS / "runtime.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
+    if source.startswith(APP_MARK + "\n"):
+        css += "\n" + (ASSETS / "app.css").read_text(encoding="utf-8")
+        js += "\n" + (ASSETS / "app.js").read_text(encoding="utf-8")
+    if charts:
+        css += "\n" + (ASSETS / "charts.css").read_text(encoding="utf-8")
+        js += "\n" + (ASSETS / "charts.js").read_text(encoding="utf-8")
     if re.search(r"\bViz\s*[.\[]", source):
         css += "\n" + (ASSETS / "figures.css").read_text(encoding="utf-8")
         figures = (ASSETS / "figures.js").read_text(encoding="utf-8")
@@ -580,9 +747,10 @@ def render(source: str, title: str, lang: str | None = None) -> str:
 {css}
 </style></head>
 <body>
-<script>
+{"".join(scripts)}<script>
 {js}
 </script>
+<!-- visualize:fragment -->
 {source}
 </body></html>
 """
@@ -596,13 +764,23 @@ def main() -> int:
     parser.add_argument("destination", type=Path, nargs="?", help="output standalone HTML file")
     parser.add_argument("--auto-dir", action="store_true", help="choose a new project or Pi session path for a bare filename")
     parser.add_argument("--title", help="document title; defaults to first heading or file name")
-    parser.add_argument("--csv", type=Path, help="embed a UTF-8 CSV as csvRows (strings) for use with --kind")
+    parser.add_argument("--csv", type=Path, help="embed a UTF-8 CSV as csvRows (strings) for --kind or --app")
     quick = parser.add_mutually_exclusive_group()
+    quick.add_argument("--line", type=Path, help="Plot line chart, shared y-axis, time or ordered categories and numeric series")
+    quick.add_argument("--bar", type=Path, help="Plot horizontal bars with values, one row per category")
+    quick.add_argument("--dot", type=Path, help="Plot scatter: two numeric fields with optional groups")
+    quick.add_argument("--box", type=Path, help="Plot box plots: category and individual measurement")
     quick.add_argument("--trend",type=Path,help="CSV to linked plots. First field is the axis, remaining fields are numbers")
     quick.add_argument("--lookup",type=Path,help="CSV to a searchable, sortable table with category filters")
     quick.add_argument("--points", type=Path, help="numeric CSV pairs as a measured point chart with no interpolated lines")
     quick.add_argument("--matrix", type=Path, help="CSV heatmap. Row labels in the first column, or use --long")
-    quick.add_argument("--rates",type=Path,help="pooled count ratios by category. Use --columns ROW COLUMN PART TOTAL")
+    quick.add_argument("--rates",type=Path,help="pooled rates: --columns ROW PART TOTAL (bars) or ROW COLUMN PART TOTAL (matrix)")
+    parser.add_argument("--mark", choices=("max", "min", "last", "rise", "drop"), help="highlight min/max on --bar or label a point on --line or --dot. For lines, rise/drop show the largest adjacent signed change")
+    parser.add_argument("--label", metavar="FIELD", help="text for the marked dot, kept as a string")
+    parser.add_argument("--by", metavar="FIELD", help="use a group column for --dot symbol and color")
+    parser.add_argument("--sort", choices=("asc", "desc"), help="sort --bar or three-field --rates, blanks last")
+    parser.add_argument("--filter", dest="filters", action="extend", nargs="+", metavar="FIELD",
+                        help="--lookup only: show filter menus for the named columns, in order")
     parser.add_argument("--where", action="append", nargs=2, metavar=("FIELD","VALUE"), help="CSV views only: exact match, repeat for AND")
     parser.add_argument("--agg", choices=("sum","mean","min","max","count"), help="combine --long entries by group, ignoring blanks. count counts present cells")
     parser.add_argument("--columns", nargs="+", help="only embed these CSV columns")
@@ -612,22 +790,35 @@ def main() -> int:
     threshold = parser.add_mutually_exclusive_group()
     threshold.add_argument("--above", type=float, help="mark readings strictly above this limit and report the longest runs")
     threshold.add_argument("--below", type=float, help="mark readings strictly below this limit and report the longest runs")
-    parser.add_argument("--unit", default="", help="unit of raw trend or matrix values")
+    parser.add_argument("--unit", default="", help="unit of numeric chart values")
     parser.add_argument("--source", default="", help="short source caption for a CSV view or figure")
-    parser.add_argument("--summary", default="", help="show the main finding or recommendation as plain text above a CSV view")
+    parser.add_argument("--summary", default="", help="show the main finding or recommendation as plain text above a CSV view or --kind figure")
     parser.add_argument("--geojson", type=Path, help="embed GeoJSON as geoData, automatically used by --kind geo")
     parser.add_argument("--geo-fields", nargs="+", help="GeoJSON properties to keep (default: name value)")
-    parser.add_argument("--kind", choices=KINDS, help="stdin contains a figure configuration instead of HTML")
+    parser.add_argument("--lib", choices=LIBRARIES, action="append", help="embed a pinned browser library for indirect calls, repeatable")
+    parser.add_argument("--app", action="store_true", help="style an HTML fragment with responsive controls, panels and UI helpers")
+    parser.add_argument("--kind", choices=KINDS + KIND_CHARTS, help="stdin contains a figure configuration instead of HTML")
     parser.add_argument("--serve", action="store_true", help="serve the rendered page locally and open a browser")
     parser.add_argument("--port", type=int, default=0, help="--serve port, 0 picks a free port")
     parser.add_argument("--check", action="store_true", help="validate the fragment offline without rendering")
     parser.add_argument("--verify", action="store_true", help="open the result in a fresh headless browser for layout and JS checks")
+    parser.add_argument("--test", help="offline browser JS assertion function, implies --verify")
+    parser.add_argument("--one-page", action="store_true", help="check single-sheet printing offline, implies --verify")
     parser.add_argument("--shots", type=Path, help="save viewport images while verifying (implies --verify)")
     parser.add_argument("--lang", choices=("zh-Hant","zh-TW","zh-Hans","zh-CN","en"), help="document language")
     args = parser.parse_args()
-    quick_input = args.trend or args.lookup or args.matrix or args.points or args.rates
-    if (args.where or args.agg or args.summary) and not quick_input:
-        parser.error("--where, --agg and --summary require a CSV view")
+    chart = next((k for k in ("line", "bar", "dot", "box") if getattr(args, k)), None)
+    quick_input = getattr(args, chart) if chart else args.trend or args.lookup or args.matrix or args.points or args.rates
+    if args.app and (quick_input or args.kind):
+        parser.error("--app expects an HTML fragment, not a CSV view or --kind")
+    if not chart and (args.by or args.label or args.mark or (args.sort and not args.rates)):
+        parser.error("--by/--label require --dot, --mark requires --line, --bar or --dot, --sort requires --bar or --rates")
+    if args.filters and not args.lookup:
+        parser.error("--filter requires --lookup")
+    if (args.where or args.agg) and not quick_input:
+        parser.error("--where and --agg require a CSV view")
+    if args.summary and not (args.kind or quick_input):
+        parser.error("--summary needs a CSV view or --kind")
     if not quick_input and (args.long or args.index or args.unit or any(z is not None for z in (args.gap,args.above,args.below))):
         parser.error("--long, --index, --unit, --gap, --above and --below are for CSV views")
     if args.source and not (args.kind or quick_input):
@@ -635,27 +826,27 @@ def main() -> int:
     if quick_input:
         if (args.csv or args.kind or args.geojson or args.check or args.destination or
                 args.fragment.suffix.lower() not in (".html",".htm") or args.fragment.name.lower().endswith(".fragment.html")):
-            parser.error("use render.py output.html with --trend, --points, --matrix, --rates or --lookup and one CSV")
+            parser.error("use render.py output.html with exactly one CSV view, for example --line data.csv")
         args.title = args.title or (args.fragment.stem if quick_input == Path("-") else quick_input.stem)
         args.destination, args.fragment = args.fragment, Path("-")
         args.csv = quick_input
-    elif args.csv and not args.kind:
-        parser.error("--csv requires --kind")
+    elif args.csv and not (args.kind or args.app):
+        parser.error("--csv requires --kind or --app")
     if args.columns and not args.csv:
         parser.error("--columns requires --csv")
     if args.geojson and not args.kind:
         parser.error("--geojson requires --kind")
     if args.geo_fields and not args.geojson:
         parser.error("--geo-fields requires --geojson")
-    if args.shots:
+    if args.shots or args.one_page or args.test is not None:
         args.verify = True
     if args.check and args.verify:
         parser.error("--check and --verify are mutually exclusive")
-    if args.kind and args.fragment != Path("-"):
+    if (args.kind or (args.app and not args.destination and not args.check)) and args.fragment != Path("-"):
         if (args.destination or args.check or sys.stdin.isatty()
             or args.fragment.suffix.lower() not in (".html", ".htm")
             or args.fragment.name.lower().endswith(".fragment.html")):
-            parser.error("--kind expects stdin. Use: render.py - output.html --kind KIND")
+            parser.error("use render.py - output.html --app for stdin" if args.app else "--kind expects stdin. Use: render.py - output.html --kind KIND")
         args.destination, args.fragment = args.fragment, Path("-")
 
     if args.auto_dir:
@@ -682,14 +873,15 @@ def main() -> int:
                                    long_fields=args.long, matrix=bool(args.matrix), indexed=args.index,
                                    unit=args.unit, source=args.source, points_only=bool(args.points),
                                    gap=args.gap, above=args.above, below=args.below, rates=bool(args.rates), where=args.where, agg=args.agg,
-                                   summary=args.summary)
+                                   summary=args.summary, filters=args.filters, chart=chart, by=args.by,
+                                   label=args.label, mark=args.mark, sort=args.sort)
             elif args.kind:
                 if args.csv and args.csv.resolve() in (args.destination.resolve(), args.destination.with_suffix(".fragment.html").resolve()):
                     raise ValueError("--csv input must be different from the output")
                 if args.geojson and args.geojson.resolve() in (args.destination.resolve(), args.destination.with_suffix(".fragment.html").resolve()):
                     raise ValueError("--geojson input must be different from the output")
                 content = figure_source(args.kind, content, args.csv, columns=args.columns,
-                                        geo_path=args.geojson, geo_fields=args.geo_fields, source=args.source)
+                                        geo_path=args.geojson, geo_fields=args.geo_fields, source=args.source, summary=args.summary)
             if len(content.encode("utf-8")) > MAX_FRAGMENT_BYTES:
                 parser.error("expanded fragment exceeds 1 MB")
         except ValueError as exc:
@@ -702,6 +894,24 @@ def main() -> int:
         source = content
     else:
         source = read_fragment(args.fragment)
+    app = args.app or source.startswith(APP_MARK + "\n")
+    if app:
+        source = source.removeprefix(APP_MARK + "\n")
+        if args.csv:
+            if args.csv.resolve() in (p.resolve() for p in (args.fragment, args.destination) if p):
+                parser.error("--csv input must be different from the fragment and output")
+            try:
+                block = '<script data-viz-csv>\n' + embedded_csv(args.csv, args.columns) + '</script>\n'
+            except ValueError as exc:
+                parser.error(str(exc))
+            # A retained --app fragment carries its own data. Refresh only our marked block.
+            source = block + re.sub(r'<script data-viz-csv>\nconst csvRows=JSON\.parse\([^\n]*\);\n</script>\n', '', source, count=1)
+    if args.lib:
+        source = "<!-- visualize-libs " + " ".join(dict.fromkeys(args.lib)) + " -->\n" + source
+    if app:
+        source = APP_MARK + "\n" + source
+        if len(source.encode("utf-8")) > MAX_FRAGMENT_BYTES:
+            parser.error("expanded fragment exceeds 1 MB")
     errors, warnings = check_fragment(source)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
@@ -735,6 +945,10 @@ def main() -> int:
         cmd = [sys.executable, str(ROOT / "scripts/run.py"), "check", str(out)]
         if args.shots:
             cmd.extend(["--shots", str(args.shots)])
+        if args.one_page:
+            cmd.append("--one-page")
+        if args.test is not None:
+            cmd.extend(["--test", args.test])
         proc = subprocess.run(cmd)
         if proc.returncode:
             return proc.returncode

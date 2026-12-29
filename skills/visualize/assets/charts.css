@@ -1,0 +1,41 @@
+.vz-chart {
+  max-width: 960px;
+  margin: 0 auto;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.vz-chart h1 {
+  font-size: clamp(19px,2.6vw,24px);
+  line-height: 1.35;
+  margin: 0 0 8px;
+  letter-spacing: -.015em;
+  text-wrap: balance;
+}
+.vz-chart .vz-summary {
+  max-width: 68ch;
+  color: var(--accent-foreground);
+  margin: 0;
+  font-size: clamp(14px,1.8vw,16px);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.vz-chart .vz-plot { margin: 16px 0 10px; min-width: 0; }
+.vz-chart .vz-plot figure { margin: 0; }
+.vz-chart .vz-plot svg { display: block; }
+.vz-chart .vz-plot figure > div { max-width: 100%; font: 13px/1.5 var(--font-sans); }
+.vz-chart .vz-plot figure > div > span { min-width: 0; max-width: 100%; white-space: normal; }
+.vz-chart .vz-plot figure > div > span > svg { flex: none; }
+.vz-chart .vz-plot [aria-label$="-axis tick label"] { fill: var(--muted-foreground); }
+.vz-chart .vz-plot [aria-label$="-grid"] line { stroke: var(--foreground); stroke-opacity: .12; }
+.vz-chart .vz-plot .vz-focus { font-weight: 750; text-decoration: underline; text-underline-offset: 3px; }
+.vz-chart .vz-note {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.65;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.vz-chart .vz-note:empty { display: none; }
+@media (max-width: 480px) {
+  .vz-chart .vz-plot { margin-top: 10px; }
+}

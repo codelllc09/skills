@@ -4,14 +4,55 @@
 
 `render.py` 會把內建樣式與執行程式內嵌進頁面。一般需求直接採用預設，只有具體錯誤才查相關實作。使用者要求精修或提供視覺規範時可自訂樣式，保留主題切換與無障礙操作。
 
+所有 `--kind` 可加 `--summary "結論"`，以純文字設定 takeaway，取代物件內的同名欄位。HTML 或 Markdown 標記會照原文顯示。與標題完全相同時只顯示一次。
+
+## 原生互動
+
+`render.py view.html --app` 從標準輸入讀 HTML 片段。也能指定 `render.py src.html view.html --app`。首次生成保留的 `.fragment.html` 自帶模式標記，修改後直接重繪。`--app --csv data.csv` 可在腳本直接讀 `csvRows`，沿用 `--columns` 限定欄位。資料隨片段保存，重繪時再傳 `--app --csv` 會更新。顯示資料用 textContent。不要與 CSV 快捷圖或 `--kind` 混用。圖表庫按需離線內嵌。
+
+- `.row` 是換行的 Flexbox，直屬 `.panel`、label 和 fieldset 自動分欄。`button.primary` 是主按鈕。畫布預設等比縮小。
+- `UI.id(id)` 依 ID 取元素。`const refresh=UI.live(draw)` 同步單一滑桿的 `output[for]` 或 `[data-for]`，可用 `data-digits` 指定小數位。首次呼叫 draw()，後續傳入 input 或 reset 的事件目標。用程式改值後可呼叫 refresh()。複合計算結果另放節點，避免自動回填。
+- `UI.drag(canvas, move, hit)` 只在命中後拖動，省略 hit 則整張可拖。兩個回呼都收到畫布像素 x、y 和原始指標事件，支援等比縮放與邊框。旋轉或使用世界座標時自行逆向換算。指標放開或取消即停止。
+
+## 免截圖驗收
+
+本機頁面腳本錯誤會附瀏覽器回報的行、列。若有 `fragment:行:列`，先修留存的片段，再用同一路徑重新生成。
+
+`--one-page` 用 Chromium 離線檢查 A4 印表機的兩種預設方向，沿用 CSS 頁面尺寸。只在一個方向合頁時提示該方向，兩者都超頁則驗收失敗。頁數不保證內容完整。
+
+`render.py` 或 `check_page.py` 的 `--test '()=>{…}'` 只執行你為可信頁面寫的測試。不要傳入外部提供的程式碼。提供測試會自動離線驗收，不將測試寫進成品。800 和 360 像素各在獨立頁面執行一次。可用 async 函數，四秒內返回 true 或非空的具名布林物件，每項必須為 true。未宣告測試時不會點擊未知按鈕。
+
+例如 `--test '()=>{const q=s=>document.querySelector(s),x=q("input");x.value=8;x.dispatchEvent(new Event("input",{bubbles:true}));return {total:q("output").value==="16"}}'`。按操作核對預期值，不能只看 DOM 是否改變。原生事件無法驗證指標命中時，用 Playwright 的實際滑鼠或觸控操作。畫布尺寸不代表像素正確。
+
 ## PNG
 
 `scripts/run.py png view.html view.png 2 --page` 输出整页当前可见状态，保留标题、图例和控件。默认宽 928 CSS 像素，可加 `--width 360` 或 `--dark`。长表只含当前分页，滚动框只含可见部分。只导出内联 SVG 时去掉 --page，可用 `--selector '#chart'` 指定。没有 SVG 且未指定选择器时自动改为整页。离线导出不加载外部资产。
 
+## 離線圖表
+
+資料表可用 `--lookup data.csv --filter 分組 來源` 指定可見欄位並交叉篩選。不指定時沿用自動選單。`--where` 先從輸入排除無關列，`--columns` 只保留指定欄位。
+
+`--line` 與 `--trend` 共用排序和缺測規則。前者用相同縱軸，可標出極值。後者可聯動讀值、設門檻或基期。`--dot` 保留重複位置，`--label` 讀取標註文字並保留前導零。折線和散點用 `--mark max|min` 同值取第一筆，`last` 取最後有效點，折線依序列再依橫軸。`--bar` 一類一行，依輸入順序或加 `--sort asc|desc`，空缺排最後。`--bar` 加 `--mark min|max` 標示所有並列極值，窄屏會完整顯示類別名。`--box` 每次測量一行。空白不當作零。
+
+特殊標記用 `--kind plot --csv data.csv`，提交含 `marks` 的 Plot 選項。例子內只選非空且可轉數值的資料。
+
+```js
+{title:"测量分布", y:{grid:true}, marks:[
+  Plot.dot(csvRows.filter(r=>r.读数.trim() && Number.isFinite(+r.读数)),
+    {x:"组别", y:r=>+r.读数, tip:true, fill:"var(--viz-series-1)"})
+]}
+```
+
+多圖可用 `VizCharts.plot({title,marks}, "#host")`。`--kind echarts` 使用 `{title,option}`。`title`、`takeaway`、`note` 均為純文字。原生片段中直接調用 `Plot.`、`d3.`、`echarts.` 或 `VizCharts.mount`，渲染器會選擇相依檔案。解構或動態存取時明確加 `--lib plot`、`--lib echarts` 或 `--lib d3`，可重複。Plot 會一併帶入 D3。每份 HTML 可單獨開啟，無須 npm 或 CDN。原始片段含資料上限 1 MB，內嵌庫另計。
+
+折線的 `--mark rise`、`--mark drop` 比較排序後同一序列的相鄰原值，顯示變化量和終點。空白會斷開。沒出現的日期不會自動補齊，要求逐日比較時先補空列。並列取第一個序列的首筆，沒有相應變化會報錯。自訂日期軸統一時間基準，例如 `type:"utc"` 搭配 `d3.utcDay`。不要用本地午夜對齊 UTC 刻度。
+
 ## CSV 分组
 
 - `--where 字段 值` 对原始文本精确匹配，多次使用须全部满足。先筛行再取列，判定列无需包含在 `--columns`。筛选条件会显示在说明里。
-- `--long 行 列 值` 适用趋势和热图。同格多条需指定 `--agg sum|mean|min|max|count`。空字符串不参与统计，没有一条有效值则缺测。count 对存在的组统计非空条数，未出现的组仍缺测。
+- `--long 行 列 值` 适用折线、趋势和热图。同格多条需指定 `--agg sum|mean|min|max|count`。空字符串不参与统计，没有一条有效值则缺测。count 对存在的组统计非空条数，未出现的组仍缺测。
+- `--bar 文件 --columns 类别 数值 --agg sum --sort desc` 按类别聚合。也可用 mean、min、max、count。count 统计非空值，空组计 0，其余聚合遇到全空组显示缺测。
+- `--rates 文件 --columns 组别 分子 分母 --sort desc` 绘制百分比横条。先合并计数，按未取整比率排序，保留一位小数和原计数，分母为 0 的组排在末尾并显示 —。
 - `--rates 文件 --columns 行 列 分子 分母` 只接受非负整数并且分子不超过分母。分子、分母分别汇总后相除，行总计同理。0/0 显示未定义，空组显示缺测。
 
 ## 組合與狀態
@@ -96,7 +137,7 @@ if(q) {
 
 ## 內建圖形
 
-需要自訂時，以 `"$S/.venv/bin/python" "$S/scripts/render.py" view.fragment.html view.html --verify` 合成。HTML 片段小於 1 MB，無 doctype、html、head、body，id 唯一。在 module 腳本內呼叫 `Viz.種類(物件,"#容器")`。資料嵌入並轉義，禁用 fetch、XHR、WebSocket。VizCharts 按需載入 ECharts 6.1.0，標明來源。
+需要自訂時，以 `"$S/.venv/bin/python" "$S/scripts/render.py" view.fragment.html view.html --verify` 合成。HTML 片段小於 1 MB，無 doctype、html、head、body，id 唯一。在 module 腳本內呼叫 `Viz.種類(物件,"#容器")`。資料嵌入並轉義，禁用 fetch、XHR、WebSocket。VizCharts 按需內嵌 ECharts 6.1.0 及來源。
 
 特殊圖形用 `ui.svg(高度,SVG內部字串,描述)`，實寬 ui.width。也可用 `ui.add(DOM節點)`。用 Viz.esc(s) 轉義文字。
 
@@ -110,7 +151,7 @@ if(q) {
 
 ## 預設互動
 
-- graph 可僅給 links，自動按有向無環圖分層。static:true 自動排回路，虛線表示回查。互動含環才要給 columns。空間不足的分支標示改列在圖下。節點是唯一的名稱，或 [名稱,圖示,說明]。links 為 [起點名,終點名,短標籤] 陣列。預選名稱用 selected。每次點選會高亮相鄰邊並列出標籤，還可指定 onSelect(name)。避免大量交叉線。
+- graph 的 links 為 [起點名,終點名,短標籤] 陣列。自動分層，虛線為回路，放不下的標籤列在圖下。手動分層用 columns，節點為唯一名稱或 [名稱,圖示,說明]。預設選首節點。selected 可填節點名，填 null 以全圖開始並啟用還原。點節點會分色標示進出與列出相鄰邊。onSelect(name) 還原時傳 null。靜態圖用 static:true。
 - line 的 difference 指定第一線減第二線的單位，differenceLabel 改差值欄名。axis 給選單標題。範圍 y 應納入所有資料與目標。序列及讀值已自動列出。
 - ui.cells(data,options) 將離散資料依下標列出。range 兩端皆含，mark 是索引或索引陣列，tags 是以下標為鍵的簡短文字物件。index:false 隱藏下標，start 可平移顯示用的下標。區間外劃去，區間內的 muted 索引用淡字和虛框。
 - steps 的共用陣列用 array，每步可改用自己的 array。每步提供 stats、note 或格列標記即可，傳入 draw 時則由它負責繪製。
@@ -151,7 +192,7 @@ if(q) {
 
 ## VizCharts（ECharts 6.1.0 助手）
 
-无需手写 `<script src>` 或 token 解析；第一次 `mount` 自动从 jsDelivr 加载钉版 ECharts 6.1.0，自动应用字体、明暗 token、tooltip/图例/网格默认值、`ResizeObserver` 与主题切换重绘。页脚仍注明 `Charts: Apache ECharts 6.1.0`。
+`render.py` 内嵌 ECharts 和来源。`mount` 设置主题、提示框、图例与网格，随容器宽度和明暗主题重绘。
 
 ```html
 <div id="trend" style="height:320px" role="img" aria-label="每日营收趋势"></div>
@@ -169,8 +210,8 @@ chart.update({ ...nextOption });   // 切换度量/筛选时重绘
 - `await VizCharts.mount(el, option, { renderer: "canvas" | "svg" })` → 返回 `{ update(option), resize(), dispose(), instance }`。
 - 自己 option 里的 `color`、`tooltip`、`legend`、`xAxis/yAxis` 会覆盖默认值；`series`、`data` 等原样使用。
 - `VizCharts.fmt`：`number(n,digits)`、`compact(n)`、`currency(n,digits)`、`percent(0.18,1)`、`signedPercent(0.18,1)`。
-- `VizCharts.tokens()`：返回 `{ background, card, ink, muted, border, ring, series[6], font }` 已解析的实际颜色；需要自己画 Canvas/SVG 时用。
-- ECharts 无原生 histogram / waterfall / sparkline；配方见 `charts-echarts.md`。简单小数据（≤ 数百点、常规图形）优先手写内联 SVG，页面可完全零外链。
+- `VizCharts.tokens()`：返回 `{ background, card, ink, red, muted, border, ring, series[6], font }` 已解析的实际颜色；需要自己画 Canvas/SVG 时用。
+- 直方图可用 Plot.binX。瀑布与迷你图见 `charts-echarts.md`。
 
 ## 控件与布局元件
 

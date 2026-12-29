@@ -1988,22 +1988,11 @@
 
   // ---------------------------------------------------------------- VizCharts (optional ECharts helper)
   const VizCharts = (() => {
-    const ECHARTS_URL = "https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js";
-    let echartsPromise = null;
     let probe = null;
-    const load = () => {
-      if (globalThis.echarts?.init) return Promise.resolve(globalThis.echarts);
-      if (!echartsPromise) {
-        echartsPromise = new Promise((resolve, reject) => {
-          const s = document.createElement("script");
-          s.src = ECHARTS_URL;
-          s.async = true;
-          s.onload = () => globalThis.echarts?.init ? resolve(globalThis.echarts) : reject(new Error("ECharts 6.1.0 初始化失败"));
-          s.onerror = () => { echartsPromise = null; reject(new Error("无法加载 ECharts 6.1.0（检查网络或 CSP）")); };
-          document.head.append(s);
-        });
-      }
-      return echartsPromise;
+    // render.py supplies the pinned browser build before any authored code runs.
+    const load = async () => {
+      if (!globalThis.echarts?.init) throw new Error("ECharts is not embedded. Render with --lib echarts.");
+      return globalThis.echarts;
     };
     const resolve = token => {
       if (!probe) {
@@ -2020,6 +2009,7 @@
       background: resolve("--background"),
       card: resolve("--card"),
       ink: resolve("--foreground"),
+      red: resolve("--red"),
       muted: resolve("--muted-foreground"),
       border: resolve("--border-strong"),
       ring: resolve("--ring"),
@@ -2048,6 +2038,7 @@
       };
       const base = {
         color: tk.series,
+        animation: !globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
         animationDuration: 280,
         animationDurationUpdate: 180,
         animationEasingUpdate: "cubicOut",
@@ -2057,7 +2048,7 @@
           textStyle: { color: tk.ink, fontSize: 12 },
           extraCssText: "box-shadow:0 4px 14px rgb(0 0 0 / 12%);border-radius:8px;padding:8px 10px;",
         },
-        legend: { show: showLegend, textStyle: { color: tk.muted, fontSize: 12 }, itemWidth: 9, itemHeight: 9, icon: "circle" },
+        legend: { show: showLegend, ...(option?.legend?.bottom == null ? { top: 0 } : {}), textStyle: { color: tk.muted, fontSize: 12 }, itemWidth: 9, itemHeight: 9, icon: "circle" },
         grid: { left: 8, right: 16, top: 44, bottom: 6, containLabel: true },
       };
       if (option && (option.xAxis !== undefined || option.yAxis !== undefined)) {

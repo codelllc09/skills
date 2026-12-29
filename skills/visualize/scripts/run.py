@@ -67,6 +67,8 @@ def main():
     png.add_argument("--dark", action="store_true", help="use dark mode")
     check = commands.add_parser("check", help="smoke-check a rendered HTML page (console, 360px overflow, light/dark)")
     check.add_argument("html")
+    check.add_argument("--test", help="offline JS function for browser assertions")
+    check.add_argument("--one-page", action="store_true", help="check single-sheet printing offline")
     check.add_argument("--shots", help="save viewport screenshots in a directory")
     args = parser.parse_args()
 
@@ -76,6 +78,10 @@ def main():
         return 0
     if args.tool == "check":
         command = [str(CHECK_PAGE), args.html]
+        if args.one_page:
+            command.append("--one-page")
+        if args.test is not None:
+            command.extend(["--test",args.test])
         if args.shots:
             command.extend(["--shots",args.shots])
     else:

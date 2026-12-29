@@ -1,8 +1,9 @@
 """Audit desktop, touch, dark and narrow layouts. Optional screenshots of the first three."""
 import argparse
+import re
 import sys
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 VIEWS = ((800, 760, "light"), (360, 800, "light"), (1280, 900, "dark"))
 PROBE = """async () => {
@@ -179,13 +180,65 @@ PROBE = """async () => {
       }
       if(examples.length&&axis.value!==start)move(start);
     }
+    // Only CSV lookups own this marker. Do not exercise an arbitrary form on the page.
+    const sourceCount=Number(fig.parentElement?.dataset.vizLookup);
+    if(sourceCount){
+      const tools=out.querySelector('.vf-find'),table=out.querySelector('table.vf-records');
+      const search=tools?.querySelector('input[type=search]'),clear=tools?.querySelector('button');
+      const menus=[...tools?.querySelectorAll('select')||[]];
+      const rows=()=>[...table.tBodies[0].rows].map(row=>[...row.cells].map(c=>c.textContent));
+      const count=()=>tools.querySelector('.vf-match-count')?.textContent;
+      if(!table||!search||!clear||!count()){
+        samples.push({failure:true,summary:'lookup · missing controls'});
+      }else if(!search.value&&menus.every(s=>!s.value)&&!out.querySelector('.vf-table-pages:not([hidden]) button:first-child:enabled')){
+        const start=rows(),record=start.at(-1),full=sourceCount+' / '+sourceCount;
+        const query=v=>{search.value=v;search.dispatchEvent(new Event('input',{bubbles:true}))};
+        let ok=count()===full&&start.length===Math.min(30,sourceCount);
+        const text=record?.find(v=>v.trim())?.trim().normalize('NFKC').toLocaleLowerCase().slice(0,40)||'';
+        if(text)query(text);
+        let tested=0;
+        for(const field of menus.slice(0,2)){
+          const header=field.closest('label').querySelector('span').textContent;
+          const i=[...table.tHead.rows[0].cells].findIndex(c=>c.textContent===header);
+          if(!record?.[i])continue;
+          field.value=record[i];field.dispatchEvent(new Event('change',{bubbles:true}));
+          ok&&=field.value===record[i]&&rows().every(row=>row[i]===record[i]);
+          tested++;
+        }
+        ok&&=rows().some(row=>JSON.stringify(row)===JSON.stringify(record));
+        const token='viz-miss-'+Math.random().toString(36).slice(2);
+        query(token);
+        ok&&=count()==='0 / '+sourceCount;
+        clear.click();await wait();
+        ok&&=count()===full&&!search.value&&menus.every(s=>!s.value)&&JSON.stringify(rows())===JSON.stringify(start);
+        const summary='lookup · '+sourceCount+' rows · search + '+tested+' filters · no matches · reset';
+        samples.push(ok?{type:'lookup',changed:true,summary}:{failure:true,summary});
+      }
+    }
     const nav=fig.querySelector(':scope > .vf-controls .vf-step-nav');
     for(const group of [...fig.querySelectorAll('.vf-switch,.vf-matrix,.vf-flow,.vf-graph,.vf-kin-tree,.vf-share,.vf-bridge,.vf-bands,.vf-sets,.vf-match-grid')].slice(0,4)){
       // Branches can share a first frame. Exercise them through their end states below.
       if(nav&&group.matches('.vf-controls > .vf-switch:first-child')&&group.querySelector('button[data-viz-probe=choice]'))continue;
-      const old=group.querySelector('button[data-viz-probe][aria-pressed=true]');
+      const old=group.querySelector('button[data-viz-probe][aria-pressed=true]')||
+        (group.matches('.vf-graph')&&fig.querySelector(':scope > .vf-controls [data-viz-probe=overview][aria-pressed=true]'));
       const next=group.querySelector('button[data-viz-probe][aria-pressed=false]');
       if(!old||!next)continue;
+      if(group.matches('.vf-graph')&&old.dataset.vizProbe==='overview'){
+        const nodes=[...group.querySelectorAll('button[data-viz-probe=node]')];
+        const links=[...group.querySelectorAll('.vf-edge[data-from][data-to]')];
+        const tested=nodes.length<=8?nodes:[nodes[0],nodes[Math.floor(nodes.length/2)],nodes.at(-1)];
+        const check=name=>links.every(e=>e.dataset.active===String(!name||e.dataset.from===name||e.dataset.to===name));
+        let ok=check(null)&&links.length===group.querySelectorAll('.vf-edge').length;
+        for(const node of tested){
+          node.click();
+          ok&&=node.getAttribute('aria-pressed')==='true'&&check(node.title);
+        }
+        old.click();await wait();
+        ok&&=old.getAttribute('aria-pressed')==='true'&&check(null);
+        const summary='graph · '+tested.length+'/'+nodes.length+' nodes · '+links.length+' directed links · focus + restore';
+        samples.push(ok?{type:'node',changed:true,summary}:{failure:true,summary});
+        continue;
+      }
       const before=out.innerHTML;
       next.click();await wait();report(next.dataset.vizProbe,before,(next.innerText||next.getAttribute('aria-label')||'').slice(0,48));old.click();await wait();
     }
@@ -595,7 +648,11 @@ METRICS = """() => {
   }).map(e=>e.textContent.trim().slice(0,40));
   for(let i=0;i<texts.length && hits.length<4;i++)for(let j=i+1;j<texts.length;j++){
     const a=rectangles[i],b=rectangles[j];
-    if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>3 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>3)
+    const dx=Math.min(a.right,b.right)-Math.max(a.left,b.left);
+    const dy=Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top);
+    // Full-height horizontal overlap joins adjacent labels even at 2–3 px.
+    const sameLine=dy>=Math.min(a.height,b.height)*.65;
+    if(dy>3 && dx>(sameLine?2:3))
       hits.push([texts[i].textContent.slice(0,32),texts[j].textContent.slice(0,32)]);
   }
   const charts=all('svg,canvas,.vf-cells,.vf-matrix,.vf-strip,.vf-limit-plot,.vf-groups,.vf-breakdown,.vf-grid-board,.vf-flow').filter(e=>box(e).width>=60 && box(e).height>=10);
@@ -606,7 +663,19 @@ METRICS = """() => {
       .map(e=>e.innerText).join(' ').replace(/\\s+/g,' ').trim().slice(0,170);
   const seats=all('.vf-chair');
   const read=s=>all(s).map(e=>(e.innerText||e.textContent||'').trim().replace(/\\s+/g,' ')).join(' · ');
-  if(seats.length){
+  if(all(".vz-chart").length){
+    // Echo the rendered ticks, not the requested domain. Formatting can shift dates.
+    const ticks=all('.vz-plot [aria-label="x-axis tick label"] text').map(e=>e.textContent.trim()).filter(Boolean);
+    const axis=ticks.length ? 'x: '+ticks[0]+(ticks.length>1?' … '+ticks.at(-1):'') : '';
+    const labels=all('.vz-plot [aria-label="y-axis tick label"] text,.vz-plot [aria-description="categories"] text');
+    const bars=all('.vz-plot [aria-description="values"] text');
+    const counts=all('.vz-plot [aria-description="counts"] text');
+    const marked=document.querySelector('.vz-plot [aria-description="highlight"] text');
+    const highlight=marked?.querySelector("title")?.textContent||marked?.textContent;
+    const chartValues=[highlight,read('.vz-summary'),bars.map((t,i)=>
+      [labels[i]?.textContent,counts[i]?.querySelector("title")?.textContent||counts[i]?.textContent,t.textContent].filter(Boolean).join(' ')).join(' · '),read('.vz-note')].filter(Boolean).join(' · ')||read(".vz-plot");
+    vals=[axis,chartValues].filter(Boolean).join(' · ');
+  }else if(seats.length){
     const taken=seats.filter(e=>e.dataset.empty==='false');
     vals=seats.length+' seats, '+taken.length+' occupied, '+(seats.length-taken.length)+' empty · '+read('.vf-seat-name');
   }else if(all('.vf-roster-status').length){
@@ -631,16 +700,100 @@ METRICS = """() => {
   }else if(!vals&&!selectable.length){
     vals=read('.vf-out');
   }
+  if(!vals) vals=read("output,[role=status],main h1,main h2").slice(0,160);
+  // Detect paired markup in plain-text takeaways only. Never interpret it as HTML.
+  const summaryMarkup=all('.vf-summary,.vz-summary').some(e=>
+    /<(b|i|em|strong|u|mark|span)\\b[^>]*>[^<>]+<\\/\\1\\s*>|(?:^|[^A-Za-z0-9_*])\\*\\*[^*\\s](?:[^*]*[^*\\s])?\\*\\*(?![A-Za-z0-9_*])/i.test(e.textContent));
+  const headline=read('.vf-summary,.vf-bridge-net');
+  if(headline) vals=[headline,vals].filter(Boolean).join(' · ');
   vals=vals.slice(0,350);
-  return {width:document.documentElement.scrollWidth,height:document.documentElement.scrollHeight,vals,
+  const layout=charts.filter(e=>!e.closest("svg svg")).slice(0,4).map(e=>{
+    const r=box(e);
+    return e.localName+" "+Math.round(r.width)+"×"+Math.round(r.height)+" @"+Math.round(r.x)+","+Math.round(r.y);
+  });
+  const cut=all("button,output,label,h1,h2,h3,th,td,figcaption").filter(e=>{
+    if(!e.clientWidth||!e.textContent.trim()||e.title)return false;
+    const s=getComputedStyle(e);
+    return (["clip","hidden"].includes(s.overflowX)&&e.scrollWidth>e.clientWidth+2)||
+           (["clip","hidden"].includes(s.overflowY)&&e.scrollHeight>e.clientHeight+2);
+  }).slice(0,4).map(e=>e.localName+" "+e.textContent.trim().slice(0,36));
+  return {width:document.documentElement.scrollWidth,height:document.documentElement.scrollHeight,vals,layout,cut,summaryMarkup,
           text:document.body.innerText.trim().length,charts:charts.length,blocks:content.length,smallLabels:smallLabels.slice(0,5),
           controls:elements.length,enabled:selectable.length,clipped,contrast:lowContrast(),invalid:[...invalid],hits:hits.slice(0,4),errors:all('.viz-widget-error').map(e=>e.innerText)};
 }"""
 
 
-def check(path, shots=None):
+def exercise(page, test):
+    """Run an explicit local test in the page, never an instruction read from it."""
+    expr = """async () => {
+      const test = (\n""" + test + """\n);
+      let timeout;
+      try {
+        const limit = new Promise((_, reject) => {
+          timeout=setTimeout(()=>reject(Error("test timed out")),4000);
+        });
+        const result = await Promise.race([test(),limit]);
+        await new Promise(ok => requestAnimationFrame(()=>requestAnimationFrame(ok)));
+        if(result === true) return ["ok"];
+        if(!result || Object.getPrototypeOf(result)!==Object.prototype || !Object.keys(result).length)
+          throw Error("return true or a non-empty object of named boolean checks");
+        const failed=Object.keys(result).filter(key=>result[key]!==true);
+        if(failed.length) throw Error("failed: "+failed.join(", "));
+        return Object.keys(result);
+      } finally {clearTimeout(timeout)}
+    }"""
+    return page.evaluate(expr)
+
+
+# Syntax errors often lack a stack. Capture the browser's own 1-based positions.
+LOCATIONS = """(() => {
+  const positions = window[Symbol.for("visualize.audit.errors")] = [];
+  addEventListener("error", e => {
+    if (e.filename === location.href && e.lineno > 0 && positions.length < 8)
+      positions.push([e.lineno, e.colno || 0]);
+  }, true);
+})()"""
+
+
+def error_lines(page, path):
+    positions = page.evaluate('() => window[Symbol.for("visualize.audit.errors")] || []')
+    if not positions:
+        return []
+    # Only read the file already being checked. The marker is absent on hand-written pages.
+    with path.open(encoding="utf-8", errors="replace") as src:
+        offset = next((n for n, line in enumerate(src, 1)
+                       if line.strip() == "<!-- visualize:fragment -->"), None)
+    result = []
+    for line, column in positions:
+        loc = f"JS {path.name}:{line}:{column}"
+        if offset and line > offset:
+            loc += f" (fragment:{line-offset}:{column})"
+        result.append(loc)
+    return result
+
+
+def single_sheet(page):
+    """Chromium may evaluate screen-width CSS against the printer's initial orientation."""
+    fits = []
+    for landscape, label in [(False, "portrait"), (True, "landscape")]:
+        pdf = page.pdf(format="A4", landscape=landscape, prefer_css_page_size=True,
+                       print_background=True, page_ranges="1-2")
+        # Only inspect our own, at most two-page, Chromium output. No files or PDF dependency.
+        pages = re.search(rb"/Type\s*/Pages\s*/Count\s+([12])\b", pdf)
+        if not pages:
+            raise ValueError("cannot determine Chromium print page count")
+        if pages[1] == b"1":
+            fits.append(label)
+    return fits
+
+
+def check(path, shots=None, *, offline=False, test=None, one_page=False):
+    if test is not None or one_page:
+        offline = True
+    passed_tests = 0
     failures = []
     warnings = 0
+    warned_markup = False
     updates = 0
     tried = 0
     any_enabled = False
@@ -652,12 +805,25 @@ def check(path, shots=None):
         try:
             for width, height, theme in VIEWS:
                 page = browser.new_page(viewport=dict(width=width, height=height), color_scheme=theme,
-                                        reduced_motion="reduce", has_touch=width==360, accept_downloads=False)
+                                        reduced_motion="reduce", has_touch=width==360, accept_downloads=False,
+                                        service_workers="block" if offline else "allow")
                 errors = []
+                page.add_init_script(LOCATIONS)
                 page.on("pageerror", lambda exc: errors.append(str(exc)[:240]))
                 page.on("console", lambda m: errors.append(m.text[:200]) if m.type == "error" else None)
                 page.on("dialog", lambda dialog: dialog.dismiss())
-                page.goto(path.resolve().as_uri(), wait_until="load", timeout=25000)
+                uri = path.resolve().as_uri()
+                if offline:
+                    page.context.set_offline(True)
+                    def local_only(route):
+                        url = route.request.url
+                        if url == uri or url.startswith(("data:", "blob:")):
+                            route.continue_()
+                        else:
+                            errors.append("offline page needs an external resource")
+                            route.abort()
+                    page.context.route("**/*", local_only)
+                page.goto(uri, wait_until="load", timeout=25000)
                 page.evaluate("""async () => {
                   await document.fonts.ready;
                   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -672,6 +838,27 @@ def check(path, shots=None):
                 has_controls |= m['controls'] > 0
                 label = f"{width}px {theme}"
                 print(f"{label} height={m['height']} visuals={m['charts']} blocks={m['blocks']} controls={m['controls']} text={m['text']}")
+                if one_page and width == 800:
+                    try:
+                        fits = single_sheet(page)
+                        if not fits:
+                            failures.append("print: multiple pages in both A4 orientations")
+                        elif len(fits) == 1:
+                            warnings += 1
+                            print(f"inspect print: single page only with {fits[0]} selected. Check @media screen breakpoints.")
+                        else:
+                            print("print: single page with either A4 printer orientation")
+                    except (PlaywrightError, ValueError) as exc:
+                        failures.append(f"print: {str(exc)[:180]}")
+                if m['layout'] and width in (800,360):
+                    print("layout:", " · ".join(m['layout']))
+                if m['cut']:
+                    warnings += 1
+                    print(f"inspect {label}: clipped HTML text {m['cut']}")
+                if m['summaryMarkup'] and not warned_markup:
+                    warnings += 1
+                    warned_markup = True
+                    print("inspect summary: --summary 显示纯文本。检测到成对的格式标记，若无意显示，请去除标记。")
                 if width==800 and m['vals']:
                     print("initial:",m['vals'])
                 for key,reason in (('invalid','invalid number with unit'),('clipped','label outside SVG viewport'),('contrast','low-contrast text on solid fill; use --foreground or --viz-series-2 for ink')):
@@ -704,18 +891,28 @@ def check(path, shots=None):
                     if narrow['width'] > 321:
                         failures.append(f"320px touch overflow: {narrow['width']-320}px")
                     failures.extend(f"320px touch: {msg}" for msg in narrow['errors'])
-                    for k, why in (('hits', 'label collisions'), ('clipped', 'label outside SVG viewport'),
+                    for k, why in (('cut','clipped HTML text'),('hits', 'label collisions'), ('clipped', 'label outside SVG viewport'),
                                    ('invalid', 'invalid number with unit'), ('smallLabels', 'text below 11px'),
                                    ('contrast', 'low-contrast text on solid fill')):
                         extra = [r for r in narrow[k] if r not in m[k]]
                         if extra:
                             warnings += 1
                             print(f"inspect 320px touch: {why} {extra[:4]}")
+                            if k == "hits":
+                                print("窄屏標籤相碰。優先換行或增加間距，保留完整名稱。")
                     resize(360)
                     failures.extend(f"touch resize: {msg}" for msg in errors[prior:])
-                if width in (800, 360) and page.locator(".vf, viz-waterfall, viz-calendar, viz-flame-chart, viz-stack-trace, dash-table").count():
+                built_in = page.locator(".vf, viz-waterfall, viz-calendar, viz-flame-chart, viz-stack-trace, dash-table").count()
+                if not errors and width in (800, 360) and (test is not None or built_in):
                     prior=len(errors)
-                    probes=page.evaluate(PROBE)
+                    if test is not None:
+                        try:
+                            checks = exercise(page, test)
+                            passed_tests += 1
+                            print(f"test {label}: {', '.join(checks)[:180]} passed")
+                        except PlaywrightError as exc:
+                            failures.append(f"{label} test: {str(exc)[:300]}")
+                    probes=page.evaluate(PROBE) if built_in else []
                     for probe in probes:
                         if probe.get('advice'):
                             if width==800:
@@ -736,7 +933,9 @@ def check(path, shots=None):
                         print(f"360px controls: {sum(bool(p['changed']) for p in controls)}/{len(controls)} DOM updates")
                     failures.extend(f"{label} interaction: {msg}" for msg in errors[prior:])
                     after=page.evaluate(METRICS)
-                    for key,reason in (('invalid','invalid number with unit'),('clipped','label outside SVG viewport'),('contrast','low-contrast text on solid fill; use --foreground or --viz-series-2 for ink')):
+                    for key,reason in (('cut','clipped HTML text'),('hits','possible SVG label collisions'),
+                                       ('smallLabels','text below 11px'),('invalid','invalid number with unit'),
+                                       ('clipped','label outside SVG viewport'),('contrast','low-contrast text on solid fill')):
                         extra=[x for x in after[key] if x not in m[key]]
                         if extra:
                             warnings += 1
@@ -744,6 +943,8 @@ def check(path, shots=None):
                     if after['width']>width+1:
                         failures.append(f"{label} interaction overflow")
                     failures.extend(f"{label} interaction: {msg}" for msg in after['errors'])
+                if errors:
+                    failures.extend(error_lines(page, path))
                 page.context.close()
         finally:
             browser.close()
@@ -751,15 +952,15 @@ def check(path, shots=None):
         print("FAIL", failure, file=sys.stderr)
     if not failures:
         print(f"OK: {path.resolve()} ({path.stat().st_size} bytes). Chromium · 3 views + 320px touch · no page overflow or JS error.")
-        print(f"DOM changes {updates}/{tried} probes · label warnings {warnings}.")
-        if not tried and has_controls and not any_enabled:
+        print(f"Built-in DOM changes {updates}/{tried} · custom tests {passed_tests} views · label warnings {warnings}.")
+        if not tried and not passed_tests and has_controls and not any_enabled:
             print("無可切換項。所有可見控件皆停用，僅檢查畫面和程式錯誤。")
-        if not warnings and updates==tried and (tried or not any_enabled):
+        if not warnings and updates==tried and (tried or passed_tests or not any_enabled):
             filename=path.name.replace("[",r"\[").replace("]",r"\]")
-            print("READY · 核對上方讀值符合題意後直接交付，預設流程到此完成。")
+            print("READY · 已驗證以上操作與版面。資料和要求吻合就交付這一版。不要重寫或再截圖。")
             print(f"[{filename}]({path.resolve().as_uri().replace('(', '%28').replace(')', '%29')})")
-        elif not tried:
-            print("沒有偵測到已支援的互動測試。若有自訂控件，請確認主要操作。")
+        elif not tried and not passed_tests and any_enabled:
+            print("自訂控制項尚未驗證。可用 --test 提供操作與斷言，無須截圖。")
     return int(bool(failures))
 
 
@@ -767,10 +968,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("html", type=Path)
     parser.add_argument("--shots", type=Path)
+    parser.add_argument("--one-page", action="store_true", help="check single-sheet printing offline in both A4 printer orientations")
+    parser.add_argument("--offline", action="store_true", help="check a standalone page without external resources")
+    parser.add_argument("--test", help="offline JS function returning true or named boolean checks on desktop and touch")
     args = parser.parse_args()
     if not args.html.is_file():
         parser.error(f"file not found: {args.html}")
-    return check(args.html, args.shots)
+    return check(args.html, args.shots, offline=args.offline, test=args.test, one_page=args.one_page)
 
 
 if __name__ == "__main__":

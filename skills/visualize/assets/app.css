@@ -1,0 +1,36 @@
+/* Opt-in defaults for native interactive fragments. Keep overrides cheap. */
+body { max-width:1100px; margin-inline:auto; overflow-wrap:anywhere; }
+:where(.row) { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+:where(.row > *) { min-width:0; max-width:100%; }
+:where(.row > :is(label,.panel,fieldset)) { flex:1 1 14rem; }
+:where(.panel,fieldset) {
+  min-width:0; padding:clamp(12px,2vw,20px); border:1px solid var(--border);
+  border-radius:var(--radius); background:var(--background);
+}
+:where(fieldset) { margin-inline:0; }
+:where(legend) { font-weight:600; padding-inline:5px; }
+:where(header,section,form,nav,.row) + :where(.row,.panel,section,footer,form,fieldset,p) { margin-block-start:16px; }
+:where(label) { color:var(--foreground); font-weight:500; }
+:where(label:has(input[type=range])) { display:grid; grid-template-columns:1fr auto; gap:4px 10px; align-items:center; }
+:where(label > input[type=range]) { grid-column:1 / -1; grid-row:2; }
+:where(output,[data-for]) { color:var(--primary); font-weight:650; font-variant-numeric:tabular-nums; }
+:where(button,input,select,textarea) {
+  font:inherit; color:inherit; min-width:0; max-width:100%; accent-color:var(--primary);
+}
+:where(button,select,textarea,input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file])) {
+  min-height:38px; padding:7px 11px; border:1px solid var(--border-strong);
+  border-radius:6px; background:var(--background);
+}
+:where(input[type=range]) { width:100%; margin:0; min-height:30px; }
+:where(button) { font-weight:550; background:var(--card); cursor:pointer; }
+:where(button.primary,button[type=submit]) { background:var(--primary); color:var(--primary-foreground); border-color:var(--primary); }
+:where(button:hover:enabled) { border-color:var(--primary); filter:brightness(.94); }
+:where(button:disabled) { opacity:.55; cursor:default; }
+:where(canvas) { display:block; max-width:100%; height:auto; }
+:where(table) { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+:where(th,td) { text-align:start; padding:8px; border-bottom:1px solid var(--border); }
+:where(th) { color:var(--muted-foreground); background:var(--card); font-weight:600; }
+@media (pointer:coarse) {
+  :where(button,select,textarea,input:not([type=radio],[type=checkbox])) { font-size:16px; min-height:44px; }
+  :where(button) { min-width:44px; }
+}

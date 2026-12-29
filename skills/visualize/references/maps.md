@@ -12,11 +12,11 @@
 - 散点经纬度与区域使用同一投影/坐标系；散点透明度与大小别掩盖底图；小范围可直接手绘 SVG，比硬塞地图库更清晰。
 
 ```js
-// 先以 <script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script> 引入 ECharts
+// render.py 检测 echarts.registerMap 时内嵌 ECharts，地图数据另行提供。
 // fragment 中已内嵌 <script type="application/json" id="geo">…GeoJSON…</script>
 const geo = JSON.parse(document.getElementById("geo").textContent);
 echarts.registerMap("region", geo);
-const chart = echarts.init(document.getElementById("map"), "viz");
+const chart = echarts.init(document.getElementById("map"));
 chart.setOption({
   tooltip: { trigger: "item", confine: true },
   visualMap: { type: "continuous", min: 0, max: 1, calculable: true, left: 8, bottom: 8,

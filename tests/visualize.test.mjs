@@ -30,6 +30,21 @@ test("visualize ships the skill and license without creating an environment", {
 	}
 	assert.ok(existsSync(path.join(dest, "assets", "runtime.css")));
 	assert.ok(existsSync(path.join(dest, "assets", "runtime.js")));
+	for (const file of ["charts.css", "charts.js", "vendor/d3.js", "vendor/plot.js", "vendor/echarts.js"]) {
+		assert.deepEqual(readFileSync(path.join(dest, "assets", file)), readFileSync(path.join(src, "assets", file)));
+	}
+	const line = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "line.html", "--line", "-", "--mark", "max"],
+		{ cwd, env, input: "time,m\n13:31,0\n13:29,8\n" });
+	assert.equal(line.status, 0, line.stderr);
+	const pageLibs = text => [...text.matchAll(/<script data-viz-lib="([a-z][a-z0-9]*)">/g)].map(match => match[1]);
+	assert.deepEqual(pageLibs(readFileSync(path.join(cwd, "line.html"), "utf8")), ["d3", "plot"]);
+	const raw = readFileSync(path.join(cwd, "line.fragment.html"), "utf8");
+	assert.ok(raw.length < 1024);
+	assert.match(raw, /VizCharts\.quick/);
+	const dashboard = run(py, ["-ISB", path.join(dest, "scripts", "render.py"),
+		path.join(dest, "templates", "dashboard.html"), "dash.html"], { cwd, env });
+	assert.equal(dashboard.status, 0, dashboard.stderr);
+	assert.deepEqual(pageLibs(readFileSync(path.join(cwd, "dash.html"), "utf8")), ["echarts"]);
 	assert.ok(existsSync(path.join(dest, "references", "widgets", "calendar.md")));
 	assert.ok(existsSync(path.join(dest, "templates", "dashboard.html")));
 	assert.ok(existsSync(path.join(dest, "references", "runtime-api.md")));
@@ -88,6 +103,7 @@ test("visualize ships the skill and license without creating an environment", {
 	assert.match(page, /<div id="example">/);
 	assert.match(page, /viz-carousel/);
 	assert.match(page, /VizCharts/);
+	assert.deepEqual(pageLibs(page), []);
 	assert.doesNotMatch(page, /<iframe\b/);
 	assert.equal(existsSync(path.join(dest, ".venv")), false);
 
@@ -109,7 +125,7 @@ test("visualize ships the skill and license without creating an environment", {
 });
 
 test("visualize runtime is valid JavaScript", { skip: run("node", ["-v"]).status === 0 ? false : "needs node" }, () => {
-	for (const asset of ["runtime.js", "figures.js", "analytics.js", "geo.js", "linked.js", "procedures.js", "operations.js"]) {
+	for (const asset of ["runtime.js", "charts.js", "vendor/d3.js", "vendor/plot.js", "vendor/echarts.js", "figures.js", "analytics.js", "geo.js", "linked.js", "procedures.js", "operations.js"]) {
 		const result = run("node", ["--check", path.join(src, "assets", asset)]);
 		assert.equal(result.status, 0, result.stderr);
 	}

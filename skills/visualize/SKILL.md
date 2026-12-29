@@ -6,58 +6,83 @@ license: MIT
 
 # visualize
 
-普通问答先给结论。小表够用、证据不足或用户只要文字时直接回答。顺手附图以数据齐后 20 秒为目标，预计超过 3 分钟就省略。
+普通问答先给结论。小表够用、证据不足或只要文字就直接答。顺手附图以数据齐后 20 秒为目标，预计超过 3 分钟就省略。沿用用户语言。默认墨蓝与明暗主题，要求精修时再定制。
 
-**先交可用首版。** 本页就是完整的快速调用说明。S 换成本文件所在目录，view.html 换成目标文件。
+**先选能完整表达的最短路径。** S 是本文件所在目录。改稿只改副本相关处，同时验证新效果和原操作。新稿先用 CSV 或 `--kind`。能表达就沿用默认样式，只有缺少关键行为才写 `--app`。主图靠前，结论只说一次。
 
-1. 有数据文件先读需要的列。核实分母、单位和缺测。推算结果沿用原指标，不能换成没有依据的量。
-2. 数据齐或题面自足时，下一次工具调用直接运行下面的一条命令。**首版之前不查环境、帮助、源码或样式。** 套用预设。普通图无需自建 HTML 或 CSS。
-3. `--verify` 会检查桌面、窄屏、暗色和交互。看到 READY 且读数符合题意就结束。仅失败时查对应接口修正。给 `[文件名](file:///绝对路径)` 和一句结论。
+## 数据图与查询表
 
-## 数据直接出图
+**计算复杂也可以一张图说清。** 先按题意计算，若结果是类别和数值、序列或明细，直接把结果交给 CSV 命令。无需另写 HTML、加面板或做未要求的交互。
 
 ```bash
 S="<skill-dir>"
-"$S/.venv/bin/python" "$S/scripts/render.py" view.html --trend data.csv --lang zh-CN --verify
+"$S/.venv/bin/python" "$S/scripts/render.py" view.html --bar - --sort desc --mark max --title 本月用量 --unit 吨 --summary "北区用量最高。" --lang zh-CN --verify <<'CSV'
+区域,用量
+东区,18
+北区,26
+西区,13
+CSV
 ```
 
-将 `--trend data.csv` 换成所需选项。解释、建议和假设可以直接加 `--summary "结论与依据"`，不必另写页面。可加 `--title 标题 --source 来源`。
+有文件就直接读，勿抄行。路径代替 `-`，默认保留所有列。`--summary` 只写纯文本。按需加 `--where 字段 值`、`--source 简短出处`。只嵌入必要字段。
 
-- 趋势 `--trend data.csv` 首列为日期、时刻或位置。其余各列数值。相对变化加 `--index`，首期须为正，可查原值。
-- 超限点与最长连续段 `--trend data.csv --above 上限 --gap 最大间隔`，低于用 --below。严格比较，空值或超间隔即断开。时刻按分钟，日期按天。
-- 比率 `--rates data.csv --columns 行 列 分子 分母`，非负整数按组求和后相除，自动给分数、比例、条形与行合计。
-- 两列实测散点 `--points data.csv`，热图 `--matrix data.csv`，可搜索筛选排序的资料表 `--lookup data.csv`。
+| 目的 | 选项 |
+|---|---|
+| 排名、比较 | `--bar data.csv --columns 组 数值 --sort asc`，重复组才加 `--agg sum` |
+| 同轴趋势，日期和时间自动排序 | `--line data.csv --columns 日期 甲 乙` |
+| 合计分子分母再相除 | `--rates data.csv --columns 组 分子 分母`，交叉表在组后加列名 |
+| 散点、分布 | `--dot data.csv --columns X Y --by 组 --mark max --label 编号` 或 `--box data.csv --columns 组 读数` |
+| 不同量纲联动、热图 | `--trend data.csv` 或 `--matrix data.csv`，首列为轴。相对趋势加 `--index` |
+| 查资料、找示例 | `--lookup data.csv --filter 字段甲 字段乙`，跨列搜索、筛选叠加、完整明细、排序分页 |
 
-可加 `--where 字段 值` 等值筛选或 `--columns 列名1 列名2` 选列。趋势、热图支持 `--unit 单位` 和 `--long 横轴或行 分组或列 数值`，同格多行指定 `--agg sum` 或 mean、min、max、count。无文件用 `-` 代替 data.csv，命令末加 `<<'CSV'`，下方写有表头的 CSV，最后一行写 CSV。
+- `--mark max|min` 标柱、线或点。线和点也可用 last。折线 rise、drop 标最大相邻增减，空值断开，逐日比较先补齐缺日空行。
+- line、matrix、trend 长表用 `--long 行 分组 值` 代替 columns。重复格明确 `--agg sum|mean|min|max|count`。
 
-## 交互与原理图
+## 特殊图与交互
 
-直接用下方命令，首版只写控件、几何和读数。滑杆、正反播放、暂停、复位、布局和配色已配好。轨迹、动点、讲解数字共用同一计算，切换参数时同步更新。
+`--kind` 读一个 JS 对象，可加 `--summary "结论"`。它和 `--app` 都能用 `--csv data.csv` 直接读入 `csvRows`，按列名访问，数值需转换。
+
+- 流程、依赖、回路用 `--kind graph` 和 `{links:[["来源","去向","标注"]],selected:null}`。点节点区分进出，可回全图。静态改用 `static:true`。
+- 先按目的在[配方](references/recipes.md)里搜一行。不通读或查源码。分组明细 pivot、方案 compare、流量 flow、占比 share、堆叠 stacked、增减 bridge、直方图 histogram、日历 calendar、排期 gantt、时序 sequence、异步回放 requests、集合与多选 sets。
 
 ```bash
 S="<skill-dir>"
-"$S/.venv/bin/python" "$S/scripts/render.py" - view.html --kind scene --lang zh-CN --verify <<'FIG'
-{title:"轨迹",controls:{t:["时间",0,100,50,1,"s"]},
- play:{key:"t",reverse:true,interval:60},reset:true,
+"$S/.venv/bin/python" "$S/scripts/render.py" - view.html --kind scene --verify <<'FIG'
+{title:"位置",controls:{t:["时间",0,10,3,1,"s"]},reset:true,
  draw({t},ui){
-   const d=ui.paper(400,220)
-   const pos=u=>[20+3.6*u,180-.06*u*(100-u)]
-   d.trace(pos,0,t,{stroke:Viz.tone(0),width:3})
-   d.circle(...pos(t),7,Viz.tone(1))
-   ui.stats([["时间",t+"s"],["高度",(180-pos(t)[1]).toFixed(2)]])
-   ui.actions([["起点",{t:0}],["中点",{t:50}]])
+   const x=2*t, d=ui.paper(320,76)
+   d.line(20,36,300,36)
+   d.circle(20+x*14,36,6,Viz.tone(0))
+   ui.stats([["位移",x+" m"]])
+   ui.check({"位移范围":x>=0 && x<=20})
  }}
 FIG
 ```
 
-- 机构先验尺寸、接触和避让。在 draw 里写 `ui.check({"直径不超过间距":2*r<=gap})` 这类布尔条件，自检会抽查中间帧和指定停点。
-- 静态只留 title 和 draw。controls 用 `[名,最小,最大,初值,步长,单位]` 或 `[名,选项数组,初始下标]`。interval 为每步毫秒。加 `initial:{n:0},undo:true` 可复原动作。
-- 左上为原点，向右、向下为正。度数从右顺时针计。画布接口 `d.line(x,y,X,Y,样式)`、`d.arrow`、`d.rect(x,y,w,h,样式)`、`d.circle(x,y,r,样式)`、`d.text(x,y,文字,样式)`、`d.polygon(坐标对数组,样式)`。样式可省，如 `{stroke:Viz.tone(0),fill:"var(--muted)",width:2}`。
-- 局部旋转 `d.turn(x,y,角度,g=>{…})`，圆弧 `d.arc(x,y,r,起角,终角,样式)`，镂空 `d.cut(画主体,画孔)`，极坐标 `d.polar(x,y,r,角度)`。双杆 joint、滑轨 slide 见[平面约束](references/runtime-api.md#平面约束)。`d.sweep(A,r,B,t)` 给出绕 A 旋转的点 p、从 B 看的偏角 offset、相切极限 limit 和近弧判定 near，A、B 用坐标对。
-- 文字 `ui.note("注")`，表格 `ui.table(列名,二维数组,{sort:true,search:true})`，曲线 `ui.plot({x:[0,10],series:[{name:"面积",fn:x=>x*x}],focus:t})`。加 `--csv data.csv` 用 csvRows 读取字符串字段。
+- 图形、数字、说明共用一次计算，写清倍率与单位。播放加 `play:{key:"t",reverse:true}`，按钮用 `initial` 和 `ui.actions`。见[接口](references/runtime-api.md)。
+- 统计图层用 `--kind plot` 与 `{title,marks:[...]}`，布局、投影用 d3，日期轴核对时区。多轴、联动用 `--kind echarts` 与 `{title,option}`。按需离线嵌入。
 
-## 其他图形
+## 自定义交互
 
-将 scene 换成所需名称。流程 graph 用 `{title,static:true,links:[[来源,目标,条件],…]}`，排行 bars 用 `{title,rows:[[名称,值,单位],…],order:"desc"}`。专用图形可直接查[配方](references/recipes.md)。状态和组合见[接口](references/runtime-api.md)。
+需要自定义控件或布局时，用 `--app` 把原生 HTML 片段打包为离线单页。按钮、表单、画布缩放和明暗色已预设。`.row` 换行，`.panel` 分区。直接写所需控件与逻辑，CSS 只补指定差异。
 
-语言可选 zh-CN、zh-Hant、en。未指定位置用小写英文文件名并加 `--auto-dir`。无随附 .venv 时用现有 uv 环境。只交付所需格式。指定 PNG 时用 `"$S/.venv/bin/python" "$S/scripts/run.py" png view.html view.png 2 --page`，只要单个 SVG 时去掉 --page。仅用户要求预览时打开。
+```bash
+S="<skill-dir>"
+"$S/.venv/bin/python" "$S/scripts/render.py" view.html --app --test '()=>{const x=UI.id("n");x.value=6;x.dispatchEvent(new Event("input",{bubbles:true}));return UI.id("total").textContent==="18"}' <<'HTML'
+<div class="row panel">
+ <label for="n">数量 <span data-for="n"></span><input id="n" type="range" min="1" max="8" value="2"></label>
+ <strong>合计 <span id="total"></span> 元</strong>
+</div>
+<script>UI.live(()=>UI.id("total").textContent=3*UI.id("n").valueAsNumber)</script>
+HTML
+```
+
+`UI.live(draw)` 初始、输入、表单重置时同步滑杆读数并调用 draw。读数可用 `data-digits="2"` 固定小数位。画布用 `UI.drag(canvas, (x,y)=>{...}, (x,y)=>是否命中)`，鼠标和触摸均返回画布像素坐标。
+
+## 验收后交付
+
+`--verify` 用 Playwright 检查桌面、窄屏、暗色的布局、标注和内建操作。自定义操作用 `--test` 代替 `--verify`，返回 true 或具名布尔值对象。要求单页打印才加 `--one-page`，窄屏规则限 `@media screen`。已有可信页面用 `"$S/.venv/bin/python" "$S/scripts/check_page.py" view.html --offline`，也可加 `--test`。
+
+核对行数、读数、单位和结论。对关键交互测一次操作和一个易错边界，如跨过初始范围或重置。已有检查覆盖的操作不重复测。收到 READY 且符合题意就交付当前链接和一句结论。只修具体错误，有留存片段就局部改。仅用户要求或像素细节无法通过数据与布局判断时截图。
+
+`--lang` 可选 zh-CN、zh-Hant、en。未指定位置用小写英文文件名加 `--auto-dir`。无随附 .venv 时用现有 uv 环境。指定 PNG 用 `"$S/.venv/bin/python" "$S/scripts/run.py" png view.html view.png 2 --page`，只导单个 SVG 去掉 --page。按要求交付和打开。

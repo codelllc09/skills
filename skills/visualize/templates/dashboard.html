@@ -1001,7 +1001,7 @@ date,region,channel,orders,revenue,refunds
       if (metric === "orders") return ord;
       return ord ? rev / ord : null;
     };
-    const palette = VizCharts.tokens().series;
+    const theme = VizCharts.tokens(), palette = theme.series;
     const series = [];
     if (!breakdown) {
       const curData = days.map(d => valOf(curRows.filter(r => r.date === d)));
@@ -1013,7 +1013,7 @@ date,region,channel,orders,revenue,refunds
         name: "本期", type: "line", smooth: 0.25, showSymbol: false, symbolSize: 6,
         lineStyle: { width: 2.4, color: palette[0] }, itemStyle: { color: palette[0] },
         areaStyle: { opacity: 0.1, color: palette[0] }, data: curData,
-        markPoint: { symbol: "circle", symbolSize: 8, itemStyle: { color: palette[0], borderColor: "var(--card)", borderWidth: 2 }, label: { show: true, position: "top", formatter: p => metric === "orders" ? fmtN(p.value) : fmtC(p.value), color: "var(--foreground)", fontSize: 11 }, data: [{ type: "max" }] },
+        markPoint: { symbol: "circle", symbolSize: 8, itemStyle: { color: palette[0], borderColor: theme.card, borderWidth: 2 }, label: { show: true, position: "top", formatter: p => metric === "orders" ? fmtN(p.value) : fmtC(p.value), color: theme.ink, fontSize: 11 }, data: [{ type: "max" }] },
       });
       if (hasPrev) {
         series.push({
@@ -1052,7 +1052,7 @@ date,region,channel,orders,revenue,refunds
   async function renderShare(curRows) {
     const dim = shareDim.value;
     const groups = dim === "region" ? regions : channels;
-    const palette = VizCharts.tokens().series;
+    const theme = VizCharts.tokens(), palette = theme.series;
     const items = groups.map((g, idx) => ({
       name: g,
       value: sum(curRows.filter(r => r[dim] === g), "revenue"),
@@ -1065,7 +1065,7 @@ date,region,channel,orders,revenue,refunds
       tooltip: { renderMode:"richText", trigger: "item", valueFormatter: v => fmtC2(v) },
       series: [{
         type: "pie", radius: ["58%", "82%"], center: ["50%", "50%"],
-        avoidLabelOverlap: true, itemStyle: { borderColor: "var(--card)", borderWidth: 2 },
+        avoidLabelOverlap: true, itemStyle: { borderColor: theme.card, borderWidth: 2 },
         label: { show: false }, labelLine: { show: false },
         data: items.map((i, idx) => ({ name: i.name, value: i.value, itemStyle: { color: i.color } })),
       }],
@@ -1077,7 +1077,7 @@ date,region,channel,orders,revenue,refunds
   }
 
   async function renderCompare(curRows) {
-    const palette = VizCharts.tokens().series;
+    const theme = VizCharts.tokens(), palette = theme.series;
     const mode = compareMode.value;
     const cats = regions.filter(r => !scope.value.region || scope.value.region === r);
     const chs = channels.filter(c => !scope.value.channel || scope.value.channel === c);
@@ -1100,7 +1100,7 @@ date,region,channel,orders,revenue,refunds
   }
 
   async function renderRefund(curRows, a) {
-    const palette = VizCharts.tokens().series;
+    const theme = VizCharts.tokens(), palette = theme.series;
     const rev = a.revenue, refund = a.refunds, net = a.net;
     document.getElementById("refund-rate").textContent = `退款率 ${fmtPct(rev ? refund / rev : 0)}`;
     const labels = ["总营收", "退款", "净营收"];
@@ -1113,7 +1113,7 @@ date,region,channel,orders,revenue,refunds
           const i = params[0]?.dataIndex ?? 0;
           const vals = [rev, refund, net];
           const notes = ["总营收", "退款（扣减）", "净营收"];
-          return `${labels[i]}<br>${notes[i]}：${i === 1 ? "−" : ""}${fmtC2(vals[i])}`;
+          return `${labels[i]}\n${notes[i]}：${i === 1 ? "−" : ""}${fmtC2(vals[i])}`;
         },
       },
       xAxis: { type: "category", data: labels, axisTick: { show: false } },
@@ -1124,7 +1124,7 @@ date,region,channel,orders,revenue,refunds
           data: [0, net, 0], barMaxWidth: 54,
           markLine: {
             silent: true, symbol: ["none", "none"], animation: false,
-            lineStyle: { color: "var(--muted-foreground)", type: "dashed", width: 1, opacity: 0.9 },
+            lineStyle: { color: theme.muted, type: "dashed", width: 1, opacity: 0.9 },
             label: { show: false },
             data: [
               [{ coord: ["总营收", rev] }, { coord: ["退款", rev] }],
@@ -1133,11 +1133,11 @@ date,region,channel,orders,revenue,refunds
           },
         },
         {
-          type: "bar", stack: "wf", barMaxWidth: 54,
-          label: { show: true, position: "top", color: "var(--foreground)", fontSize: 11, formatter: p => p.dataIndex === 1 ? "−" + fmtC(p.value) : (p.value ? fmtC(p.value) : "") },
+          type: "bar", stack: "wf", barMaxWidth: 54, labelLayout: { hideOverlap: true },
+          label: { show: true, position: "top", color: theme.ink, fontSize: 11, formatter: p => p.dataIndex === 1 ? "−" + fmtC(p.value) : (p.value ? fmtC(p.value) : "") },
           data: [
             { value: rev, itemStyle: { color: palette[0], borderRadius: [5, 5, 0, 0] } },
-            { value: refund, itemStyle: { color: "var(--red)", borderRadius: [5, 5, 0, 0] } },
+            { value: refund, itemStyle: { color: theme.red, borderRadius: [5, 5, 0, 0] } },
             { value: net, itemStyle: { color: palette[4] || palette[0], borderRadius: [5, 5, 0, 0] } },
           ],
         },
@@ -1171,9 +1171,14 @@ date,region,channel,orders,revenue,refunds
     el.textContent = "点击明细行查看该行详情";
   }
 
-  async function renderAll() {
+  async function renderCharts() {
     const { cur, a } = renderKpis();
     await Promise.all([renderTrend(), renderShare(cur), renderCompare(cur), renderRefund(cur, a)]);
+    return cur;
+  }
+
+  async function renderAll() {
+    const cur = await renderCharts();
     renderTable(cur);
   }
 
@@ -1194,5 +1199,6 @@ date,region,channel,orders,revenue,refunds
   shareDim.addEventListener("change", () => renderShare(filterRows(currentRange().start, currentRange().end)));
   compareMode.addEventListener("change", () => renderCompare(filterRows(currentRange().start, currentRange().end)));
   breakdownEl.addEventListener("change", renderTrend);
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderCharts);
   await renderAll();
 </script>
