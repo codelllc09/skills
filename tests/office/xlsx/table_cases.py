@@ -153,6 +153,88 @@ def recalc(folder):
     assert len(results) == 3 and all(row["passed"] for row in results)
 
 
+def rename(folder):
+    src, data, out = folder/"simple.xlsx", folder/"input.json", folder/"output.xlsx"
+    fixture(src, False)
+    original = src.read_bytes()
+    data.write_text(json.dumps({"收样!B3": "实收数量"}), encoding="utf-8")
+    (row,), = cli("workbook.py", "edit", src, data, out, local=True)
+    assert row["validation"] == "local" and row["changed"] == ["B3"]
+    assert src.read_bytes() == original
+    with ZipFile(src) as before, ZipFile(out) as after:
+        assert {k for k in before.namelist() if before.read(k) != after.read(k)} == {PART, TABLE}
+        assert ET.fromstring(after.read(TABLE)).find(".//{*}tableColumn[@id='2']").get("name") == "实收数量"
+    cli("workbook.py", "check", out, local=True)
+    cli("validate.py", out, "--final", local=True)
+    model = folder/"model.xlsx"
+    fixture(model)
+    for value in ("[金额]", "税#率", "率_x0012_", "货款'项", " 数量", "数量\n单位", "数]\")+1"):
+        data.write_text(json.dumps({"收样!B3": value}), encoding="utf-8")
+        rejected("table header", "workbook.py", "edit", model, data, folder/"bad.xlsx")
+    data.write_text(json.dumps({"收样!B3": "实收数量"}), encoding="utf-8")
+    for i, (formula, error) in enumerate((('INDIRECT("Lines[数量]")', "indirect"),
+                                           ("INDIRECT(B2)", "indirect"), ("SUM([数量])", "unresolved"),
+                                           ("SUM(Lines[数量]:Lines[单价])", "unsupported"))):
+        other = folder/f"other{i}.xlsx"
+        change_cell(model, other, 2, "B3", lambda c: setattr(c.find("{*}f"), "text", formula))
+        rejected(error, "workbook.py", "edit", other, data, folder/"bad.xlsx")
+
+
+def linked(folder):
+    src, data, out = folder/"computed.xlsx", folder/"rename.json", folder/"updated.xlsx"
+    fixture(src)
+    original = src.read_bytes()
+    data.write_text(json.dumps({"收样!B3": "实收数量"}), encoding="utf-8")
+    stats, = cli("workbook.py", "edit", src, data, out)
+    assert len(stats) == 2 and src.read_bytes() == original
+    with ZipFile(src) as before, ZipFile(out) as after:
+        other = "xl/worksheets/sheet2.xml"
+        assert before.namelist() == after.namelist()
+        assert {k for k in before.namelist() if before.read(k) != after.read(k)} == {PART, TABLE, other}
+        table, sheet, summary = [ET.fromstring(after.read(k)) for k in (TABLE, PART, other)]
+        assert table.findtext(".//{*}calculatedColumnFormula") == "[[#This Row],[实收数量]]*[[#This Row],单价]"
+        assert sheet.find(".//{*}dataValidation").get("sqref") == "B4:B7"
+        assert [f.text for f in sheet.iter("{*}f")] == [
+            "[[#This Row],[实收数量]]*[[#This Row],[单价]]"]*4 + ["SUBTOTAL(109,[小计])"]
+        assert [f.text for f in summary.iter("{*}f")] == [
+            "SUM(Lines[小计])", "SUM(Lines[实收数量])", "SUM(Plan[数量])", '"Lines[数量]"']
+    cli("workbook.py", "check", out)
+    cli("validate.py", out, "--final")
+    data.write_text(json.dumps([{"set": {"收样!B4": 5}, "expect": {
+        "收样!D4": 25, "收样!D8": 90, "汇总!B2": 90, "汇总!B3": 12, "汇总!B4": 15, "汇总!B5": "Lines[数量]"}}]))
+    cli("workbook.py", "trial", out, data)
+    special, malformed = folder/"rate.xlsx", folder/"inner.xlsx"
+    data.write_text(json.dumps({"收样!B3": "成品率%"}))
+    cli("workbook.py", "edit", src, data, special)
+    cli("workbook.py", "check", special)
+
+    def strip_brackets(table):
+        f = table.find(".//{*}calculatedColumnFormula")
+        assert f.text == "[[#This Row],[成品率%]]*[[#This Row],单价]"
+        f.text = f.text.replace("[成品率%]", "成品率%")
+    alter(special, malformed, TABLE, strip_brackets)
+    report, = cli("workbook.py", "check", malformed, fails=True)
+    assert "inner brackets" in report[0]["invalid_tables"]
+    named, result = folder/"named.xlsx", folder/"renamed.xlsx"
+    with xlsxwriter.Workbook(named) as book:
+        sheet = book.add_worksheet("收样")
+        sheet.add_table("A1:B3", {"name": "Arrivals", "data": [[12, 3], [14, 5]],
+                                  "columns": [{"header": "Qty"}, {"header": "Cost"}]})
+        book.define_name("Units", "=Arrivals[Qty]")
+        other = book.add_worksheet("核算")
+        other.hide()
+        other.write_formula("C3", "=SUM(Units)", None, 26)
+        other.write_formula("C4", "=SUM(Arrivals[[#Data],[Qty]:[Cost]])", None, 34)
+        other.write_formula("C5", "=LEN(收样!A1)", None, 3)
+    data.write_text(json.dumps({"收样!A1": "Received", "收样!B1": "Unit Cost", "收样!A3": 20}))
+    cli("workbook.py", "edit", named, data, result)
+    with ZipFile(result) as book:
+        assert ET.fromstring(book.read("xl/workbook.xml")).findtext(".//{*}definedName") == "Arrivals[Received]"
+        formulas = [f.text for f in ET.fromstring(book.read("xl/worksheets/sheet2.xml")).iter("{*}f")]
+        assert formulas[1] == "SUM(Arrivals[[#Data],[Received]:[Unit Cost]])"
+    assert compare(result, {"核算!C3": 32, "核算!C4": 40, "核算!C5": 8}, 0)["passed"]
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as temp:
-        {"guards": guards, "prepare": preparation, "recalc": recalc}[sys.argv[1]](Path(temp))
+        {"guards": guards, "prepare": preparation, "recalc": recalc, "rename": rename, "linked": linked}[sys.argv[1]](Path(temp))

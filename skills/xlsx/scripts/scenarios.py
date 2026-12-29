@@ -20,6 +20,7 @@ from charts import affected_series, chart_parts, save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, fill_blanks, repair_shared, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
+from table_columns import plan_headers, rename_headers
 from table_refs import sheet_tables
 from text_runs import edit_run, encode_text, shared_item
 
@@ -132,7 +133,7 @@ def other_formulas(stream):
             del row.getparent()[0]
 
 
-def local_validation(book, name, root, sheets, values):
+def local_validation(book, name, root, sheets, values, tables):
     # Direct chart references still need fresh points even if no formula changes.
     point = None
     if len(values) == 1:
@@ -146,6 +147,11 @@ def local_validation(book, name, root, sheets, values):
              "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"}
     for part, _ in sheets.values():
         plain.update((part, relpath(part)))
+    for table in tables:
+        if (table.root.get("tableType", "worksheet") != "worksheet"
+                or any(True for _ in table.root.iter(X+"calculatedColumnFormula", X+"totalsRowFormula"))):
+            return None, 0
+        plain.add(table.path)
     other = set(book.namelist())-plain
     charts = chart_parts(book) if other else set()
     if any(not re.fullmatch(r"xl/(?:drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)"
@@ -173,6 +179,7 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
             raise ValueError("unknown or duplicate input: "+ref)
         by_sheet[sheet][cell] = value
     parts, strings, summary, calendar = {}, None, None, None
+    renames = {}
     for name, values in by_sheet.items():
         part, state = sheets[name]
         root = xml(book, part)
@@ -180,12 +187,10 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
             raise ValueError(f"{name}: protected worksheet")
         check_ranges(root, values)
         tables = sheet_tables(book, part, root)
-        for table in tables:
-            if table.headers.keys() & values.keys():
-                raise ValueError(f"{table.name}: table header requires a coordinated rename")
+        plan_headers(tables, values, formulas, renames)
         local, cached = None, 0
         if allow_local and len(by_sheet) == 1:
-            local, cached = local_validation(book, name, root, sheets, values)
+            local, cached = local_validation(book, name, root, sheets, values, tables)
         arrays = {} if local else array_cells(root)
         seen = set()
         count = 0
@@ -228,6 +233,7 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
         if local:
             summary = [dict(sheet=name, state=state, cells=count, formulas=cached, missing=0, errors=0,
                             examples=[], validation=local, changed=sorted(seen))]
+    rename_headers(book, sheets, parts, renames)
     return parts, summary
 
 

@@ -120,9 +120,9 @@ def containing(tables, address):
     return found[0] if found else None
 
 
-def map_references(text, transform):
+def map_references(text, transform, *, renaming=False):
     """Change range tokens only. Preserve literals, escapes and the original spacing."""
-    if not text or "[" not in text:
+    if not text or ("[" not in text and not (renaming and re.search(r"INDIRECT|EVALUATE", text, re.I))):
         return text
     try:
         tokens = Tokenizer("="+text).items
@@ -137,6 +137,8 @@ def map_references(text, transform):
             raise ValueError("ambiguous table reference")
         pieces.append(text[start:pos])
         value = token.value
+        if renaming and token.type == "FUNC" and value[:-1].upper().split(".")[-1] in ("INDIRECT", "EVALUATE"):
+            raise ValueError("indirect table references need the original spreadsheet engine")
         if token.type == "OPERAND" and token.subtype == "RANGE" and "[" in value:
             value = transform(value)
         pieces.append(value)
