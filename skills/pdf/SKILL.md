@@ -16,10 +16,11 @@ license: MIT
 
 ## 读取和选页
 
-Bash 中 `S` 是本技能目录，`T` 是本次新建的临时目录。自定义脚本和敏感字段只放私有临时目录，用后清理。
+Bash 中 `S` 是本技能目录，`T` 是本次新建的私有临时目录，均用绝对路径。同一任务复用临时环境，结束时连同脚本和敏感数据一起清理。
 
 ```bash
-py=(uv run --isolated --frozen --no-build --no-python-downloads --project "$S" python -X utf8)
+runner=(env "UV_PROJECT_ENVIRONMENT=${T:?}/pdf-env" uv run --frozen --no-build --no-python-downloads --project "${S:?}")
+py=("${runner[@]}" python -X utf8)
 pdf=("${py[@]}" "$S/scripts/pages.py")
 "${pdf[@]}" inspect input.pdf --pages 1
 "${pdf[@]}" text input.pdf --pages 1

@@ -5,8 +5,7 @@
 先看方向、语言和文字层。仅提字时按需加载 OCR，`D` 指向本地语言数据目录，须含所选的 `.traineddata` 文件。
 
 ```bash
-uv run --isolated --frozen --no-build --no-python-downloads --extra ocr --project "$S" \
-  python -X utf8 "$S/scripts/pages.py" ocr scan.pdf --pages 2 --lang chi_sim+eng --tessdata "$D"
+"${runner[@]}" --extra ocr python -X utf8 "$S/scripts/pages.py" ocr scan.pdf --pages 2 --lang chi_sim+eng --tessdata "$D"
 ```
 
 - 默认 `--layout page`。单行用 `line`，整块正文用 `block`，零散标签用 `sparse`。小字或误识可调整 `--dpi`。逐项对照原图核实金额、日期和编号，置信度只作提示。
