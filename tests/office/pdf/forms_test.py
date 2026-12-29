@@ -591,6 +591,35 @@ class Applications(unittest.TestCase):
             self.assertEqual(values.pop("ticket"), "C-305")
             self.assertEqual(list(values.values()), ["Hall 1"] * 23)
 
+    def test_grouped_form(self):
+        samples.roster()
+        source = Path("roster.pdf").read_bytes()
+        values = {"guest037.code": "WS-037", "guest037.site": "E",
+                  "guest037.slot": "/PM", "guest037.dinner": "/Yes"}
+        info, = pages("inspect", "roster.pdf", "--pages", "37")
+        self.assertEqual(info["fields"].keys(), values.keys())
+        pages("fill", "roster.pdf", write("guest.json", values), "guest.pdf", "--proof", "guest")
+        self.assertEqual(Path("roster.pdf").read_bytes(), source)
+        check_proof("guest", "guest.pdf", 37)
+
+        def entries(path):
+            doc = PdfReader(path)
+            self.assertEqual(len(doc.pages), 48)
+            return {k: v.get("/V") for k, v in doc.get_fields().items() if "/FT" in v}
+
+        original = entries("roster.pdf")
+        self.assertEqual(len(original), 192)
+        self.assertEqual(entries("guest.pdf"), original | values)
+        for i in range(48):
+            left, right = (render(path, i) for path in ("roster.pdf", "guest.pdf"))
+            if i == 36:
+                gray = right.convert("L")
+                self.assertGreater(gray.getpixel((252, 382)), 160)
+                self.assertLess(gray.getpixel((412, 382)), 80)
+                self.assertLess(gray.crop((238, 478, 266, 504)).getextrema()[0], 80)
+            else:
+                self.assertIsNone(ImageChops.difference(left, right).getbbox(), i+1)
+
     def test_proof_scope(self):
         changes = write("proof.json", {"venue": "Hall 2"})
         for name, flags, numbers in [("local", [], [2]), ("review", ["--final"], [1, 2]),

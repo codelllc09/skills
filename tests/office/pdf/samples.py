@@ -2,7 +2,7 @@
 from io import BytesIO
 
 from pypdf import PdfWriter
-from pypdf.generic import ArrayObject, NameObject as Key, NumberObject, RectangleObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject as Key, NumberObject, RectangleObject, TextStringObject
 from reportlab.pdfgen.canvas import Canvas
 
 
@@ -47,6 +47,41 @@ def registration():
     c.drawString(6, 20, "Terms and conditions")
     c.showPage()
     c.save()
+
+
+def roster():
+    """One parent per guest. The four leaf names recur on every page."""
+    data = BytesIO()
+    c = Canvas(data, pagesize=(350, 370), invariant=1)
+    f = c.acroForm
+    for i in range(1, 49):
+        c.drawString(22, 332, f"Conference registration / Guest {i:03}")
+        for label, y in (("ID", 288), ("Location", 231), ("Session", 175), ("Dinner", 110)):
+            c.drawString(22, y, label)
+        f.textfield(name=f"code{i}", x=116, y=280, width=180, height=26, value=f"OLD-{i:03}")
+        f.choice(name=f"site{i}", x=116, y=222, width=180, height=26,
+                 options=[("West Hall", "W"), ("East Wing", "E")], value="W")
+        for j, value in enumerate(("AM", "PM")):
+            f.radio(name=f"slot{i}", value=value, selected=j == 0, x=116+j*80, y=169, size=20)
+            c.drawString(140+j*80, 173, value)
+        f.checkbox(name=f"dinner{i}", x=116, y=104, size=20, fieldFlags="")
+        c.linkURL("https://example.org/", (22, 23, 190, 45))
+        c.showPage()
+    c.save()
+    writer = PdfWriter(clone_from=data)
+    form = writer.root_object["/AcroForm"]
+    fields, roots = form["/Fields"], ArrayObject()
+    for i in range(1, 49):
+        kids = ArrayObject(fields[(i-1)*4:i*4])
+        parent = DictionaryObject({Key("/T"): TextStringObject(f"guest{i:03}"), Key("/Kids"): kids})
+        ref = writer._add_object(parent)
+        for child in kids:
+            obj = child.get_object()
+            obj[Key("/T")] = TextStringObject(obj["/T"].removesuffix(str(i)))
+            obj[Key("/Parent")] = ref
+        roots.append(ref)
+    form[Key("/Fields")] = roots
+    writer.write("roster.pdf")
 
 
 def subscription():
