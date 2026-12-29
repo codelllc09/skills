@@ -581,6 +581,35 @@ class Applications(unittest.TestCase):
         pages("fill", "ticket.pdf", changes, "--final", "complete.pdf")
         self.assertEqual(PdfReader("complete.pdf").get_fields()["venue"]["/V"], "Hall 1")
 
+    def test_stale_comb(self):
+        edits = write("other-badge.json", {"code0": "R-701"})
+        for name, value in (("renumbered", "01234"), ("cleared-pin", "")):
+            with self.subTest(name=name):
+                writer = PdfWriter(clone_from="badges.pdf")
+                pin = writer.pages[1]["/Annots"][3].get_object()
+                pin[Key("/V")] = TextStringObject(value)
+                source = name+".pdf"
+                writer.write(source)
+                pages("fill", source, edits, name+"-draft.pdf")
+                for flag in ("--final", "--flatten"):
+                    pages("fill", source, edits, flag, name+flag+".pdf", error="appearance text")
+                plan = write("new-pin.json", {"code0": "R-701", "pin90": value})
+                path = name+"-verified.pdf"
+                pages("fill", source, plan, "--flatten", path)
+                for view in [render] + ([print_view] if PRINT else []):
+                    box = view(path, 1).crop((230, 484, 530, 536)).convert("L")
+                    for x in range(0, 300, 60):
+                        self.assertEqual(box.crop((x+6, 6, x+54, 46)).getextrema()[0] < 80, bool(value))
+
+    def test_comb_space(self):
+        pages("fill", "badges.pdf", write("pin-gap.json", {"pin90": "01 34"}), "--final", "gap.pdf")
+        writer = PdfWriter(clone_from="gap.pdf")
+        pin = writer.pages[1]["/Annots"][3].get_object()
+        pin[Key("/V")] = TextStringObject("0134 ")
+        writer.write("shifted.pdf")
+        pages("fill", "shifted.pdf", write("pin-other.json", {"code0": "R-702"}), "--final",
+              "shifted-final.pdf", error="comb position")
+
     def test_stale_appearance_text(self):
         writer = PdfWriter(clone_from="ticket.pdf")
         writer.root_object["/AcroForm"][Key("/NeedAppearances")] = BooleanObject(True)

@@ -463,6 +463,33 @@ def verify_choice(doc, name, record, value, final):
             verify_list_rows(doc.pages[number-1], normal, name, list(labels.values()), top, set(indices))
 
 
+def verify_comb_text(page, widget, normal, value, name):
+    """Extraction can insert spaces between separately drawn cells."""
+    length = int(inherited(widget, "/MaxLen", 0))
+    align = int(inherited(widget, "/Q", 0))
+    if length <= 0 or length < len(value) or align not in (0, 1, 2):
+        raise ValueError("invalid comb length or alignment: "+name)
+    left, _, right, _ = bounds(normal["/BBox"])
+    chunks = []
+
+    def collect(text, cm, tm, font, size):
+        if text.strip():
+            x = cm[0]*tm[4]+cm[2]*tm[5]+cm[4]
+            chunks.append((x, text.strip()))
+
+    shown = page.extract_xform_text(normal, visitor_text=collect)
+    if "".join(shown.split()) != "".join(value.split()):
+        raise ValueError("cannot verify appearance text: "+name)
+    # A single run can establish the characters, but only separate origins
+    # let us distinguish an empty middle cell from an empty trailing cell.
+    if right > left and all(len(text) == 1 for _, text in chunks):
+        offset = (length-len(value))*align//2
+        expected = [(i, ch) for i, ch in enumerate(value, offset) if not ch.isspace()]
+        actual = [(math.floor((x-left)*length/(right-left)), ch) for x, ch in chunks]
+        if actual != expected:
+            raise ValueError("cannot verify comb position: "+name)
+
+
 def verify_saved_text(doc, fields):
     """A viewer can regenerate the right value while the saved stream prints an old one."""
     for name, record in fields.items():
@@ -473,7 +500,7 @@ def verify_saved_text(doc, fields):
             continue
         if record.kind == "/Ch" and not record.listbox:
             label = record.labels.get(value, value)
-        elif record.kind == "/Tx" and not record.flags & (4096 | 8192 | 1048576 | 16777216 | 33554432):
+        elif record.kind == "/Tx" and not record.flags & (4096 | 8192 | 1048576 | 33554432):
             label = value
         else:
             continue
@@ -481,6 +508,9 @@ def verify_saved_text(doc, fields):
             normal = get(get(widget, "/AP", {}), "/N")
             if not hasattr(normal, "get_data"):
                 continue  # Populated fields already require a stream. A blank one can omit it.
+            if record.kind == "/Tx" and record.flags & 16777216:
+                verify_comb_text(doc.pages[number-1], widget, normal, label, name)
+                continue
             shown = doc.pages[number-1].extract_xform_text(normal, orientations=(0, 90, 180, 270))
             if shown.split() != label.split():
                 raise ValueError("cannot verify appearance text: "+name)

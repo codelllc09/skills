@@ -65,6 +65,8 @@
 | P47 · P4 改场地后查全部对象 | `471e6fc` 两版留有旧外观，静态稿还留有单选父字段 | 定稿保留有效选项和默认值，清除孤立旧外观。P39 静态稿残留字段从 48 个降到 0，48 页图像及链接不变 |
 | P48 · 低版本表单多选、分格，另填 PDF 1.7 | `e4a6e50` 均写为 1.3 | 可编辑版按[索引和多选](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=453)至少 1.4、[分格](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=451)至少 1.5，保留 1.7。静态稿不因已移除的字段升级 |
 | P49 · 旋转、叠字及合并 PDF 2.0 | `e4a6e50` 前两项降至 1.3，合并丢失[目录版本](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf#page=81) | 两种版本声明均保留 2.0 |
+| P50 · 旋转工牌的五格编号已改或清空，只改另一页编号 | `a3fb790` 两版仍印 00000 | 草稿保留原栏，定稿及静态稿拒绝。核实重填 01234 或清空后，逐格检查屏幕与离线打印 |
+| P51 · 值末尾留空，旧外观中间留空 | `a3fb790` 放行 | 逐字排版时拦截错格。另验左、中、右对齐，四种方向的前导零和中文空格位置正确 |
 
 P17–P19 沿用共享回归。`OFFICE_TESSDATA` 需含英文识别数据。另验字段树和注释数组中的空节点不影响有效控件。重叠框非零退出，输出已存在或与输入同路径时保留原字节。
 
