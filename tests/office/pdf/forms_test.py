@@ -21,6 +21,7 @@ import samples
 
 SCRIPT = Path(__file__).resolve().parents[3] / "skills/pdf/scripts/pages.py"
 FONT = Path(os.environ["OFFICE_CJK_FONT"]).resolve() if os.getenv("OFFICE_CJK_FONT") else None
+PRINT = os.getenv("OFFICE_PDF_PRINT") == "1"
 
 
 def pages(*args, error=None):
@@ -37,6 +38,18 @@ def render(path, index=0):
     with pdfium.PdfDocument(path) as doc:
         doc.init_forms()
         return doc[index].render(scale=2).to_pil().convert("RGB")
+
+
+def print_view(path):
+    """Rasterize page one via PostScript without accessing a print queue."""
+    with TemporaryDirectory() as folder:
+        ps, png = Path(folder)/"page.ps", Path(folder)/"page.png"
+        subprocess.run(["pdftops", "-f", "1", "-l", "1", "-origpagesizes", "-level3", path, ps],
+                       check=True, timeout=20)
+        subprocess.run(["gs", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-q", "-sDEVICE=png16m",
+                        "-r144", f"-sOutputFile={png}", ps], check=True, timeout=20)
+        with Image.open(png) as image:
+            return image.convert("RGB")
 
 
 def write(name, value):
@@ -157,6 +170,13 @@ class Applications(unittest.TestCase):
             self.assertLess(marked.getpixel((428, 154)), 80, path)
             for top in (224, 326):
                 self.assertLess(marked.crop((238, top+6, 350, top+46)).getextrema()[0], 80, path)
+        if PRINT:
+            proof = print_view("edit.pdf")
+            self.assertEqual(proof.size, (840, 560))
+            gray = proof.convert("L")
+            self.assertGreater(gray.getpixel((248, 154)), 150)
+            self.assertLess(gray.getpixel((428, 154)), 80)
+            self.assertIsNone(ImageChops.difference(proof, print_view("print.pdf")).getbbox())
 
     def test_refusals(self):
         for kind in ("ambiguous", "hidden", "empty"):
@@ -291,6 +311,9 @@ class Applications(unittest.TestCase):
         blank = write("clear-ticket.json", {"ticket": "", "venue": "Hall 2"})
         pages("fill", "cleared.pdf", blank, "--flatten", "blank-print.pdf")
         self.assertNotIn("OLD", PdfReader("blank-print.pdf").pages[0].extract_text())
+        if PRINT:
+            inside = print_view("blank-print.pdf").crop((66, 140, 490, 180))
+            self.assertGreater(inside.convert("L").getextrema()[0], 150)
         # An untouched blank field need not have a stored appearance.
         ticket.pop("/AP")
         writer.write("blank-field.pdf")

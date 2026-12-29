@@ -50,6 +50,8 @@ flock -s . env OFFICE_TESTS=1 node --test --test-name-pattern='^(pdf |standalone
 flock -s . env OFFICE_TESTS=1 node --test tests/office/pdf/forms.test.mjs
 ```
 
+第二条命令在 `node` 前加 `OFFICE_PDF_PRINT=1` 可离线模拟打印。实测 pdftops 26.08.0 转 PostScript，Ghostscript 10.07.1 按 144 dpi 成像。P4 两版零像素差，P22 编号框内无残字。
+
 可选计时。把基线版本的脚本放在仓外临时目录，`BASE` 指向其中的 `pages.py`。每版本预热一次，交替七次，计 Python 进程启动到命令退出，另验成品。共享机器的耗时不作 CI 门槛。
 
 对照 `7ec0e9e`，单核实测中位数（范围），单位 ms。P10 省去排版库和无关页回读，523（509–564）降至 389（386–459）。P11 省去编辑库，418（398–433）降至 165（157–176）。均无失败。
