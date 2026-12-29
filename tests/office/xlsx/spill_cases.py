@@ -10,7 +10,7 @@ from lxml import etree as ET
 import xlsxwriter
 
 from local import PART, only_sheet, rejected
-from round1 import change_cell, cli
+from round1 import change_cell, cli, compare
 from table_cases import alter
 
 
@@ -157,6 +157,70 @@ def matrix(path):
         sheet.write_row("N5", [13, 16])
 
 
+def status_sheet(path):
+    with xlsxwriter.Workbook(path) as book:
+        book.set_properties({"created": datetime(2026, 1, 1)})
+        sheet = book.add_worksheet("复验")
+        sheet.write_row("A1", ["按状态筛选", "当前条件", "合格"])
+        sheet.write_row("A2", ["批次", "读数", "状态", "", "入选批次", "读数"])
+        sheet.write_column("A3", [f"00123456789012345{i:02d}" for i in range(6)])
+        sheet.write_column("B3", [13, 0, 18, -4, 33, 13])
+        sheet.write_column("C3", ["合格", "复验", "复验", "合格", "复验", "留样"])
+        sheet.write_dynamic_array_formula("E3:F4", '=FILTER($A$3:$B$8,$C$3:$C$8=$C$1,"")', None, "0012345678901234500")
+        sheet.write("E4", "0012345678901234503")
+        sheet.write_column("F3", [13, -4])
+        sheet.write_formula("H3", "=SUM(_xlfn.ANCHORARRAY(E3))", None, 9)
+        sheet.write_formula("I3", "=COUNT(_xlfn.ANCHORARRAY(E3))", None, 2)
+        sheet.write_dynamic_array_formula("K3:K5", '=FILTER(B3:B8,C3:C8="复验","")', None, 0)
+        sheet.write_column("K4", [18, 33])
+        sheet.write_formula("L3", "=SUM(_xlfn.ANCHORARRAY(K3))", None, 51)
+
+
+def criteria(folder):
+    src, data, out = folder/"status.xlsx", folder/"input.json", folder/"updated.xlsx"
+    status_sheet(src)
+    before = src.read_bytes()
+    data.write_text(json.dumps({"复验!C1": "复验"}))
+    (row,), = cli("workbook.py", "edit", src, data, out, local=True)
+    assert row["validation"] == "spills" and row["checked_spills"] == 5
+    assert row["resized"] == {"E3": "E3:F5"}
+    old, new = only_sheet(src, out)
+    assert [n.text for n in old.iter("{*}f")] == [n.text for n in new.iter("{*}f")]
+    assert compare(out, {"复验!E3": "0012345678901234501", "复验!E5": "0012345678901234504",
+                         "复验!F3": 0, "复验!F4": 18, "复验!F5": 33, "复验!H3": 51,
+                         "复验!I3": 3, "复验!L3": 51}, 0)["passed"]
+    trials = [
+        {"set": {"复验!C1": "无"}, "expect": {"复验!E3": "", "复验!E4": None, "复验!H3": 0,
+                                            "复验!I3": 0, "复验!L3": 51}},
+        {"set": {"复验!C1": "pass", "复验!C3": "Pass ", "复验!C4": "Pass", "复验!C5": "PASS"},
+         "expect": {"复验!H3": 18, "复验!I3": 2, "复验!L3": 33, "复验!K4": None}},
+    ]
+    data.write_text(json.dumps(trials))
+    results, = cli("workbook.py", "trial", out, data, local=True)
+    assert len(results) == 2 and all(item["passed"] for item in results)
+    for value in (1, None, "ＰＡＳＳ"):
+        data.write_text(json.dumps({"复验!C3": value}))
+        rejected("dynamic array", "workbook.py", "edit", src, data, folder/"unsafe.xlsx")
+    stale = folder/"stale.xlsx"
+    change_cell(src, stale, 1, "F4", lambda c: setattr(c.find("{*}v"), "text", "42"))
+    (row,), = cli("workbook.py", "check", stale, fails=True, local=True)
+    assert row["stale_spills"] == ["F4"]
+    assert src.read_bytes() == before
+    limits, result = folder/"limits.xlsx", folder/"limits-out.xlsx"
+    with xlsxwriter.Workbook(limits) as book:
+        sheet = book.add_worksheet("读数")
+        sheet.write_row("A1", [2, "留样"])
+        sheet.write_column("A2", [1, 2, 3])
+        sheet.write_column("B2", ["留样", "复验", "合格"])
+        sheet.write_dynamic_array_formula("C2:C3", '=FILTER(A2:A4,A2:A4>=A1,"")', None, 2)
+        sheet.write("C3", 3)
+        sheet.write_dynamic_array_formula("D2:D3", '=FILTER(A2:A4,B2:B4<>B1,"")', None, 2)
+        sheet.write("D3", 3)
+    data.write_text(json.dumps({"读数!A1": 3, "读数!B1": "复验"}))
+    cli("workbook.py", "edit", limits, data, result, local=True)
+    assert compare(result, {"读数!C2": 3, "读数!C3": None, "读数!D2": 1, "读数!D3": 3}, 0)["passed"]
+
+
 def caches(folder):
     src, simple = folder/"matrix.xlsx", folder/"filter.xlsx"
     matrix(src)
@@ -175,6 +239,7 @@ def caches(folder):
     (report,), = cli("workbook.py", "check", short, local=True, fails=True)
     assert report["stale_spills"] == ["D3"]
     for i, formula in enumerate(("SUM(A3:A8*B3:B8)", "_xlfn.SEQUENCE(1000000,2)",
+                                 '_xlfn._xlws.FILTER(A3:A8,B3:B8="1","")',
                                  '_xlfn._xlws.FILTER(A3:A8,B3:B8=1.5,"")')):
         unknown = folder/f"unknown-{i}.xlsx"
         change_cell(simple, unknown, 1, "D3", lambda c: setattr(c.find("{*}f"), "text", formula))
@@ -286,4 +351,5 @@ def guard_edits(folder):
 
 if __name__ == "__main__":
     with TemporaryDirectory() as temp:
-        {"structure": structure, "labels": labels, "caches": caches, "resize": resize, "guard_edits": guard_edits}[sys.argv[1]](Path(temp))
+        {"structure": structure, "labels": labels, "caches": caches, "criteria": criteria,
+         "resize": resize, "guard_edits": guard_edits}[sys.argv[1]](Path(temp))

@@ -13,7 +13,9 @@ from text_runs import decode_text, describe_text, shared_item
 CELL = r"\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}"
 AREA = rf"{CELL}:{CELL}"
 INTEGER = r"-?[0-9]{1,15}"
-FILTER = re.compile(rf'_xlfn\._xlws\.FILTER\(({AREA}),({AREA})(?:(<>|<=|>=|=|<|>)({INTEGER}))?(,"")?\)', re.I)
+STATUS = r"[A-Za-z0-9\u4e00-\u9fff .-]{1,255}"
+FILTER = re.compile(rf'_xlfn\._xlws\.FILTER\(({AREA}),({AREA})'
+                    rf'(?:(<>|<=|>=|=|<|>)({INTEGER}|{CELL}|"{STATUS}"))?(,"")?\)', re.I | re.ASCII)
 UNIQUE = re.compile(rf"_xlfn\.UNIQUE\(({AREA})\)", re.I)
 SORT = re.compile(rf"_xlfn\._xlws\.SORT\(({AREA})(?:,1(?:,(-?1))?)?\)", re.I)
 SEQUENCE = re.compile(rf"_xlfn\.SEQUENCE\(((?:{INTEGER}|{CELL})(?:,(?:{INTEGER}|{CELL})){{0,3}})\)", re.I)
@@ -93,15 +95,32 @@ class Values:
         self.reserve((right-left+1)*(bottom-top+1))
         return [[self.literal(address(x, y)) for x in range(left, right+1)] for y in range(top, bottom+1)]
 
+    def scalar(self, token):
+        if re.fullmatch(INTEGER, token):
+            return int(token)
+        if token.startswith('"'):
+            return token[1:-1]
+        return self.literal(token.replace("$", "").upper())
+
+    def select(self, rows, flags, op, compare):
+        if len(rows) != len(flags) or len(flags[0]) != 1:
+            raise Unsupported
+        test, target = (OPS[op], self.scalar(compare)) if op else (operator.ne, 0)
+        keys = [row[0] for row in flags]
+        if any(type(key) is not type(target) for key in keys):
+            raise Unsupported
+        if isinstance(target, str):
+            # Avoid implicit conversions and locale-dependent text ordering.
+            if op not in ("=", "<>") or not all(re.fullmatch(STATUS, s) for s in [target, *keys]):
+                raise Unsupported
+            target = target.lower()
+            keys = [key.lower() for key in keys]
+        return [row for row, key in zip(rows, keys) if test(key, target)]
+
     def evaluate(self, text):
         if match := FILTER.fullmatch(text):
             source, include, op, compare, empty = match.groups()
-            rows, flags = self.area(source), self.area(include)
-            if (len(rows) != len(flags) or len(flags[0]) != 1
-                    or not all(isinstance(row[0], int) for row in flags)):
-                raise Unsupported
-            test, number = (OPS[op], int(compare)) if op else (operator.ne, 0)
-            results = [row for row, flag in zip(rows, flags) if test(flag[0], number)]
+            results = self.select(self.area(source), self.area(include), op, compare)
             if not results and not empty:
                 raise ValueError("empty FILTER without a fallback")
             return results or [[""]]
@@ -113,8 +132,7 @@ class Values:
             values = dict.fromkeys(data) if match.re is UNIQUE else sorted(data, reverse=match[2] == "-1")
             return [[v] for v in values]
         if match := SEQUENCE.fullmatch(text):
-            args = [int(value) if re.fullmatch(INTEGER, value) else self.literal(value.replace("$", "").upper())
-                    for value in match[1].split(",")]
+            args = [self.scalar(value) for value in match[1].split(",")]
             if not all(isinstance(v, int) for v in args):
                 raise Unsupported
             height, width, start, step = (args+[1]*4)[:4]

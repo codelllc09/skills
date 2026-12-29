@@ -58,7 +58,8 @@ book.save("draft.xlsx")
 
 - 改无关标题用 `edit`，保留原溢出区。改筛选条件要改源格，别覆盖结果格。
 - `check` 查元数据、范围和缓存。`checked_spills` 是独立验算的首格数。`stale_spills` 报错值或范围变化，`unchecked_spills` 列未验首格，两者最多列 10 个。
-- 单表且全部公式可独立验算时，`edit`、`trial` 支持按整数条件筛选整数或文本（`FILTER`）、单列整数排序去重（`SORT`、`UNIQUE`）、整数序列（`SEQUENCE`）及溢出区的 `SUM`、`COUNT`、`ROWS`、`COLUMNS`。限本表常量和直接引用，见[支持的表达式](../scripts/spill_values.py)。
+- 单表且全部公式可独立验算时，`edit`、`trial` 支持 `FILTER`、单列整数排序去重（`SORT`、`UNIQUE`）、整数序列（`SEQUENCE`）及溢出区的 `SUM`、`COUNT`、`ROWS`、`COLUMNS`。限本表常量和直接引用，见[支持的表达式](../scripts/spill_values.py)。
+- `FILTER` 可按整数或简短状态文字筛选，如 `=FILTER(A3:B8,C3:C8=$C$1,"")`。改 C1 后检查结果行和合计。文字限同类比较 `=`、`<>`，区分尾随空格，英文字母忽略大小写。混合类型交给 Excel。
 - `validation=spills` 表示已回读验算，`resized` 列出变化的结果区。只在模板既有行和范围内伸缩。旧值可疑、有占位、混合公式或未验项时用 Excel 复核，勿用 LibreOffice 的 `recalc` 或 `verify` 代替。
 
 ## 导入清单
