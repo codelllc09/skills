@@ -32,9 +32,16 @@ MAIN = "xl/workbook.xml"
 # SUMIF and AVERAGEIF can extend their last range beyond its written bounds.
 EXPLICIT_INPUTS = frozenset("ABS AND AVERAGE COUNT COUNTA COUNTBLANK FALSE IF IFERROR INT ISBLANK "
                             "ISNUMBER ISTEXT LEN MAX MIN NOT OR ROUND ROUNDDOWN ROUNDUP SUM TRUE".split())
+# Used only to prove a label is independent of a preserved dynamic formula.
+# This does not authorize writing or recalculating these formulas.
+SPILL_INPUTS = {
+    "_XLFN._XLWS.FILTER": (2, 3), "_XLFN._XLWS.SORT": (1, 4), "_XLFN.SORTBY": (2, 255),
+    "_XLFN.SEQUENCE": (1, 4), "_XLFN.UNIQUE": (1, 3), "_XLFN.ANCHORARRAY": (1, 1),
+    "ROWS": (1, 1), "COLUMNS": (1, 1), "TRANSPOSE": (1, 1),
+}
 
 
-def expression(value, sheets, *, owner=None, exclude=None, delta=None):
+def expression(value, sheets, *, owner=None, exclude=None, delta=None, spill=False):
     if not isinstance(value, str) or not value.startswith("=") or not 1 < len(value) <= 8193:
         raise ValueError("supply an ordinary formula starting with =")
     try:
@@ -72,9 +79,10 @@ def expression(value, sheets, *, owner=None, exclude=None, delta=None):
             operand = False
         elif kind in ("FUNC", "PAREN") and token.subtype == "OPEN" and operand:
             name = text[:-1].upper()
-            if kind == "FUNC" and name not in ARITY:
+            explicit = spill and exclude is not None and name in SPILL_INPUTS
+            if kind == "FUNC" and name not in ARITY and not explicit:
                 raise ValueError("unsupported formula function: "+name)
-            if exclude and kind == "FUNC" and name not in EXPLICIT_INPUTS:
+            if exclude and kind == "FUNC" and name not in EXPLICIT_INPUTS and not explicit:
                 raise ValueError("cannot prove formula inputs")
             if len(stack) >= 64:
                 raise ValueError("formula nesting too deep")
@@ -84,7 +92,7 @@ def expression(value, sheets, *, owner=None, exclude=None, delta=None):
             if operand and (last != "OPEN" or not name):
                 raise ValueError("missing formula operand")
             if name:
-                low, high = ARITY[name]
+                low, high = ARITY[name] if name in ARITY else SPILL_INPUTS[name]
                 count = 0 if operand else count
                 if not low <= count <= high or name in ("COUNTIFS", "SUMIFS", "AVERAGEIFS") and (count-low) % 2:
                     raise ValueError("invalid argument count for "+name)
@@ -103,7 +111,7 @@ def expression(value, sheets, *, owner=None, exclude=None, delta=None):
     return value[1:]
 
 
-def reusable_formula_count(nodes, sheets, owner, exclude):
+def reusable_formula_count(nodes, sheets, owner, exclude, anchors=()):
     """Return None if a cached formula might depend on the edited cell."""
     groups = {}
     count = 0
@@ -111,11 +119,15 @@ def reusable_formula_count(nodes, sheets, owner, exclude):
         cell = node.getparent()
         kind = cell.get("t", "n")
         cache = cell.find(X+"v")
-        if (not exclude or cell.get("cm") or cell.get("vm")
+        spill = cell.get("r") in anchors
+        if (not exclude or (cell.get("cm") and not spill) or cell.get("vm")
                 or kind not in ("n", "str", "b") or cache is None or (not cache.text and kind != "str")):
             return None
         delta = None
-        if node.get("t") == "shared":
+        if spill:
+            if node.get("t") != "array" or set(node.attrib)-{"t", "ref", "aca"}:
+                return None
+        elif node.get("t") == "shared":
             group = node.get("si", "")
             if not group.isdecimal() or set(node.attrib)-{"t", "si", "ref"}:
                 return None
@@ -137,7 +149,7 @@ def reusable_formula_count(nodes, sheets, owner, exclude):
         elif node.get("t", "normal") != "normal" or set(node.attrib)-{"t"}:
             return None
         try:
-            expression("="+(node.text or ""), sheets, owner=owner, exclude=exclude, delta=delta)
+            expression("="+(node.text or ""), sheets, owner=owner, exclude=exclude, delta=delta, spill=spill)
         except (ValueError, TranslatorError):
             return None
     return count

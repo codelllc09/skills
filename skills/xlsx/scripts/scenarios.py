@@ -20,6 +20,7 @@ from charts import affected_series, chart_parts, save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, fill_blanks, repair_shared, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
+from spills import check_ids, metadata, spill_cells
 from table_columns import plan_headers, rename_headers
 from table_refs import sheet_tables
 from text_runs import edit_run, encode_text, shared_item
@@ -133,14 +134,14 @@ def other_formulas(stream):
             del row.getparent()[0]
 
 
-def local_validation(book, name, root, sheets, values, tables):
+def local_validation(book, name, root, sheets, values, tables, anchors):
     # Direct chart references still need fresh points even if no formula changes.
     point = None
     if len(values) == 1:
         (key, value), = values.items()
         if isinstance(value, str):
             point = (name, *bounds(key)[:2])
-    if len(sheets) > 1 and not point:
+    if (len(sheets) > 1 or anchors) and not point:
         return None, 0
     plain = {"[Content_Types].xml", "_rels/.rels", "xl/_rels/workbook.xml.rels", "xl/workbook.xml",
              "xl/styles.xml", "xl/sharedStrings.xml", "xl/theme/theme1.xml", "xl/calcChain.xml",
@@ -153,15 +154,28 @@ def local_validation(book, name, root, sheets, values, tables):
             return None, 0
         plain.add(table.path)
     other = set(book.namelist())-plain
+    ids = set()
+    if point and other:
+        path, ids = metadata(book)
+        if ids:
+            other.discard(path)
+    check_ids(anchors, ids)
     charts = chart_parts(book) if other else set()
     if any(not re.fullmatch(r"xl/(?:drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)"
                             r"|printerSettings/printerSettings\d+\.bin)", path) for path in other-charts):
         return None, 0
-    count = reusable_formula_count(root.iter(X+"f"), sheets, name, point)
+    count = reusable_formula_count(root.iter(X+"f"), sheets, name, point, anchors)
     if count is None:
         return None, 0
     for owner, (part, _) in sheets.items():
         if owner != name:
+            if ids:
+                sheet = xml(book, part)
+                groups, _ = spill_cells(sheet)
+                check_ids(groups, ids)
+                if reusable_formula_count(sheet.iter(X+"f"), sheets, owner, point, groups) is None:
+                    return None, 0
+                continue
             with book.open(part) as stream:
                 if reusable_formula_count(other_formulas(stream), sheets, owner, point) is None:
                     return None, 0
@@ -188,9 +202,12 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
         check_ranges(root, values)
         tables = sheet_tables(book, part, root)
         plan_headers(tables, values, formulas, renames)
+        anchors, spilled = spill_cells(root)
+        for key in values.keys() & spilled.keys():
+            raise ValueError(f"{name}!{key}: cannot edit a dynamic spill result")
         local, cached = None, 0
         if allow_local and len(by_sheet) == 1:
-            local, cached = local_validation(book, name, root, sheets, values, tables)
+            local, cached = local_validation(book, name, root, sheets, values, tables, anchors)
         arrays = {} if local else array_cells(root)
         seen = set()
         count = 0

@@ -71,6 +71,50 @@ def structure(folder):
     rejected("dynamic", "workbook.py", "recalc", src, folder/"unsafe.xlsx")
 
 
+def labels(folder):
+    src, data, out = folder/"original.xlsx", folder/"data.json", folder/"out.xlsx"
+    fixture(src)
+    original = src.read_bytes()
+    data.write_text(json.dumps({"收样!A1": "本周收样"}))
+    (row,), = cli("workbook.py", "edit", src, data, out, local=True)
+    assert row["validation"] == "local" and row["changed"] == ["A1"] and row["formulas"] == 3
+    assert src.read_bytes() == original
+    before, after = only_sheet(src, out)
+    target = ".//{*}c[@r='A1']"
+    cell = after.find(target)
+    assert cell.findtext("{*}is/{*}t") == "本周收样"
+    cell.getparent().replace(cell, before.find(target))
+    # Compare everything else, including array refs, metadata indices and spill caches.
+    with ZipFile(src) as book:
+        assert ET.tostring(after) == ET.tostring(ET.fromstring(book.read(PART)))
+    cli("workbook.py", "check", out, local=True)
+    bad = folder/"unsafe.xlsx"
+    for addr in ("D3", "D4", "D6", "F3"):
+        data.write_text(json.dumps({"收样!"+addr: "占位"}))
+        rejected("spill result", "workbook.py", "edit", src, data, bad)
+        rejected("spill result", "workbook.py", "formula", src, data, "--replace-values", bad)
+    data.write_text(json.dumps({"收样!A1": "新标题"}))
+    for i, formula in enumerate(('_xlfn._xlws.FILTER(A3:A8,B3:B8=1,A1)', 'LEN(INDIRECT("A1"))',
+                                 '_xlfn._xlws.FILTER(A3:A8,OFFSET(B3,0,0,6)=1,"")', 'CUSTOM(A3:A8)')):
+        other = folder/f"formula-{i}.xlsx"
+        change_cell(src, other, 1, "D3", lambda c: setattr(c.find("{*}f"), "text", formula))
+        rejected("dynamic", "workbook.py", "edit", other, data, bad)
+    for i, target in enumerate(("A2:A3", "A1:A2")):
+        other, dest = folder/f"hidden-{i}.xlsx", folder/f"updated-{i}.xlsx"
+        with xlsxwriter.Workbook(other) as book:
+            sheet = book.add_worksheet("收样")
+            sheet.write_column("A1", ["旧标题", "甲", "乙"])
+            hidden = book.add_worksheet("核算")
+            hidden.hide()
+            hidden.write_dynamic_array_formula("B1:B2", f"=UNIQUE('收样'!{target})", None, "甲")
+            hidden.write("B2", "乙")
+        if i:
+            rejected("dynamic", "workbook.py", "edit", other, data, dest)
+        else:
+            cli("workbook.py", "edit", other, data, dest, local=True)
+            only_sheet(other, dest)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as temp:
-        {"structure": structure}[sys.argv[1]](Path(temp))
+        {"structure": structure, "labels": labels}[sys.argv[1]](Path(temp))
