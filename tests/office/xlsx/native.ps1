@@ -80,6 +80,7 @@ function Test-RoundTrip($excel) {
         $excel.CalculateFullRebuild()
         $result.initial = @($sheet.Range("F2").Value2, $sheet.Range("F3").Value2)
         if ($result.initial[0] -ne 36 -or $result.initial[1] -ne 12) { throw "Initial results differ" }
+        if ($workbook.Worksheets.Item(2).Range("B4").Value2 -ne 18) { throw "Wrong hidden input" }
         $sheet.Range("C2").Value2 = 3.0
         $excel.CalculateFullRebuild()
         $workbook.SaveCopyAs($saved)
@@ -92,6 +93,12 @@ function Test-RoundTrip($excel) {
             !$sheet.Range("D2").Font.Bold -or $sheet.ChartObjects().Count -ne 1) {
             throw "Reopened copy differs"
         }
+        $result.hidden = $workbook.Worksheets.Item(2).Range("B4").Value2
+        if ($result.hidden -ne 27 -or $workbook.Worksheets.Item(2).Visible -ne 0) { throw "Wrong hidden result" }
+        if ($sheet.Range("H2").Characters(1,2).Font.Bold -ne $false -or
+            $sheet.Range("H2").Characters(3,3).Font.Bold -ne $true -or
+            $sheet.Range("H2").Characters(3,3).Font.Color -ne 13440 -or
+            $sheet.Range("H3").Characters(3,2).Font.Bold -ne $true) { throw "Wrong text formatting" }
     } finally {
         try {
             if ($workbook) { $workbook.Close($false) }
@@ -110,7 +117,7 @@ try {
     $app = $null
     [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
-    if (!$owned.WaitForExit(6000)) { throw "Excel did not exit normally" }
+    if (!$owned.WaitForExit(12000)) { throw "Excel did not exit normally" }
     if ((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -ne $Digest) { throw "Fixture changed" }
     $result.passed = $true
 } catch {

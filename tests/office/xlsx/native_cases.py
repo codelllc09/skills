@@ -29,6 +29,18 @@ def sample(src, dst, fault):
                             formula.text = "B"+key[1]+"*$C$2"
                         else:
                             formula.set("si", "0")
+                if fault == "flattened":
+                    inline = root.find('.//{*}c[@r="H2"]/{*}is')
+                    inline.clear()
+                    ET.SubElement(inline, X+"t").text = "批次已复核"
+                data = ET.tostring(root)
+            if part == "xl/worksheets/sheet2.xml":
+                root = ET.fromstring(data)
+                for i in (2, 3, 4):
+                    cell = root.find(f'.//{{*}}c[@r="B{i}"]')
+                    cell.find("{*}v").text = str(9*(i-1))
+                    if fault == "constant" and i == 4:
+                        cell.remove(cell.find("{*}f"))
                 data = ET.tostring(root)
             if part.endswith("/chart1.xml"):
                 root = ET.fromstring(data)
@@ -43,7 +55,8 @@ if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
         src = prepare(folder)
-        for fault, message in (("renumbered", None), ("expanded", "lost shared cells"), ("stale", "incorrect chart cache")):
+        for fault, message in (("renumbered", None), ("expanded", "lost shared cells"), ("stale", "incorrect chart cache"),
+                               ("flattened", "lost rich text runs"), ("constant", "lost hidden reference")):
             dst = folder/(fault+".xlsx")
             sample(src, dst, fault)
             try:

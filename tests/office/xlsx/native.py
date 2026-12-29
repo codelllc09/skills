@@ -13,21 +13,29 @@ from lxml import etree as ET
 from openpyxl import load_workbook
 
 import fixtures
+from dependencies import request
 from round1 import cli
 from formula import check_parts, grouped
-from formulas import drop_chain
+from formulas import drop_chain, repair_shared
 from package_io import save
 from scenarios import edit
 from workbook import worksheets
 
 
 def prepare(folder):
-    fixtures.calibration(folder)
-    src, patch, book = (folder/(n+".xlsx") for n in ("calibration", "patch", "fixture"))
-    with ZipFile(src) as z:
-        parts, _ = edit(z, {s: (p, state) for p, s, state in worksheets(z)}, {"校准!F2": "=SUM(D2:D4)"}, formulas=True)
+    fixtures.calibration(folder, native=True)
+    src, patch, book = (folder/(n+".xlsx") for n in ("fixed", "patch", "fixture"))
+    # Use the same repair as the CLI. Excel supplies the calculation engine here.
+    with ZipFile(folder/"calibration.xlsx") as z:
+        sheets = {s: (p, state) for p, s, state in worksheets(z)}
+        save(z, src, repair_shared(z, sheets))
+    data = request(folder, "校准!H2", "批次已复核")
+    (report,), = cli("workbook.py", "edit", src, data, folder/"text.xlsx", local=True)
+    assert report["validation"] == "local"
+    with ZipFile(folder/"text.xlsx") as z:
+        parts, _ = edit(z, sheets, {"校准!F2": "=SUM(D2:D4)"}, formulas=True)
         save(z, patch, parts, keep=drop_chain(z, parts))
-    check_parts(src, patch)
+    check_parts(folder/"text.xlsx", patch)
     cli("cells.py", patch, "校准", "D2", "--bold", "-o", book, local=True)
     with ZipFile(src) as before, ZipFile(book) as after:
         assert grouped(before) == grouped(after)
@@ -35,11 +43,22 @@ def prepare(folder):
 
 
 def verify(path):
-    ws = load_workbook(path, data_only=True).active
+    saved = load_workbook(path, data_only=True, rich_text=True)
+    ws = saved.active
     assert ws.title == "校准" and ws["A2"].value == "0034567890123456782"
     assert [ws[k].value for k in ("C2", "D2", "D3", "D4", "F2", "F3")] == [3, 9, 18, 27, 54, 18]
     assert ws["D2"].font.bold and not ws["D3"].font.bold and len(ws._charts) == 1
-    formulas = load_workbook(path).active
+    for key, text in (("H2", "已复核"), ("H3", "已核")):
+        rich = ws[key].value
+        assert str(rich) == "批次"+text and len(rich) == 2, "lost rich text runs"
+        assert str(rich[0]) == "批次" and str(rich[1]) == text and rich[1].font.bold, "wrong emphasis"
+        assert rich[1].font.color.rgb == "FF803400", "wrong emphasis color"
+    assert saved["核对"].sheet_state == "hidden"
+    assert [saved["核对"][f"B{i}"].value for i in (2, 3, 4)] == [9, 18, 27], "wrong hidden results"
+    model = load_workbook(path)
+    for i in (2, 3, 4):
+        assert model["核对"][f"B{i}"].value in (f"=校准!D{i}", f"='校准'!D{i}"), "lost hidden reference"
+    formulas = model.active
     assert [formulas[k].value for k in ("D2", "D3", "D4", "F2", "F3")] == [
         "=B2*$C$2", "=B3*$C$2", "=B4*$C$2", "=SUM(D2:D4)", "=F2/COUNT(D2:D4)"]
     with ZipFile(path) as book:
@@ -58,7 +77,7 @@ def verify(path):
         assert cache.find("{*}ptCount").get("val") == "3"
         points = [(int(pt.get("idx")), Decimal(pt.findtext("{*}v"))) for pt in cache.findall("{*}pt")]
         assert sorted(points) == [(0, 9), (1, 18), (2, 27)], "incorrect chart cache"
-    print("Shared D2:D4, totals 54 and 18, chart points and drawing OK")
+    print("Shared D2:D4, totals 54 and 18, chart points, rich text, drawing and hidden references OK")
 
 
 def main():

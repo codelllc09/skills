@@ -21,7 +21,7 @@ def samples(folder):
         ws.write("F3", "保留")
 
 
-def calibration(folder):
+def calibration(folder, *, native=False):
     """A grouped calculation, ordinary summary, styled blank and calculation chain."""
     buf = BytesIO()
     with xlsxwriter.Workbook(buf) as wb:
@@ -40,6 +40,15 @@ def calibration(folder):
         ws.write_formula("F2", "=SUM(B2:B4)", fmt, 18)
         ws.write_formula("F3", "=F2/COUNT(D2:D4)", fmt, 6)
         ws.write_blank("G2", None, fmt)
+        if native:
+            emphasis = wb.add_format({"bold": True, "font_color": "#803400"})
+            ws.set_column("H:H", 16)
+            for key in ("H2", "H3"):
+                ws.write_rich_string(key, "批次", emphasis, "已核")
+            hidden = wb.add_worksheet("核对")
+            hidden.hide()
+            for i in (2, 3, 4):
+                hidden.write_formula(f"B{i}", f"='校准'!D{i}", None, 6*(i-1))
         ws.insert_textbox("A6", "按校准值统计", {"width": 140, "height": 40})
         chart = wb.add_chart({"type": "column"})
         chart.add_series({"values": "='校准'!$D$2:$D$4"})
@@ -47,12 +56,13 @@ def calibration(folder):
     with ZipFile(buf) as src, ZipFile(folder/"calibration.xlsx", "x") as dst:
         for name in src.namelist():
             node = ET.fromstring(src.read(name))
-            if name == "xl/worksheets/sheet1.xml":
+            if name == "xl/worksheets/sheet1.xml" or (native and name == "xl/worksheets/sheet2.xml"):
+                col = "D" if name.endswith("sheet1.xml") else "B"
                 for i in (2, 3, 4):
-                    formula = node.find(f'.//{{*}}c[@r="D{i}"]/{{*}}f')
+                    formula = node.find(f'.//{{*}}c[@r="{col}{i}"]/{{*}}f')
                     formula.attrib.update({"t": "shared", "si": "5"})
                     if i == 2:
-                        formula.set("ref", "D2:D4")
+                        formula.set("ref", f"{col}2:{col}4")
                     else:
                         formula.text = None
             elif name == "xl/_rels/workbook.xml.rels":
