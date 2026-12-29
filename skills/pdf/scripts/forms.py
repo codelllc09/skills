@@ -1,0 +1,221 @@
+"""Cross-check AcroForm field identities with actual page annotations."""
+from dataclasses import dataclass, field as member
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject as Key
+from placement import bounds, visible
+
+
+def get(obj, name, default=None):
+    item = obj.get(name)
+    return item.get_object() if item is not None else default
+
+
+def identity(obj):
+    ref = getattr(obj, "indirect_reference", None)
+    return (ref.idnum, ref.generation) if ref else (None, id(obj))
+
+
+def inherited(obj, key, default=None):
+    seen = set()
+    while obj is not None:
+        marker = identity(obj)
+        if marker in seen or len(seen) >= 64:
+            raise ValueError("cyclic or deeply nested form")
+        seen.add(marker)
+        if key in obj:
+            return get(obj, key)
+        obj = get(obj, "/Parent")
+    return default
+
+
+def widgets(doc):
+    for n, page in enumerate(doc.pages, 1):
+        for ref in get(page, "/Annots", []):
+            widget = ref.get_object()
+            if widget.get("/Subtype") == "/Widget":
+                yield n, page, widget
+
+
+def has_form(doc):
+    form = get(doc.root_object, "/AcroForm", {})
+    return bool(get(form, "/Fields", []) or "/XFA" in form or next(widgets(doc), None))
+
+
+def check_signatures(doc):
+    form = get(doc.root_object, "/AcroForm", {})
+    permissions = get(doc.root_object, "/Perms", {})
+    if int(get(form, "/SigFlags", 0)) & 1 or any(k in permissions for k in ("/DocMDP", "/UR", "/UR3")):
+        raise ValueError("PDF has signature markers; use a dedicated editor")
+
+
+def visibility_issue(page, widget):
+    if int(get(widget, "/F", 0)) & (1 | 2 | 32):
+        return "hidden widget"
+    left, bottom, right, top = visible(page)
+    x, y, r, t = bounds(widget["/Rect"])
+    if not (left <= x < r <= right and bottom <= y < t <= top):
+        return "widget outside visible page"
+    return None
+
+
+def states(widget):
+    normal = get(get(widget, "/AP", {}), "/N")
+    if isinstance(normal, dict) and not hasattr(normal, "get_data"):
+        return [str(v) for v in normal if v != "/Off"]
+    return []
+
+
+@dataclass
+class Field:
+    raw: dict
+    linked: bool
+    widgets: list = member(default_factory=list)
+    issues: list = member(default_factory=list)
+
+    @property
+    def kind(self):
+        return inherited(self.raw, "/FT")
+
+    @property
+    def flags(self):
+        return int(inherited(self.raw, "/Ff", 0))
+
+    @property
+    def labels(self):
+        result = {}
+        if self.kind == "/Ch":
+            for ref in inherited(self.raw, "/Opt", []):
+                item = ref.get_object()
+                if isinstance(item, list):
+                    if len(item) != 2:
+                        raise ValueError("invalid choice entry")
+                    export, label = (str(i.get_object()) for i in item)
+                else:
+                    export = label = str(item)
+                if export in result:
+                    raise ValueError("ambiguous choice export value")
+                result[export] = label
+        return result
+
+    @property
+    def recoverable(self):
+        return (not self.linked and not self.issues and len(self.widgets) == 1
+                and self.kind in ("/Ch", "/Tx", "/Btn") and "/T" in self.raw
+                and "/Parent" not in self.raw and "/Kids" not in self.raw
+                and self.raw.indirect_reference is not None)
+
+    def describe(self):
+        boxes = [dict(page=n, rect=list(map(float, obj["/Rect"])), options=states(obj))
+                 for n, obj in self.widgets]
+        options = list(self.labels)
+        if self.kind == "/Btn":
+            options = list(dict.fromkeys(k for box in boxes for k in box["options"]))
+            if not self.flags & 16384:
+                options.append("/Off")
+        return dict(type=self.kind, readonly=bool(self.flags & 1), max_length=inherited(self.raw, "/MaxLen"),
+                    linked=self.linked, recoverable=self.recoverable, options=options, labels=self.labels,
+                    pages=sorted({n for n, _ in self.widgets}), widgets=boxes, issues=self.issues)
+
+
+def index(doc):
+    fields, by_widget, seen = {}, {}, set()
+
+    def register(name, raw, linked):
+        if not name:
+            name = f"<unnamed {len(fields)+1}>"
+        if name in fields:
+            fields[name].issues.append("ambiguous field name")
+            return fields[name]
+        record = fields[name] = Field(raw, linked)
+        if not get(raw, "/T"):
+            record.issues.append("missing field name")
+        return record
+
+    def visit(obj, prefix="", depth=0):
+        key = identity(obj)
+        if key in seen or depth >= 64:
+            raise ValueError("ambiguous or cyclic field tree")
+        seen.add(key)
+        name = ".".join(s for s in [prefix, str(get(obj, "/T", ""))] if s)
+        children = [item.get_object() for item in get(obj, "/Kids", [])]
+        inner = [kid for kid in children if kid.get("/Subtype") != "/Widget" or "/T" in kid]
+        if inner:
+            if len(children) != len(inner):
+                raise ValueError("mixed widget and field children")
+            for child in inner:
+                visit(child, name, depth+1)
+            return
+        entry = register(name, obj, True)
+        for w in children or ([obj] if obj.get("/Subtype") == "/Widget" else []):
+            if identity(w) in by_widget:
+                entry.issues.append("ambiguous widget owner")
+            if w is not obj and identity(get(w, "/Parent")) != key:
+                entry.issues.append("widget parent mismatch")
+            by_widget[identity(w)] = entry
+
+    form = get(doc.root_object, "/AcroForm", {})
+    for ref in get(form, "/Fields", []):
+        visit(ref.get_object())
+    attached = set()
+    for n, page, widget in widgets(doc):
+        key = identity(widget)
+        row = by_widget.get(key)
+        if row is None:
+            row = register(str(get(widget, "/T", "")), widget, False)
+            if "/Parent" in widget:
+                row.issues.append("unlinked widget with a parent")
+        if key in attached:
+            row.issues.append("ambiguous widget page")
+        attached.add(key)
+        if "/P" in widget and identity(get(widget, "/P")) != identity(page):
+            row.issues.append("widget page mismatch")
+        if "/AA" in widget or "/AA" in row.raw:
+            row.issues.append("field uses actions")
+        row.widgets.append((n, widget))
+    for key in by_widget.keys()-attached:
+        by_widget[key].issues.append("widget absent from page annotations")
+    return fields
+
+
+def reconnect(writer, fields, selected):
+    orphans = [row for name, row in fields.items() if name in selected and row.recoverable]
+    if not orphans:
+        return
+    root = writer.root_object
+    if "/AcroForm" not in root:
+        root[Key("/AcroForm")] = writer._add_object(DictionaryObject())
+    form = root["/AcroForm"]
+    if "/Fields" not in form:
+        form[Key("/Fields")] = ArrayObject()
+    for row in orphans:
+        form["/Fields"].append(row.raw.indirect_reference)
+
+
+def snapshot(record):
+    return (get(record.raw, "/V"), tuple(widget.get("/AS") for _, widget in record.widgets))
+
+
+def verify(doc, changes, untouched):
+    fields = index(doc)
+    for name, expected in untouched.items():
+        if name not in fields or snapshot(fields[name]) != expected:
+            raise ValueError("unselected field changed: "+name)
+    for name, expected in changes.items():
+        record = fields.get(name)
+        if (not record or not record.linked or record.issues or not record.widgets
+                or get(record.raw, "/V") != expected):
+            raise ValueError("could not verify field "+name)
+        for number, widget in record.widgets:
+            if issue := visibility_issue(doc.pages[number-1], widget):
+                raise ValueError(f"{name}: {issue}")
+            normal = get(get(widget, "/AP", {}), "/N")
+            if record.kind == "/Btn":
+                selected = expected if expected in states(widget) else "/Off"
+                if widget.get("/AS") != selected:
+                    raise ValueError("button appearance mismatch: "+name)
+                normal = get(normal, selected)
+                if selected == "/Off":
+                    continue  # An unselected button can legitimately have a blank appearance.
+            if not hasattr(normal, "get_data"):
+                raise ValueError("missing appearance: "+name)
+            if expected and not normal.get_data().strip():
+                raise ValueError("empty appearance: "+name)

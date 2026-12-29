@@ -1,0 +1,217 @@
+"""End-to-end checks against the standalone PDF CLI."""
+from contextlib import chdir
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from PIL import Image, ImageChops
+import pypdfium2 as pdfium
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import (
+    ArrayObject, DecodedStreamObject, DictionaryObject, NameObject as Key, NumberObject, RectangleObject,
+    TextStringObject,
+)
+
+import samples
+
+SCRIPT = Path(__file__).resolve().parents[3] / "skills/pdf/scripts/pages.py"
+FONT = Path(os.environ["OFFICE_CJK_FONT"]).resolve() if os.getenv("OFFICE_CJK_FONT") else None
+
+
+def pages(*args, error=None):
+    result = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, encoding="utf-8", timeout=45)
+    if error:
+        assert result.returncode == 1 and error in result.stderr and "Traceback" not in result.stderr, result
+        assert not Path(args[-1]).exists()
+        return
+    assert result.returncode == 0, result
+    return [json.loads(line) for line in result.stdout.splitlines()]
+
+
+def render(path, index=0):
+    with pdfium.PdfDocument(path) as doc:
+        doc.init_forms()
+        return doc[index].render(scale=2).to_pil().convert("RGB")
+
+
+def write(name, value):
+    Path(name).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    return name
+
+
+def check_mark(path, original, rect):
+    with Image.open(path) as marked:
+        diff = ImageChops.difference(marked.convert("RGB"), original)
+    l, t, r, b = (round(p*2) for p in rect)
+    for x, y in [(l, t), (r, t), (l, b), (r, b)]:
+        assert diff.crop((x-2, y-2, x+3, y+3)).getbbox(), (x, y)
+
+
+class Applications(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        samples.application()
+        samples.registration()
+        samples.orientations()
+        cls.originals = {p: p.read_bytes() for p in Path(".").glob("*.pdf")}
+        cls.values = write("values.json", {"slot": "/PM", "site": "E"})
+
+    @classmethod
+    def tearDownClass(cls):
+        for path, data in cls.originals.items():
+            assert path.read_bytes() == data, path
+
+    def test_application(self):
+        layout, = pages("layout", "application.pdf", "--pages", "2")
+        box, = layout["rectangles"]
+        self.assertEqual(box, [70, 56, 216, 86])
+        self.assertEqual(layout["lines"], [[22, 108, 345, 108]])
+        self.assertEqual(next(w["box"][0] for w in layout["words"] if w["text"] == "Name"), 22)
+        name = "林小舟" if FONT else "Lin"
+        plan = write("entries.json", [dict(page=2, box=box, text=name, align=1, size=12)])
+        original = render("application.pdf", 1)
+        info, = pages("preview", "application.pdf", "plan", "--boxes", plan, "--pages", "2", "--dpi", "144")
+        self.assertNotIn(name, str(info))
+        self.assertEqual(info["boxes"][0]["box"], box)
+        self.assertEqual(list(Path("plan").iterdir()), [Path("plan/page-0002.png")])
+        check_mark("plan/page-0002.png", original, box)
+        pages("overlay", "application.pdf", plan, "named.pdf", *(["--font", FONT] if FONT else []))
+        pdf = PdfReader("named.pdf")
+        self.assertEqual(len(pdf.pages), 2)
+        self.assertIn(name, pdf.pages[1].extract_text())
+        self.assertEqual(pdf.pages[1].rotation, 90)
+        self.assertEqual(list(pdf.pages[1].cropbox), [24, 70, 324, 450])
+        self.assertIsNone(ImageChops.difference(render("application.pdf"), render("named.pdf")).getbbox())
+        ink = ImageChops.difference(original, render("named.pdf", 1))
+        l, t, r, b = ink.getbbox()
+        self.assertTrue(140 < l < r < 432 and 112 < t < b < 172, (l, t, r, b))
+        if FONT:
+            for x in (250, 274, 298):
+                self.assertIsNotNone(ink.crop((x+1, 116, x+23, 168)).getbbox())
+
+    def test_orientations(self):
+        layout = pages("layout", "orientations.pdf")
+        self.assertEqual([p["rectangles"] for p in layout], [[[70, 56, 216, 86]]] * 4)
+        entries = [dict(page=p["page"], box=p["rectangles"][0], text="Z") for p in layout]
+        pages("overlay", "orientations.pdf", write("turns.json", entries), "turns.pdf")
+        for i, page in enumerate(PdfReader("turns.pdf").pages):
+            self.assertEqual(page.rotation, i*90)
+            self.assertEqual(list(page["/Annots"][0].get_object()["/Rect"]), [50, 80, 60, 90])
+            ink = ImageChops.difference(render("orientations.pdf", i), render("turns.pdf", i))
+            l, t, r, b = ink.getbbox()
+            self.assertTrue(140 < l < r < 432 and 112 < t < b < 172, (i, l, t, r, b))
+
+    def test_widget_locations(self):
+        writer = PdfWriter(clone_from="registration.pdf")
+        page = writer.pages[0]
+        page.cropbox = RectangleObject([15, 20, 405, 265])
+        page.rotate(90)
+        writer.write("rotated.pdf")
+        original = render("rotated.pdf")
+        preview, = pages("preview", "rotated.pdf", "marks", "--pages", "1", "--dpi", "144")
+        self.assertNotIn("KEEP-007", str(preview))
+        self.assertEqual([b["field"] for b in preview["boxes"]], ["slot", "slot", "site", "serial"])
+        self.assertEqual([b["options"] for b in preview["boxes"][:2]], [["/AM"], ["/PM"]])
+        for mark, box in zip(preview["boxes"], [[174, 100, 192, 118], [174, 190, 192, 208],
+                                                 [122, 100, 148, 250], [71, 100, 97, 250]], strict=True):
+            self.assertEqual(mark["box"], box)
+            check_mark("marks/page-0001.png", original, box)
+
+    def test_registration(self):
+        pages("fill", "registration.pdf", self.values, "edit.pdf")
+        pages("fill", "registration.pdf", self.values, "print.pdf", "--flatten")
+        edit, flat = PdfReader("edit.pdf"), PdfReader("print.pdf")
+        fields = edit.get_fields()
+        self.assertEqual({n: f["/V"] for n, f in fields.items()},
+                         {"slot": "/PM", "site": "E", "serial": "KEEP-007"})
+        am, pm, site, serial, link = [a.get_object() for a in edit.pages[0]["/Annots"]]
+        self.assertEqual([am["/AS"], pm["/AS"]], ["/Off", "/PM"])
+        self.assertEqual(list(site["/I"]), [1])
+        self.assertIn(b"East Wing", site["/AP"]["/N"].get_data())
+        old_serial = PdfReader("registration.pdf").pages[0]["/Annots"][3].get_object()
+        self.assertEqual(serial["/AP"]["/N"].get_data(), old_serial["/AP"]["/N"].get_data())
+        self.assertNotIn("/AcroForm", flat.root_object)
+        remaining, = flat.pages[0]["/Annots"]
+        self.assertEqual(remaining.get_object()["/A"]["/URI"], link["/A"]["/URI"])
+        for text in ("East Wing", "KEEP-007"):
+            self.assertIn(text, flat.pages[0].extract_text())
+        for path in ("edit.pdf", "print.pdf"):
+            marked = render(path).convert("L")
+            self.assertGreater(marked.getpixel((248, 154)), 150, path)
+            self.assertLess(marked.getpixel((428, 154)), 80, path)
+            for top in (224, 326):
+                self.assertLess(marked.crop((238, top+6, 350, top+46)).getextrema()[0], 80, path)
+
+    def test_refusals(self):
+        for kind in ("ambiguous", "hidden", "empty"):
+            with self.subTest(kind=kind):
+                writer = PdfWriter(clone_from="registration.pdf")
+                widgets = [ref.get_object() for ref in writer.pages[0]["/Annots"]]
+                if kind == "ambiguous":
+                    widgets[3][Key("/T")] = TextStringObject("site")
+                elif kind == "hidden":
+                    widgets[2][Key("/F")] = NumberObject(2)
+                else:
+                    normal = widgets[1]["/AP"]["/N"]
+                    empty = DecodedStreamObject()
+                    empty[Key("/BBox")] = normal["/PM"]["/BBox"]
+                    empty.set_data(b"")
+                    normal[Key("/PM")] = writer._add_object(empty)
+                writer.write(kind+".pdf")
+                pages("fill", kind+".pdf", self.values, kind+"-out.pdf", error=kind)
+
+    def test_cropped_widget(self):
+        writer = PdfWriter(clone_from="registration.pdf")
+        writer.pages[0].cropbox = RectangleObject([0, 120, 420, 280])
+        writer.write("cropped.pdf")
+        result, = pages("preview", "cropped.pdf", "cropped-marks", "--pages", "1")
+        self.assertEqual([b["field"] for b in result["boxes"]], ["slot", "slot", "site"])
+        self.assertEqual(result["skipped"][0]["field"], "serial")
+        pages("fill", "cropped.pdf", write("serial.json", {"serial": "NEW"}), "invisible.pdf", error="outside")
+        pages("fill", "cropped.pdf", self.values, "visible.pdf")
+        pages("fill", "cropped.pdf", self.values, "--flatten", "cut.pdf", error="outside")
+
+    def test_shared_contents(self):
+        for action in ("overlay", "fill"):
+            with self.subTest(action=action):
+                source = "application.pdf" if action == "overlay" else "registration.pdf"
+                writer = PdfWriter(clone_from=source)
+                page = writer.pages[0]
+                other = writer.add_blank_page(width=page.mediabox.width, height=page.mediabox.height)
+                contents = page.raw_get("/Contents")
+                if action == "fill":
+                    contents = writer._add_object(ArrayObject([contents]))
+                page[Key("/Contents")] = other[Key("/Contents")] = contents
+                other[Key("/Resources")] = page.raw_get("/Resources")
+                src, dst = action+"-shared.pdf", action+"-only.pdf"
+                writer.write(src)
+                if action == "overlay":
+                    plan = write("one.json", [dict(page=1, box=[40, 70, 180, 90], text="One page")])
+                    pages(action, src, plan, dst)
+                    self.assertIn("One page", PdfReader(dst).pages[0].extract_text())
+                else:
+                    pages(action, src, self.values, dst, "--flatten")
+                    self.assertIn("East Wing", PdfReader(dst).pages[0].extract_text())
+                last = len(writer.pages)-1
+                self.assertIsNone(ImageChops.difference(render(src, last), render(dst, last)).getbbox())
+
+    def test_certification_marker(self):
+        for source in ("application", "registration"):
+            writer = PdfWriter(clone_from=source+".pdf")
+            signature = DictionaryObject({Key("/Type"): Key("/Sig")})
+            writer.root_object[Key("/Perms")] = DictionaryObject({Key("/DocMDP"): writer._add_object(signature)})
+            writer.write(source+"-cert.pdf")
+        box = write("cert.json", [dict(page=2, box=[70, 56, 216, 86], text="Z")])
+        for args in [("overlay", "application-cert.pdf", box), ("assemble", "application-cert.pdf", "-o"),
+                     ("fill", "registration-cert.pdf", self.values)]:
+            with self.subTest(action=args[0]):
+                pages(*args, args[0]+"-out.pdf", error="signature")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp, chdir(tmp):
+        unittest.main()

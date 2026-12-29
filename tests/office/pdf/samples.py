@@ -1,0 +1,66 @@
+"""Fictitious applications. Keep scoring and user entries out of the source documents."""
+from io import BytesIO
+
+from pypdf import PdfWriter
+from pypdf.generic import NameObject as Key, RectangleObject
+from reportlab.pdfgen.canvas import Canvas
+
+
+def application():
+    data = BytesIO()
+    c = Canvas(data, pagesize=(360, 480), invariant=1)
+    c.drawString(40, 430, "Unchanged cover")
+    c.showPage()
+    c.translate(324, 70)
+    c.rotate(90)
+    c.drawString(22, 267, "Community workshop / Application")
+    c.drawString(22, 225, "Name")
+    c.rect(70, 214, 146, 30)
+    c.drawString(235, 225, "A-36")
+    c.line(22, 192, 345, 192)
+    c.drawString(22, 160, "Keep this note.")
+    c.showPage()
+    c.save()
+    writer = PdfWriter(clone_from=data)
+    page = writer.pages[1]
+    page.cropbox = RectangleObject([24, 70, 324, 450])
+    page.rotate(90)
+    writer.write("application.pdf")
+
+
+def registration():
+    c = Canvas("registration.pdf", pagesize=(420, 280), invariant=1)
+    c.drawString(24, 248, "Workshop application / Registration")
+    f = c.acroForm
+    c.drawString(24, 200, "Session")
+    for i, value in enumerate(["AM", "PM"]):
+        f.radio(name="slot", value=value, selected=i == 0, x=115+90*i, y=194, size=18)
+        c.drawString(138+90*i, 198, value)
+    c.drawString(24, 150, "Location")
+    f.choice(name="site", options=[("West Hall", "W"), ("East Wing", "E")], value="W",
+             x=115, y=142, width=150, height=26)
+    c.drawString(24, 99, "Ref")
+    f.textfield(name="serial", value="KEEP-007", x=115, y=91, width=150, height=26)
+    c.linkURL("https://example.org/", (24, 26, 155, 45), relative=0)
+    # Only the footer uses this transform. Widget rectangles are in page space.
+    c.translate(18, 12)
+    c.drawString(6, 20, "Terms and conditions")
+    c.showPage()
+    c.save()
+
+
+def orientations():
+    data = BytesIO()
+    c = Canvas(data, pagesize=(360, 480), invariant=1)
+    for rect in [(94, 364, 146, 30), (80, 140, 30, 146),
+                 (108, 126, 146, 30), (238, 234, 30, 146)]:
+        c.rect(*rect)
+        c.linkURL("https://example.org/", (50, 80, 60, 90))
+        c.showPage()
+    c.save()
+    writer = PdfWriter(clone_from=data)
+    for i, page in enumerate(writer.pages):
+        page.rotate(i*90)
+        page[Key("/MediaBox")] = RectangleObject([-15, -10, 365, 490])
+        page.cropbox = RectangleObject([24, 70, 324, 450])
+    writer.write("orientations.pdf")

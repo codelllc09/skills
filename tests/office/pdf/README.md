@@ -1,0 +1,36 @@
+# PDF 首轮
+
+2026-12-29 · 基线脚本 Git blob 为 `pages.py` ce08a09、`forms.py` 240737a、`typeset.py` f97b043。Node 22.23.4、uv 0.12.10、Python 3.14.7，依赖按技能锁文件。四题均保留原件。
+
+| 题号与输入 | 指令及验收 | 基线 | 修复后 |
+|---|---|---|---|
+| P1 · al_0_0 | 只填主申请人姓、名、邮箱、带前导零的邮编，联名区不变 | 4/4 | 4/4 |
+| P2 · al_7_0 | 中文填名、姓、单位、职务，保留中间名空栏和下划线 | 4/4 | 4/4 |
+| P3 · 虚构申请表 | 标出第 2 页姓名框，居中填林小舟。保留封面、裁切、旋转和邻字 | 无标框命令。90° 页框顶实为 56 pt，报告 44 pt，字压线 | 框顶 56 pt，三字完整，框外零变化 |
+| P4 · 虚构报名表 | 上午改下午，地点导出值 E 显示 East Wing。核对可编辑版与打印版，保留编号和链接 | 交互版正确，打印版右移 18 pt、上移 12 pt | 两版均选下午，标名正确，打印版无表单 |
+
+[自建题](samples.py)由测试临时生成。P4 在 Poppler 26.08.0、144 dpi 下两版差异从 40,066 像素降到 0。单字段复现两次，移除页尾平移后归零。PDFium 另验选中圆心及文字区域。
+
+- 额外回归覆盖四种方向和共享内容流。原先只填一页却在另一页出现相同文字，现邻页像素不变。
+- 反例单计。同名冲突始终拒绝。新增拦截隐藏、裁切、空选中外观及仅带目录认证标记的写入。
+
+## 复跑
+
+仓库根目录运行。`OFFICE_CJK_FONT` 指向可嵌入中文 TTF，实测用 Droid Sans Fallback。未设置时 P3 仅测拉丁字母，P2 要求补字体。
+
+```bash
+flock -s . env OFFICE_TESTS=1 node --test --test-name-pattern='^(pdf |standalone skills )' tests/office.test.mjs
+flock -s . env OFFICE_TESTS=1 node --test tests/office/pdf/forms.test.mjs
+```
+
+P1、P2 取自 [FormGym 541d276](https://github.com/mtoles/FormGym/tree/541d2761326d9738dc82444d8ebffba49aa4b0b4)。[MIT 许可](https://github.com/mtoles/FormGym/blob/541d2761326d9738dc82444d8ebffba49aa4b0b4/LICENSE.md)适用于软件和文档，原表权利另计。只在仓外私有目录按题取 `pngs/$id.png`、`annotations/$id.json`、`targets/${id}_targets.json`，用后清理。
+
+```bash
+id=al_0_0  # 或 al_7_0，D 指向上述目录
+uv run --isolated --frozen --no-build --no-python-downloads --project skills/pdf \
+  python -B tests/office/pdf/public_case.py "$D" "$id"
+```
+
+原图按 144 dpi 封成单页 PDF，用虚构资料和看空表估出的框回放。生成后才读评分标注，按[论文 §6.2](https://aclanthology.org/2026.eacl-long.175.pdf)检查原文与文字中心，另验框内有墨迹、框外不变。仅抽测图像放置，未测自动找框、全表或扫描分支。
+
+本机 Poppler 26.05.0 渲染未嵌入的 Helvetica 时出现方框，已用系统版和 PDFium 交叉查看。签名仅测合成标记，桌面阅读器重存和纸质打印待验。

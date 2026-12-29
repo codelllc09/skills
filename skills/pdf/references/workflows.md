@@ -1,0 +1,52 @@
+# 进阶处理
+
+## 扫描件
+
+先看方向、语言和文字层。仅提字时按需加载 OCR，`D` 指向本地语言数据目录，须含所选的 `.traineddata` 文件。
+
+```bash
+uv run --isolated --frozen --no-build --no-python-downloads --extra ocr --project "$S" \
+  python -X utf8 "$S/scripts/pages.py" ocr scan.pdf --pages 2 --lang chi_sim+eng --tessdata "$D"
+```
+
+- 默认 `--layout page`。单行用 `line`，整块正文用 `block`，零散标签用 `sparse`。小字或误识可调整 `--dpi`。逐项对照原图核实金额、日期和编号，置信度只作提示。
+- 输出为逐页 JSON。要生成可搜索的副本，可另用 OCRmyPDF 17 及匹配的本地语言包，如 `ocrmypdf --jobs 1 --mode skip -l chi_sim+eng scan.pdf searchable.pdf`。已有文字的页面会跳过，图文混合页另查。
+
+## 标框预览
+
+```bash
+"${pdf[@]}" preview form.pdf "$T/widgets" --pages 1 --dpi 144
+"${pdf[@]}" preview sheet.pdf "$T/marks" --boxes "$T/boxes.json" --pages 2
+```
+
+- 输出到新目录。每页 PNG 的编号对应 JSON 中的 `id`。交互表单按 `field` 和 `options` 辨认控件，`skipped` 列出隐藏或被裁切的控件。
+- 静态页用 `layout` 或渲染图估框。144 dpi 下像素坐标除以 2 得 pt。可先只写 `[{"page":2,"box":[70,56,216,86]}]`，确认后再加 `text`。预览保留原页已有内容，不检查文字是否放得下。
+
+## 交互字段
+
+- `widgets` 逐项列出页码、PDF 原始坐标 `rect` 和可选状态。通常以左下角为原点，勿直接当作叠字坐标。单选按控件匹配状态，下拉框按 `labels` 显示名找到导出值。
+- `linked=false` 且 `recoverable=true` 表示独立控件缺少字段索引。`fill` 仅在副本重新关联。重名、父子关系冲突或页码不符时先核实，不覆盖原件。
+- 分格文字、单选和下拉框填好后渲染目标页，检查每格、选中状态和显示名。打印稿同时检查静态外观。
+
+## 创建和定位
+
+ReportLab 用 pt，原点在左下。长文用 `SimpleDocTemplate`、`Paragraph` 和 `Table(repeatRows=1)`。中文用允许嵌入、有相应字形的 TrueType 字体，段落设 `wordWrap="CJK"`，先转义标记符号。
+
+```python
+from reportlab.pdfgen import canvas
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+pdfmetrics.registerFont(TTFont("Body", "body.ttf"))
+c = canvas.Canvas("report.pdf", pagesize=A4)
+c.setFont("Body", 14)
+c.drawString(54, A4[1] - 72, "交付明细")
+c.showPage()
+c.save()
+```
+
+- `layout`、`preview` 和 `overlay` 均从裁切旋转后的可见页左上角量取 `[左,上,右,下]`。叠字保留原页方向。`align` 取 0 左、1 中、2 右，`size` 为磅值。框重叠、越界、字形缺失或文字放不下时调整定位。首次使用字体要看渲染。
+- 交互表单的 `--font` 重建普通单行字段的显示外观。继续编辑时字形取决于阅读器。`--flatten` 把当前外观写到页面并删除表单控件，保留可编辑原件。
+- 无框表格先用 pdfplumber 裁区域，试 `extract_tables({"vertical_strategy":"text","horizontal_strategy":"text"})`，核对跨页和合计。
+- 图片用 `PdfReader` 的 `page.images`，以页码和序号命名。水印按原页尺寸制作透明叠层，`page.merge_page(overlay)` 前核对旋转和裁切框。
+- 授权密码通过安全输入传给 `PdfReader`。加密输出可用 `writer.encrypt(password, algorithm="AES-256")`，用授权密码重开。

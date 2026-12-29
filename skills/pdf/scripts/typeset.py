@@ -1,0 +1,224 @@
+"""Typeset single-line entries with measured TrueType glyphs and native PDF appearances."""
+from io import BytesIO
+from itertools import groupby
+import math
+from pathlib import Path
+
+from pypdf import PdfReader
+from pypdf.generic import (
+    ArrayObject, DecodedStreamObject, DictionaryObject, NameObject as Key, NumberObject, RectangleObject,
+    TextStringObject,
+)
+from forms import get, inherited, states, visibility_issue
+from placement import entries_by_page, sheet
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont, TTFError
+from reportlab.pdfgen.canvas import Canvas
+
+
+def font_name(path):
+    if path is None:
+        return "Helvetica"
+    try:
+        pdfmetrics.registerFont(TTFont("Entry", str(Path(path).resolve(strict=True))))
+    except TTFError as exc:
+        raise ValueError("expected an embeddable TrueType font") from exc
+    return "Entry"
+
+
+def put_text(canvas, font, text, rect, align=0, requested=None):
+    x, y, w, h = rect
+    if not isinstance(text, str) or any(ord(c) < 32 for c in text):
+        raise ValueError("expected single-line text")
+    if not text:
+        return
+    glyphs = pdfmetrics.getFont(font).face.charToGlyph if font != "Helvetica" else {}
+
+    def face(c):
+        if glyphs.get(ord(c)):
+            return font
+        if 32 <= ord(c) <= 126:
+            return "Helvetica"
+        raise ValueError("use --font with a TrueType font covering all non-ASCII characters")
+
+    spans = [(name, "".join(chars)) for name, chars in groupby(text, key=face)]
+    metrics = [pdfmetrics.getAscentDescent(name, 1) for name in {n for n, _ in spans}]
+    ascent, descent = max(m[0] for m in metrics), min(m[1] for m in metrics)
+    length = sum(pdfmetrics.stringWidth(s, name, 1) for name, s in spans)
+    if length <= 0 or ascent <= descent:
+        raise ValueError("cannot measure entry")
+    limit = min((w-4)/length, (h-4)/(ascent-descent))
+    size = min(limit, 12) if requested is None else float(requested)
+    if not math.isfinite(size) or size < 7 or size > limit+1e-6:
+        raise ValueError("entry would overflow or require type smaller than 7 pt")
+    if align not in (0, 1, 2):
+        raise ValueError("unsupported alignment")
+    x += 2 + (w-4-length*size) * (align/2)
+    y += (h - (ascent+descent)*size)/2
+    canvas.setFillColorRGB(0, 0, 0)
+    line = canvas.beginText(x, y)
+    for name, value in spans:
+        line.setFont(name, size)
+        line.textOut(value)
+    canvas.drawText(line)
+
+
+def set_color(canvas, color, fill):
+    if not color:
+        return False
+    if len(color) == 1:
+        canvas.setFillGray(*color) if fill else canvas.setStrokeGray(*color)
+    elif len(color) == 3:
+        canvas.setFillColorRGB(*color) if fill else canvas.setStrokeColorRGB(*color)
+    elif len(color) == 4:
+        canvas.setFillColorCMYK(*color) if fill else canvas.setStrokeColorCMYK(*color)
+    else:
+        raise ValueError("invalid widget color")
+    return True
+
+
+def appearance(writer, widget, font, text, align, comb=0):
+    x, y, right, top = map(float, widget["/Rect"])
+    w, h = right-x, top-y
+    style = widget.get("/MK", DictionaryObject()).get_object()
+    if w <= 0 or h <= 0 or style.get("/R", 0) % 360:
+        raise ValueError("unsupported field rectangle or rotation")
+    buffer = BytesIO()
+    canvas = Canvas(buffer, pagesize=(w, h))
+    fill = set_color(canvas, style.get("/BG"), True)
+    stroke = set_color(canvas, style.get("/BC"), False)
+    if fill or stroke:
+        canvas.rect(0.5, 0.5, w-1, h-1, fill=int(fill), stroke=int(stroke))
+    canvas.addLiteral("/Tx BMC")
+    if comb:
+        if comb < len(text) or comb <= 0 or align not in (0, 1, 2):
+            raise ValueError("invalid comb length or alignment")
+        offset = (comb-len(text))*align//2
+        for i, ch in enumerate(text, offset):
+            put_text(canvas, font, ch, (i*w/comb, 0, w/comb, h), 1)
+    else:
+        put_text(canvas, font, text, (0, 0, w, h), align)
+    canvas.addLiteral("EMC")
+    normal = form_stream(writer, canvas, buffer, w, h)
+    widget[Key("/AP")] = DictionaryObject({Key("/N"): writer._add_object(normal)})
+
+
+def form_stream(writer, canvas, buffer, w, h):
+    canvas.showPage()
+    canvas.save()
+    page = PdfReader(buffer).pages[0]
+    stream = DecodedStreamObject()
+    stream.set_data(page.get_contents().get_data())
+    stream[Key("/Type")] = Key("/XObject")
+    stream[Key("/Subtype")] = Key("/Form")
+    stream[Key("/BBox")] = RectangleObject([0, 0, w, h])
+    stream[Key("/Resources")] = page["/Resources"].clone(writer)
+    return stream
+
+
+def custom_fields(writer, fields, updates, path):
+    font = font_name(path)
+    for name, value in updates.items():
+        record = fields[name]
+        field = record.raw
+        if record.kind == "/Btn":
+            if record.flags & 65536:
+                raise ValueError("push buttons are not input fields")
+            if record.flags & 32768 and not record.flags & 33554432 and sum(
+                    value in states(w) for _, w in record.widgets) > 1:
+                raise ValueError("ambiguous radio button")
+            field[Key("/V")] = Key(value)
+            for _, widget in record.widgets:
+                state = value if value in states(widget) else "/Off"
+                if state not in widget["/AP"]["/N"]:
+                    raise ValueError("missing button appearance")
+                widget[Key("/AS")] = Key(state)
+            continue
+        comb = 0
+        if record.kind == "/Tx":
+            if record.flags & (4096 | 8192 | 1048576 | 33554432):
+                raise ValueError("custom font applies only to ordinary single-line fields")
+            if record.flags & 16777216:
+                comb = int(inherited(field, "/MaxLen", 0))
+                if comb <= 0:
+                    raise ValueError("comb field has no valid maximum length")
+        else:
+            field[Key("/I")] = ArrayObject([NumberObject(list(record.labels).index(value))])
+        field[Key("/V")] = TextStringObject(value)
+        for _, widget in record.widgets:
+            appearance(writer, widget, font, record.labels.get(value, value), inherited(widget, "/Q", 0), comb)
+    writer.set_need_appearances_writer(False)
+
+
+def paint(writer, page, layers):
+    """Append Form XObjects without replacing streams or resources shared by other pages."""
+    resources = DictionaryObject(get(page, "/Resources", {}))
+    objects = DictionaryObject(get(resources, "/XObject", {}))
+    resources[Key("/XObject")] = objects
+    page[Key("/Resources")] = resources
+    commands = []
+    for i, (layer, matrix) in enumerate(layers):
+        name = f"/Entry{i}"
+        while name in objects:
+            name += "_"
+        objects[Key(name)] = writer._add_object(layer)
+        transform = " ".join(f"{v:.8f}" for v in matrix)
+        commands.append(f"q {transform} cm {name} Do Q")
+
+    # Restore the initial graphics state before painting. Footer transforms
+    # and clipping paths at the end of the original page must not carry over.
+    contents = ArrayObject()
+    original = get(page, "/Contents")
+    if original is not None:
+        start = DecodedStreamObject()
+        start.set_data(b"q\n")
+        contents.append(writer._add_object(start))
+        contents.extend(original if isinstance(original, list) else [page.raw_get("/Contents")])
+        commands.insert(0, "Q")
+    end = DecodedStreamObject()
+    end.set_data(("\n" + "\n".join(commands) + "\n").encode("ascii"))
+    contents.append(writer._add_object(end))
+    page[Key("/Contents")] = contents
+
+
+def flatten(writer):
+    """Paint each widget's selected appearance at its rectangle, then remove only widgets."""
+    for page in writer.pages:
+        layers = []
+        for ref in get(page, "/Annots", []):
+            widget = ref.get_object()
+            if widget.get("/Subtype") != "/Widget":
+                continue
+            if issue := visibility_issue(page, widget):
+                raise ValueError(issue+"; review before printing")
+            normal = widget["/AP"]["/N"]
+            if not hasattr(normal, "get_data"):
+                normal = normal[widget.get("/AS", "/Off")]
+            if list(normal.get("/Matrix", [1, 0, 0, 1, 0, 0])) != [1, 0, 0, 1, 0, 0]:
+                raise ValueError("transformed appearance requires a form editor")
+            x, y, r, t = map(float, widget["/Rect"])
+            u, v, a, b = map(float, normal["/BBox"])
+            if a <= u or b <= v or r <= x or t <= y:
+                raise ValueError("invalid appearance rectangle")
+            sx, sy = (r-x)/(a-u), (t-y)/(b-v)
+            layers.append((normal, (sx, 0, 0, sy, x-u*sx, y-v*sy)))
+        if layers:
+            paint(writer, page, layers)
+    writer.remove_annotations(subtypes="/Widget")
+    writer.root_object.pop("/AcroForm", None)
+
+
+def overlay(writer, items, path):
+    """Use cropped, displayed page coordinates, in points from the top left."""
+    font = font_name(path)
+    for number, entries in entries_by_page(writer, items).items():
+        page = writer.pages[number-1]
+        width, height, matrix = sheet(page)
+        buffer = BytesIO()
+        canvas = Canvas(buffer, pagesize=(width, height))
+        for entry in entries:
+            l, top, r, bottom = map(float, entry["box"])
+            put_text(canvas, font, entry["text"], (l, height-bottom, r-l, bottom-top),
+                     entry.get("align", 0), entry.get("size"))
+        layer = form_stream(writer, canvas, buffer, width, height)
+        paint(writer, page, [(layer, matrix)])
