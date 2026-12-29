@@ -49,6 +49,19 @@ def registration():
     c.save()
 
 
+def instructions():
+    c = Canvas("notes.pdf", pagesize=(360, 300), invariant=1)
+    c.drawString(20, 266, "Workshop / Special instructions")
+    c.drawString(20, 198, "Notes")
+    c.drawString(20, 90, "ID")
+    c.acroForm.textfield(name="notes", x=93, y=150, width=230, height=64, maxlen=1800,
+                         value="Keep dry.", fontSize=12, fieldFlags="multiline")
+    c.acroForm.textfield(name="code", x=93, y=82, width=150, height=24, value="KEEP-22")
+    c.linkURL("https://example.org/", (20, 33, 95, 54))
+    c.showPage()
+    c.save()
+
+
 def workshops(path, *, paired=True, multiple=False):
     c = Canvas(path, pagesize=(350, 280), invariant=1)
     c.drawString(25, 223, "Conference schedule")

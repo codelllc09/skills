@@ -95,6 +95,7 @@ class Applications(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         samples.application()
+        samples.instructions()
         samples.registration()
         samples.subscription()
         samples.badges()
@@ -509,6 +510,68 @@ class Applications(unittest.TestCase):
         gray = render("correct-list.pdf").convert("L")
         self.assertLess(gray.getpixel((520, 244)), 115)
         self.assertGreater(gray.getpixel((520, 214)), 160)
+
+    def test_multiline(self):
+        info, = pages("inspect", "notes.pdf")
+        self.assertTrue(info["fields"]["notes"]["multiline"])
+        self.assertFalse(info["fields"]["code"]["multiline"])
+        for name, text in [
+            ("words", "Wrap the sample securely and label each page with the project code.\n"
+                      "Deliver to room A36 by 15:00."),
+            ("mixed", "第一天讲解制图规范，核对编号 A36。\n第二天实地记录并提交样稿。" if FONT else "Code 17\nKeep dry."),
+        ]:
+            with self.subTest(name=name):
+                args = ["fill", "notes.pdf", write("notes.json", {"notes": text})]
+                if not text.isascii():
+                    args.extend(["--font", FONT])
+                edit, static = name+"-notes.pdf", name+"-print.pdf"
+                pages(*args, "--final", edit)
+                pages(*args, "--flatten", static)
+                doc = PdfReader(edit)
+                self.assertEqual(doc.get_fields()["notes"]["/V"], text)
+                self.assertEqual(doc.get_fields()["code"]["/V"], "KEEP-22")
+                field = doc.pages[0]["/Annots"][0].get_object()
+                lines = doc.pages[0].extract_xform_text(field["/AP"]["/N"]).splitlines()
+                self.assertEqual("".join("".join(lines).split()), "".join(text.split()))
+                if name == "words":
+                    self.assertGreaterEqual(len(lines), 3)
+                    self.assertEqual(lines[-1], "Deliver to room A36 by 15:00.")
+                flat = PdfReader(static).pages[0]
+                self.assertEqual(flat["/Annots"][0].get_object()["/A"]["/URI"], "https://example.org/")
+                self.assertIn("".join(text.split()), "".join(flat.extract_text().split()))
+                for view in [render] + ([print_view] if PRINT else []):
+                    for path in (edit, static):
+                        box = view(path).crop((186, 172, 646, 300)).convert("L")
+                        self.assertGreater(box.crop((454, 5, 457, 123)).getextrema()[0], 155)
+                        self.assertLess(box.crop((8, 9, 180, 31)).getextrema()[0], 90)
+                        self.assertLess(box.crop((8, 34, 200, 95)).getextrema()[0], 90)
+
+    def test_multiline_breaks(self):
+        text = "Code 17\r\n\r\nKeep dry.\nLast line."
+        args = ["fill", "notes.pdf", write("breaks.json", {"notes": text})]
+        pages(*args, "--proof", "breaks", "breaks.pdf")
+        check_proof("breaks", "breaks.pdf", 1)
+        self.assertEqual(PdfReader("breaks.pdf").get_fields()["notes"]["/V"], text)
+        box = render("breaks.pdf").crop((186, 172, 646, 300)).convert("L")
+        ink = [box.crop((8, y, 210, y+21)).getextrema()[0] < 90 for y in (10, 38, 65, 92)]
+        self.assertEqual(ink, [True, False, True, True])
+        pages("fill", "notes.pdf", write("no-lines.json", {"code": "A\nB"}), "bad-break.pdf",
+              error="single-line")
+
+    def test_multiline_tail(self):
+        prefix = ("Bring a copy of the form and label the draft with a project number. "
+                  + "Inspect all pages in order. "*5 + "Leave the file at the desk. FINAL ")
+        for suffix in ("8249", "8240"):
+            plan = write("tail.json", {"notes": prefix+suffix})
+            pages("fill", "notes.pdf", plan, "--flatten", suffix+".pdf")
+        for view in [render] + ([print_view] if PRINT else []):
+            delta = ImageChops.difference(view("8249.pdf"), view("8240.pdf")).getbbox()
+            self.assertIsNotNone(delta)
+            x, y, r, b = delta
+            self.assertTrue(190 < x < r < 642 and 230 < y < b < 296, delta)
+        for flag in ([], ["--final"], ["--flatten"]):
+            pages("fill", "notes.pdf", write("long.json", {"notes": "W"*1200}), *flag,
+                  "cut-tail.pdf", error="overflow")
 
     def test_list_placeholders(self):
         samples.workshops("placeholder.pdf")

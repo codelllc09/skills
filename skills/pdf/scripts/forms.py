@@ -173,6 +173,8 @@ class Field:
         if self.kind == "/Ch":
             info["listbox"] = self.listbox
             info["multi_select"] = self.listbox and bool(self.flags & 2097152)
+        if self.kind == "/Tx":
+            info["multiline"] = bool(self.flags & 4096)
         return info
 
 

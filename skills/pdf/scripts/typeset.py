@@ -1,4 +1,4 @@
-"""Typeset single-line entries with measured TrueType glyphs and native PDF appearances."""
+"""Typeset measured text and native PDF appearances."""
 from io import BytesIO
 from itertools import groupby
 import math
@@ -28,13 +28,8 @@ def font_name(path):
     return "Entry"
 
 
-def put_text(canvas, font, text, rect, align=0, requested=None, *, selected=False):
+def character_font(font):
     from reportlab.pdfbase import pdfmetrics
-    x, y, w, h = rect
-    if not isinstance(text, str) or any(ord(c) < 32 for c in text):
-        raise ValueError("expected single-line text")
-    if not text:
-        return
     glyphs = pdfmetrics.getFont(font).face.charToGlyph if font != "Helvetica" else {}
 
     def face(c):
@@ -44,19 +39,29 @@ def put_text(canvas, font, text, rect, align=0, requested=None, *, selected=Fals
             return "Helvetica"
         raise ValueError("use --font with a TrueType font covering all non-ASCII characters")
 
-    spans = [(name, "".join(chars)) for name, chars in groupby(text, key=face)]
+    return face
+
+
+def put_text(canvas, font, text, rect, align=0, requested=None, *, selected=False, inset=2):
+    from reportlab.pdfbase import pdfmetrics
+    x, y, w, h = rect
+    if not isinstance(text, str) or any(ord(c) < 32 for c in text):
+        raise ValueError("expected single-line text")
+    if not text:
+        return
+    spans = [(name, "".join(chars)) for name, chars in groupby(text, key=character_font(font))]
     metrics = [pdfmetrics.getAscentDescent(name, 1) for name in {n for n, _ in spans}]
     ascent, descent = max(m[0] for m in metrics), min(m[1] for m in metrics)
     length = sum(pdfmetrics.stringWidth(s, name, 1) for name, s in spans)
     if length <= 0 or ascent <= descent:
         raise ValueError("cannot measure entry")
-    limit = min((w-4)/length, (h-4)/(ascent-descent))
+    limit = min((w-2*inset)/length, (h-2*inset)/(ascent-descent))
     size = min(limit, 12) if requested is None else float(requested)
     if not math.isfinite(size) or size < 7 or size > limit+1e-6:
         raise ValueError("entry would overflow or require type smaller than 7 pt")
     if align not in (0, 1, 2):
         raise ValueError("unsupported alignment")
-    x += 2 + (w-4-length*size) * (align/2)
+    x += inset + (w-2*inset-length*size) * (align/2)
     y += (h - (ascent+descent)*size)/2
     ink = int(selected)
     canvas.setFillColorRGB(ink, ink, ink)
@@ -65,6 +70,63 @@ def put_text(canvas, font, text, rect, align=0, requested=None, *, selected=Fals
         line.setFont(name, size)
         line.textOut(value)
     canvas.drawText(line)
+
+
+def wrapped_lines(text, widths, room, capacity):
+    """Prefer word and CJK breaks. Only split a long token when it cannot fit."""
+    from unicodedata import east_asian_width
+    lines = []
+    for paragraph in text.split("\n"):
+        if not paragraph:
+            lines.append("")
+        start = 0
+        while start < len(paragraph):
+            if len(lines) >= capacity:
+                return None
+            end = split = start
+            used = 0
+            while end < len(paragraph) and used+widths[paragraph[end]] <= room:
+                ch = paragraph[end]
+                used += widths[ch]
+                end += 1
+                if end == len(paragraph):
+                    break
+                following = paragraph[end]
+                wide = east_asian_width(ch) in "WF" or east_asian_width(following) in "WF"
+                if ch.isspace() or (wide and ch not in "（【《“‘" and following not in "，。、；：！？）】》”’"):
+                    split = end
+            if end == start:
+                return None
+            if end < len(paragraph) and not paragraph[end].isspace() and split > start:
+                end = split
+            lines.append(paragraph[start:end].rstrip())
+            start = end
+            while start < len(paragraph) and paragraph[start] == " ":
+                start += 1
+    return lines if len(lines) <= capacity else None
+
+
+def put_multiline(canvas, font, text, w, h, align):
+    from reportlab.pdfbase import pdfmetrics
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if any(ord(c) < 32 and c != "\n" for c in text):
+        raise ValueError("use plain text with line breaks in multiline fields")
+    if not text.strip():
+        return
+    face = character_font(font)
+    faces = {c: face(c) for c in set(text)-{"\n"}}
+    widths = {c: pdfmetrics.stringWidth(c, name, 1) for c, name in faces.items()}
+    metrics = [pdfmetrics.getAscentDescent(name, 1) for name in set(faces.values())]
+    pitch = max(1.25, max(m[0] for m in metrics)-min(m[1] for m in metrics)+0.15)
+    for half_points in range(24, 13, -1):
+        size = half_points/2
+        leading = pitch*size
+        lines = wrapped_lines(text, widths, (w-8)/size, int((h-8)/leading))
+        if lines is not None:
+            for i, line in enumerate(lines, 1):
+                put_text(canvas, font, line, (4, h-4-i*leading, w-8, leading), align, size, inset=0)
+            return
+    raise ValueError("multiline entry would overflow at 7 pt")
 
 
 def set_color(canvas, color, fill):
@@ -112,6 +174,8 @@ def appearance(writer, widget, font, text, align, comb=0, *, rows=None):
                 canvas.setFillColorRGB(0.12, 0.29, 0.52)
                 canvas.rect(*rect, fill=1, stroke=0)
             put_text(canvas, font, label, rect, align, selected=selected)
+    elif inherited(widget, "/FT") == "/Tx" and int(inherited(widget, "/Ff", 0)) & 4096:
+        put_multiline(canvas, font, text, w, h, align)
     elif comb:
         if comb < len(text) or comb <= 0 or align not in (0, 1, 2):
             raise ValueError("invalid comb length or alignment")
@@ -196,11 +260,11 @@ def custom_fields(writer, fields, updates, path):
             continue
         comb = 0
         if record.kind == "/Tx":
-            if record.flags & (4096 | 8192 | 1048576 | 33554432):
-                raise ValueError("custom font applies only to ordinary single-line fields")
+            if record.flags & (8192 | 1048576 | 33554432):
+                raise ValueError("custom appearance requires plain text")
             if record.flags & 16777216:
                 comb = int(inherited(field, "/MaxLen", 0))
-                if comb <= 0:
+                if record.flags & 4096 or comb <= 0:
                     raise ValueError("comb field has no valid maximum length")
         field[Key("/V")] = (ArrayObject(map(TextStringObject, value))
                             if isinstance(value, list) else TextStringObject(value))

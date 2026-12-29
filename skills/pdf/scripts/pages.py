@@ -145,7 +145,7 @@ def fill(args):
     # updating dept.code while filling an unrelated top-level field called code.
     shadowed = {k.rsplit(".", 1)[1] for k in original if "." in k}
     custom = {k: v for k, v in values.items() if original[k].kind != "/Tx" or
-              args.font or original[k].flags & 16777216 or "." in k or k in shadowed}
+              args.font or original[k].flags & (4096 | 16777216) or "." in k or k in shadowed}
     ordinary = {k: v for k, v in values.items() if k not in custom}
     sizes = [(k, i, style) for k, v in ordinary.items() for i, style in fit_line(reader, original[k], v)]
     shared = shared_appearances(original, ordinary)
@@ -374,7 +374,7 @@ def main():
         if action in ("fill", "overlay"):
             cmd.add_argument("values", type=Path)
             cmd.add_argument("output", type=Path)
-            cmd.add_argument("--font", type=Path, help="TrueType font for single-line entries")
+            cmd.add_argument("--font", type=Path, help="TrueType font for plain text and choice labels")
             cmd.add_argument("--proof", type=Path, metavar="DIR",
                              help="render changed pages in a new directory, all pages for final forms")
             cmd.add_argument("--dpi", type=int, help="proof resolution (default 144)")
