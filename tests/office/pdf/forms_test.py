@@ -749,6 +749,49 @@ class Applications(unittest.TestCase):
             with self.subTest(mode=mode):
                 pages("fill", "singular.pdf", self.values, mode, "singular"+mode+".pdf", error="appearance matrix")
 
+    def test_rotation_inside_old_appearance(self):
+        writer = PdfWriter(clone_from="badges.pdf")
+        for page, (x, y) in zip(writer.pages, [(0, 0), (26, 0), (150, 26), (0, 150)], strict=True):
+            # This form originally turned the glyphs inside the stream, not in /Matrix.
+            widget = page["/Annots"][0].get_object()
+            old = widget["/AP"]["/N"]
+            transform = " ".join(str(n) for n in [*old["/Matrix"][:4], x, y])
+            rotated = DecodedStreamObject()
+            for key in ("/Type", "/Subtype", "/Resources"):
+                rotated[Key(key)] = old[key]
+            w, h = (26, 150) if page.rotation % 180 else (150, 26)
+            rotated[Key("/BBox")] = RectangleObject([0, 0, w, h])
+            rotated[Key("/Matrix")] = ArrayObject(map(NumberObject, (1, 0, 0, 1, 0, 0)))
+            rotated.set_data(f"q {transform} cm\n".encode() + old.get_data() + b"\nQ")
+            widget["/AP"][Key("/N")] = writer._add_object(rotated)
+        writer.write("inline.pdf")
+        plan = write("inline.json", {f"code{n}": "A36-012" for n in (0, 90, 180, 270)})
+        pages("fill", "inline.pdf", plan, "--final", "inline-edit.pdf")
+        for path in ("inline.pdf", "inline-edit.pdf"):
+            control = render(path)
+            for i in (1, 2, 3):
+                self.assertIsNone(ImageChops.difference(control, render(path, i)).getbbox(), (path, i))
+
+    def test_rotated_custom_fields(self):
+        name = "李明 A36" if FONT else "Lin A36"
+        data = {f"{key}{angle}": value for angle in (0, 90, 180, 270)
+                for key, value in (("member", name), ("site", "E"), ("pin", "12345"))}
+        plan = write("badge-entries.json", data)
+        font = ["--font", FONT] if FONT else []
+        pages("fill", "badges.pdf", plan, "--final", *font, "badges-edit.pdf")
+        pages("fill", "badges.pdf", plan, "--flatten", *font, "badges-print.pdf")
+        fields = PdfReader("badges-edit.pdf").get_fields()
+        self.assertEqual({key: fields[key]["/V"] for key in data}, data)
+        control = render("badges-edit.pdf", mode="lcd")
+        for i, page in enumerate(PdfReader("badges-print.pdf").pages):
+            text = page.extract_text()
+            self.assertIn(name, text)
+            self.assertIn("East Wing", text)
+            for path in ("badges-edit.pdf", "badges-print.pdf"):
+                self.assertIsNone(ImageChops.difference(control, render(path, i, mode="lcd")).getbbox(), (path, i))
+        for x in range(230, 530, 60):
+            self.assertLess(control.crop((x+5, 490, x+55, 532)).convert("L").getextrema()[0], 80)
+
     def test_fill_after_rotation(self):
         plan = write("turn-code.json", {"ticket": "Workshop-0012"})
         turn = ("--pages", "1", "--degrees", "90", "-o")

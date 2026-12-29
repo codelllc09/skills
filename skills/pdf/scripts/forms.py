@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field as member
 import math
 import re
-from placement import bounds, visible
+from placement import bounds, frame_layout, visible
 
 
 def get(obj, name, default=None):
@@ -267,10 +267,25 @@ def shared_appearances(fields, ordinary):
 
 
 def widget_angle(widget):
-    angle = int(get(get(widget, "/MK", {}), "/R", 0)) % 360
+    angle = float(get(get(widget, "/MK", {}), "/R", 0)) % 360
     if angle % 90:
         raise ValueError("widget rotation must be a multiple of 90")
-    return angle
+    return int(angle)
+
+
+def widget_layout(widget):
+    left, bottom, right, top = bounds(widget["/Rect"])
+    return frame_layout((0, 0, right-left, top-bottom), widget_angle(widget))
+
+
+def orient_appearance(widget, normal):
+    """Newly typeset content no longer includes the old stream's internal transforms."""
+    from pypdf.generic import ArrayObject, FloatObject, NameObject
+    _, _, matrix = widget_layout(widget)
+    if matrix == (1, 0, 0, 1, 0, 0):
+        normal.pop("/Matrix", None)
+    else:
+        normal[NameObject("/Matrix")] = ArrayObject(map(FloatObject, matrix))
 
 
 def write_native(writer, fields, values, final):
@@ -288,6 +303,10 @@ def write_native(writer, fields, values, final):
         page[NameObject("/Annots")] = ArrayObject(w for _, w in group)
         updates = {name: values[name] for name, _ in group}
         writer.update_page_form_field_values(page, updates, auto_regenerate=False if final else None)
+        for _, widget in group:
+            normal = get(get(widget, "/AP", {}), "/N")
+            if hasattr(normal, "get_data"):
+                orient_appearance(widget, normal)
 
 
 def fit_line(doc, record, value):
@@ -302,10 +321,7 @@ def fit_line(doc, record, value):
         match = re.search(r"(/\S+)\s+(\d+(?:\.\d*)?|\.\d+)\s+Tf\b", style)
         if not match or not (size := float(match[2])):
             continue  # Native autosizing, checked on readback.
-        left, bottom, right, top = bounds(widget["/Rect"])
-        width, height = right-left, top-bottom
-        if widget_angle(widget) % 180:
-            width, height = height, width
+        width, height, _ = widget_layout(widget)
         border = max(1, float(get(get(widget, "/BS", {}), "/W", 1)))
         room = width - 4*border
         resources = inherited(widget, "/DR", get(form, "/DR", {}))

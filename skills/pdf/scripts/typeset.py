@@ -9,7 +9,10 @@ from pypdf.generic import (
     ArrayObject, DecodedStreamObject, DictionaryObject, NameObject as Key, NumberObject, RectangleObject,
     TextStringObject,
 )
-from forms import appearance_placement, dictionaries, get, inherited, states, visibility_issue
+from forms import (
+    appearance_placement, dictionaries, get, inherited, orient_appearance, states,
+    visibility_issue, widget_layout,
+)
 from placement import entries_by_page, sheet
 
 
@@ -79,11 +82,10 @@ def set_color(canvas, color, fill):
 
 def field_frame(widget, border=1):
     from reportlab.pdfgen.canvas import Canvas
-    x, y, right, top = map(float, widget["/Rect"])
-    w, h = right-x, top-y
+    w, h, _ = widget_layout(widget)
     style = get(widget, "/MK", {})
-    if w <= 0 or h <= 0 or style.get("/R", 0) % 360:
-        raise ValueError("unsupported field rectangle or rotation")
+    if w <= 0 or h <= 0:
+        raise ValueError("invalid field rectangle")
     buffer = BytesIO()
     canvas = Canvas(buffer, pagesize=(w, h))
     fill = set_color(canvas, get(style, "/BG"), True)
@@ -110,6 +112,7 @@ def appearance(writer, widget, font, text, align, comb=0):
         put_text(canvas, font, text, (0, 0, w, h), align)
     canvas.addLiteral("EMC")
     normal = form_stream(writer, canvas, buffer, w, h)
+    orient_appearance(widget, normal)
     widget[Key("/AP")] = DictionaryObject({Key("/N"): writer._add_object(normal)})
 
 
@@ -144,6 +147,7 @@ def button_appearance(writer, widget, state):
         raise ValueError("missing off appearance for a styled checkbox")
     canvas, buffer, w, h = field_frame(widget, float(get(border, "/W", legacy[2])))
     frame = form_stream(writer, canvas, buffer, w, h)
+    orient_appearance(widget, frame)
     ap, normal = DictionaryObject(ap), DictionaryObject(normal)
     normal[Key("/Off")] = writer._add_object(frame)
     ap[Key("/N")] = normal

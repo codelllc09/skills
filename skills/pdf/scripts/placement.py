@@ -37,15 +37,19 @@ def display_box(rect, frame, rotation):
 
 def sheet(page):
     """Size and transform of a bottom-left-origin overlay in the displayed view."""
-    frame = visible(page)
+    return frame_layout(visible(page), page.rotation)
+
+
+def frame_layout(frame, rotation):
+    """Return local dimensions and the quarter turn into PDF user space."""
     left, bottom, right, top = frame
-    _, _, width, height = display_box(frame, frame, page.rotation)
+    _, _, width, height = display_box(frame, frame, rotation)
     matrix = {
         0: (1, 0, 0, 1, left, bottom),
         90: (0, 1, -1, 0, right, bottom),
         180: (-1, 0, 0, -1, right, top),
         270: (0, -1, 1, 0, left, top),
-    }[page.rotation % 360]
+    }[rotation % 360]
     return width, height, matrix
 
 
