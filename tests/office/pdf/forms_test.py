@@ -393,6 +393,46 @@ class Applications(unittest.TestCase):
                         self.assertLess(box.getpixel((300, 106)), 115)
                         self.assertGreater(box.crop((8, 94, 130, 120)).getextrema()[1], 235)
 
+    def test_multi_select(self):
+        samples.workshops("courses.pdf", multiple=True)
+        info, = pages("inspect", "courses.pdf")
+        field = info["fields"]["course"]
+        self.assertTrue(field["listbox"] and field["multi_select"])
+        plan = write("two.json", {"course": ["TS12", "TS10"]})
+        for flag, path in (("--final", "paired.pdf"), ("--flatten", "paper.pdf")):
+            pages("fill", "courses.pdf", plan, flag, path)
+            for view in [render] + ([print_view] if PRINT else []):
+                gray = view(path).convert("L")
+                self.assertEqual([gray.getpixel((520, y)) < 115 for y in (214, 244, 271, 301)],
+                                 [False, True, False, True])
+        course = PdfReader("paired.pdf").pages[0]["/Annots"][0].get_object()
+        self.assertEqual(course["/V"], ["TS10", "TS12"])
+        self.assertEqual(course["/I"], [9, 11])
+        self.assertEqual(course["/TI"], 8)
+        pages("fill", "paired.pdf", write("one.json", {"course": ["TS11"]}), "single.pdf")
+        course = PdfReader("single.pdf").pages[0]["/Annots"][0].get_object()
+        self.assertEqual(course["/V"], "TS11")
+        self.assertEqual(course["/I"], [10])
+        self.assertEqual(course["/TI"], 8)
+        for value in (["TS12", "TS12"], ["TS00"], [[]], []):
+            pages("fill", "courses.pdf", write("wrong.json", {"course": value}), "bad-list.pdf", error="invalid option")
+        pages("fill", "registration.pdf", write("not-list.json", {"site": ["E", "W"]}),
+              "bad-combo.pdf", error="invalid")
+
+    def test_distant_choices(self):
+        samples.workshops("distance.pdf", multiple=True)
+        selected = ["TS01", "TS12"]
+        plan = write("distance.json", {"course": selected})
+        result = subprocess.run([sys.executable, SCRIPT, "fill", "distance.pdf", plan, "scroll.pdf"],
+                                capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("scroll", result.stderr)
+        self.assertNotIn("TS01", result.stderr)
+        self.assertEqual(PdfReader("scroll.pdf").get_fields()["course"]["/V"], selected)
+        pages("fill", "distance.pdf", plan, "--final", "distance-final.pdf", error="not all selections")
+        other = write("different.json", {"code": "OK"})
+        pages("fill", "scroll.pdf", other, "--flatten", "distance-paper.pdf", error="not all selections")
+
     def test_duplicate_instructions(self):
         plan = Path("repeated.json")
         for action, source, payload, output in [

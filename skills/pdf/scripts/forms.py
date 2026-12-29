@@ -1,5 +1,6 @@
 """Cross-check AcroForm field identities with actual page annotations."""
 from dataclasses import dataclass, field as member
+import logging
 import math
 import re
 from placement import bounds, frame_layout, visible
@@ -171,6 +172,7 @@ class Field:
                     pages=sorted({n for n, _ in self.widgets}), widgets=boxes, issues=self.issues)
         if self.kind == "/Ch":
             info["listbox"] = self.listbox
+            info["multi_select"] = self.listbox and bool(self.flags & 2097152)
         return info
 
 
@@ -424,6 +426,13 @@ def verify(doc, changes, untouched, *, final, pages):
         if record.kind == "/Btn" and expected != "/Off" and not any(
                 expected in states(widget) for _, widget in record.widgets):
             raise ValueError("button appearance mismatch: "+name)
+        if record.listbox:
+            selected = set(expected) if isinstance(expected, list) else {expected}
+            top = int(get(record.raw, "/TI", 0))
+            if any(v in selected for v in list(record.labels)[:top]):
+                if final:
+                    raise ValueError("not all selections visible: "+name)
+                logging.warning("%s: scroll to review all selections before printing", name)
         for number, widget in record.widgets:
             if issue := visibility_issue(doc.pages[number-1], widget):
                 raise ValueError(f"{name}: {issue}")

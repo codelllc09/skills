@@ -118,12 +118,21 @@ def fill(args):
             raise ValueError(f"{name}: "+", ".join(item.issues or ["unresolved widget"]))
     values = read_plan(args.values)
     if not isinstance(values, dict) or not values:
-        raise ValueError("expected a nonempty JSON object mapping field names to strings")
+        raise ValueError("expected a nonempty JSON object mapping field names to values")
     available = {k: original[k].describe() for k in values if k in original}
     for name, value in values.items():
         f = available.get(name)
         if not f or f["readonly"] or f["type"] not in ("/Tx", "/Btn", "/Ch") or not f["pages"]:
             raise ValueError(f"unknown, unsupported or read-only field: {name}")
+        if isinstance(value, list) and f.get("multi_select"):
+            if not value or not all(isinstance(v, str) for v in value):
+                raise ValueError(f"invalid option list for {name}")
+            selected = set(value)
+            ordered = [v for v in f["options"] if v in selected]
+            if len(ordered) != len(value):
+                raise ValueError(f"invalid option for {name}")
+            values[name] = ordered[0] if len(ordered) == 1 else ordered
+            continue
         if not isinstance(value, str) or (f["max_length"] and len(value) > f["max_length"]):
             raise ValueError(f"invalid text or length for {name}")
         if f["type"] != "/Tx" and value not in f["options"]:

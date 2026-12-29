@@ -28,6 +28,7 @@
 - `signature_markers` 仅在发现标记时列出。`empty_field` 是空签名栏，`signature_value` 表示有签名值。`SigFlags` 和权限标记也会阻止重写。签名有效性与证书信任须另验。
 - `widgets` 列出页码、PDF 原始坐标 `rect` 和可选状态。通常以左下角为原点，勿直接当作叠字坐标。单选按控件匹配状态。
 - 下拉框和列表框按 `labels` 找显示名对应的导出值。`listbox=true` 会滚到选项并高亮。中文选项加 `--font`。
+- `multi_select=true` 可给完整选项集，如 `{"course":["TS10","TS12"]}`。用非空数组，不重复。无法同时显示时草稿提示滚动，定稿和静态稿停止。
 - `inspect` 和 `preview` 中的 `print_enabled=false` 表示控件未启用打印。小改保留原设置，`--final` 提示页码，`--flatten` 停止。核实打印范围后再用表单编辑器处理。
 - `linked=false` 且 `recoverable=true` 表示独立控件缺少字段索引。`fill` 仅在副本重新关联。重名、父子关系冲突或页码不符时先核实，不覆盖原件。
 - `fill` 先查全表重名和控件归属，再回读目标值、外观及同页邻项。父子控件和字段恢复扩大到全表回读。普通文字小改保留阅读器的外观设置。

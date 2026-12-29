@@ -58,7 +58,8 @@ def put_text(canvas, font, text, rect, align=0, requested=None, *, selected=Fals
         raise ValueError("unsupported alignment")
     x += 2 + (w-4-length*size) * (align/2)
     y += (h - (ascent+descent)*size)/2
-    canvas.setFillColorRGB(*((1, 1, 1) if selected else (0, 0, 0)))
+    ink = int(selected)
+    canvas.setFillColorRGB(ink, ink, ink)
     line = canvas.beginText(x, y)
     for name, value in spans:
         line.setFont(name, size)
@@ -170,8 +171,9 @@ def list_appearances(writer, record, font, labels, indices):
     first = max(0, indices[-1]-min(counts)+1)
     top = max(first, min(indices[0], int(get(record.raw, "/TI", 0))))
     record.raw[Key("/TI")] = NumberObject(top)
+    selected = set(indices)
     for (_, widget), count in zip(record.widgets, counts):
-        items = [(labels[i], i in indices) for i in range(top, min(top+count, len(labels)))]
+        items = [(labels[i], i in selected) for i in range(top, min(top+count, len(labels)))]
         appearance(writer, widget, font, "", inherited(widget, "/Q", 0), rows=(count, items))
 
 
@@ -200,11 +202,14 @@ def custom_fields(writer, fields, updates, path):
                 comb = int(inherited(field, "/MaxLen", 0))
                 if comb <= 0:
                     raise ValueError("comb field has no valid maximum length")
-        field[Key("/V")] = TextStringObject(value)
+        field[Key("/V")] = (ArrayObject(map(TextStringObject, value))
+                            if isinstance(value, list) else TextStringObject(value))
         labels = record.labels
         if record.kind == "/Ch":
-            indices = [list(labels).index(value)]
-            field[Key("/I")] = ArrayObject(map(NumberObject, indices))
+            selected = set(value) if isinstance(value, list) else {value}
+            indices = [i for i, key in enumerate(labels) if key in selected]
+            if "/I" in field or record.flags & 2097152:
+                field[Key("/I")] = ArrayObject(map(NumberObject, indices))
             if record.listbox:
                 list_appearances(writer, record, font, list(labels.values()), indices)
                 continue
