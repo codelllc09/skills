@@ -16,25 +16,27 @@ from forms import (
 from placement import entries_by_page, sheet
 
 
-def font_name(path):
+def font_name(path, name="Entry"):
     if path is None:
         return "Helvetica"
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont, TTFError
     try:
-        pdfmetrics.registerFont(TTFont("Entry", str(Path(path).resolve(strict=True))))
+        pdfmetrics.registerFont(TTFont(name, str(Path(path).resolve(strict=True))))
     except TTFError as exc:
         raise ValueError("expected an embeddable TrueType font") from exc
-    return "Entry"
+    return name
 
 
 def character_font(font):
     from reportlab.pdfbase import pdfmetrics
-    glyphs = pdfmetrics.getFont(font).face.charToGlyph if font != "Helvetica" else {}
+    names = font if isinstance(font, tuple) else (font,)
+    fonts = [(name, pdfmetrics.getFont(name).face.charToGlyph) for name in names if name != "Helvetica"]
 
     def face(c):
-        if glyphs.get(ord(c)):
-            return font
+        for name, glyphs in fonts:
+            if glyphs.get(ord(c)):
+                return name
         if 32 <= ord(c) <= 126:
             return "Helvetica"
         raise ValueError("use --font with a TrueType font covering all non-ASCII characters")
@@ -337,10 +339,10 @@ def flatten(writer):
     writer.root_object.pop("/AcroForm", None)
 
 
-def overlay(writer, items, path):
+def overlay(writer, items, paths):
     """Use cropped, displayed page coordinates, in points from the top left."""
     from reportlab.pdfgen.canvas import Canvas
-    font = font_name(path)
+    font = tuple(font_name(p, f"Entry{i}") for i, p in enumerate(paths or ()))
     for number, entries in entries_by_page(writer, items).items():
         page = writer.pages[number-1]
         width, height, matrix = sheet(page)

@@ -58,6 +58,7 @@ c.save()
 ```
 
 - `layout`、`preview` 和 `overlay` 均从裁切旋转后的可见页左上角量取 `[左,上,右,下]`。叠字保留原页方向。`align` 取 0 左、1 中、2 右，`size` 为磅值。框重叠、越界、字形缺失或文字放不下时调整定位。首次使用字体要看渲染。
+- 静态叠字可重复指定 `--font`。逐字用第一个有字形的字体，如 `--font latin.ttf --font cjk.ttf --font symbols.ttf`。
 - 交互表单的 `--font` 重建普通单行字段的显示外观。继续编辑时字形取决于阅读器。`--flatten` 把当前外观写到页面并删除表单控件，保留可编辑原件。
 - 无框表格先用 pdfplumber 裁区域，试 `extract_tables({"vertical_strategy":"text","horizontal_strategy":"text"})`，核对跨页和合计。
 - 图片用 `PdfReader` 的 `page.images`，以页码和序号命名。水印按原页尺寸制作透明叠层，`page.merge_page(overlay)` 前核对旋转和裁切框。

@@ -383,7 +383,10 @@ def main():
         if action in ("fill", "overlay"):
             cmd.add_argument("values", type=Path)
             cmd.add_argument("output", type=Path)
-            cmd.add_argument("--font", type=Path, help="TrueType font for plain text and choice labels")
+            if action == "overlay":
+                cmd.add_argument("--font", type=Path, action="append", help="TrueType font, repeat for fallbacks")
+            else:
+                cmd.add_argument("--font", type=Path, help="TrueType font for plain text and choice labels")
             cmd.add_argument("--proof", type=Path, metavar="DIR",
                              help="render changed pages in a new directory, all pages for final forms")
             cmd.add_argument("--dpi", type=int, help="proof resolution (default 144)")

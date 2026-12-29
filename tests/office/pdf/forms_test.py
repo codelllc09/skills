@@ -129,6 +129,20 @@ class Applications(unittest.TestCase):
         info, = pages("preview", "application.pdf", "grid-box", "--grid", "--boxes", plan, "--pages", "2")
         self.assertEqual(info["boxes"], [{"id": 1, "box": [70, 56, 216, 86]}])
 
+    @unittest.skipUnless(FONT, "set OFFICE_CJK_FONT for mixed-script placement")
+    def test_overlay_font_fallback(self):
+        import reportlab
+        latin = Path(reportlab.__file__).parent/"fonts/Vera.ttf"
+        text = "München 李明 A36"
+        plan = write("mixed.json", [dict(page=2, box=[70, 56, 216, 86], text=text, align=1)])
+        pages("overlay", "application.pdf", plan, "--font", latin, "no-glyph.pdf", error="--font")
+        pages("overlay", "application.pdf", plan, "mixed.pdf", "--font", latin, "--font", FONT)
+        self.assertIn(text, PdfReader("mixed.pdf").pages[1].extract_text())
+        self.assertIsNone(ImageChops.difference(render("mixed.pdf"), render("application.pdf")).getbbox())
+        ink = ImageChops.difference(render("mixed.pdf", 1), render("application.pdf", 1))
+        l, t, r, b = ink.getbbox()
+        self.assertTrue(140 <= l < r <= 432 and 112 <= t < b <= 172)
+
     def test_application(self):
         layout, = pages("layout", "application.pdf", "--pages", "2")
         box, = layout["rectangles"]
