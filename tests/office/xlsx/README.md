@@ -1,5 +1,7 @@
 # XLSX 首轮验收
 
+后续见[第二轮扩展题](round2.md)、[第三轮原生往返](round3.md)、[第四轮表格和动态数组](round4.md)。
+
 2026-12-29。单题独立验算，不计榜单分。[V1](https://github.com/RUCKBReasoning/SpreadsheetBench#license-and-citation) 标注 CC BY-SA 4.0，[V2 数据卡](https://huggingface.co/datasets/KAKA22/SpreadsheetBench-v2) 标注 MIT。仅取指定输入，原件及参考答案不入库。
 
 | 输入与指令 | 保留项与验收 | 修复前 | 修复后 |
