@@ -23,7 +23,7 @@ from package_io import check_conversion, relpath, save, xml
 from spills import check_ids, check_markers, metadata, missing_formulas, spill_cells
 from spill_edit import refresh
 from spill_values import inspect_spills
-from table_columns import TableInputs, plan_headers, rename_headers
+from table_columns import TableInputs, plan_headers, rename_headers, update_totals
 from table_refs import sheet_tables
 from text_runs import edit_run, encode_text, shared_item
 
@@ -231,6 +231,7 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
             raise ValueError(f"{name}: protected worksheet")
         check_ranges(root, values)
         tables = sheet_tables(book, part, root)
+        update_totals(tables, values, formulas, parts)
         plan_headers(tables, values, formulas, renames)
         anchors, spilled = spill_cells(root)
         markers = missing_formulas(root)

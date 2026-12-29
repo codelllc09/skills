@@ -108,6 +108,16 @@ def guards(folder):
     alter(model, bad, TABLE, lambda t: setattr(t.find(".//{*}calculatedColumnFormula"), "text", "[@旧列]*[@单价]"))
     stats, = cli("workbook.py", "check", bad, local=True, fails=True)
     assert "Lines[小计]" in stats[0]["invalid_tables"]
+    bare, numeric = folder/"bare.xlsx", folder/"numeric.xlsx"
+    alter(model, bare, TABLE, lambda t: t.find(".//{*}tableColumn").attrib.pop("totalsRowLabel"))
+    cli("workbook.py", "check", bare, local=True)
+
+    def numeric_label(cell):
+        cell.attrib.pop("t")
+        cell.find("{*}v").text = "15"
+    change_cell(bare, numeric, 1, "A8", numeric_label)
+    (row, _), = cli("workbook.py", "check", numeric, local=True, fails=True)
+    assert "A8" in row["invalid_tables"] and "totals label" in row["invalid_tables"]
 
 
 def preparation(folder):
@@ -271,6 +281,41 @@ def labels(folder):
     rejected("dynamic", "workbook.py", "edit", control, data, folder/"unsafe.xlsx")
 
 
+def totals(folder):
+    src, data, out = folder/"orders.xlsx", folder/"change.json", folder/"renamed.xlsx"
+    fixture(src)
+    data.write_text(json.dumps({"收样!A8": "本页合计", "收样!B3": "实收数量"}))
+    cli("workbook.py", "edit", src, data, out)
+    cli("workbook.py", "check", out)
+    with ZipFile(out) as archive:
+        columns = ET.fromstring(archive.read(TABLE)).findall(".//{*}tableColumn")
+        assert columns[0].get("totalsRowLabel") == "本页合计" and columns[1].get("name") == "实收数量"
+    assert compare(out, {"收样!A8": "本页合计", "收样!D8": 75, "汇总!B3": 9}, 0)["passed"]
+    for i, value in enumerate(("旧合计", None)):
+        other = folder/f"mismatch-{i}.xlsx"
+        if value:
+            alter(out, other, TABLE, lambda t: t.find(".//{*}tableColumn").set("totalsRowLabel", value))
+        else:
+            change_cell(out, other, 1, "A8", lambda c: c.remove(c.find("{*}is")))
+        (row, _), = cli("workbook.py", "check", other, fails=True, local=True)
+        assert "A8" in row["invalid_tables"]
+        cli("validate.py", other, "--final", fails=True, local=True)
+    data.write_text(json.dumps({"收样!A8": None}))
+    cleared = folder/"cleared.xlsx"
+    cli("workbook.py", "edit", out, data, cleared)
+    with ZipFile(cleared) as archive:
+        assert ET.fromstring(archive.read(TABLE)).find(".//{*}tableColumn").get("totalsRowLabel") is None
+    assert compare(cleared, {"收样!A8": None, "收样!D8": 75}, 0)["passed"]
+    data.write_text(json.dumps({"收样!A8": "15"}))
+    digits = folder/"digits.xlsx"
+    cli("workbook.py", "edit", cleared, data, digits)
+    assert compare(digits, {"收样!A8": "15", "收样!D8": 75}, 0)["passed"]
+    data.write_text(json.dumps({"收样!A8": 15}))
+    rejected("totals label", "workbook.py", "edit", src, data, folder/"numeric.xlsx")
+    data.write_text(json.dumps({"收样!D8": "=1+2"}))
+    rejected("totals formula", "workbook.py", "formula", src, data, folder/"formula.xlsx")
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as temp:
-        {"guards": guards, "prepare": preparation, "recalc": recalc, "rename": rename, "linked": linked, "labels": labels}[sys.argv[1]](Path(temp))
+        {"guards": guards, "prepare": preparation, "recalc": recalc, "rename": rename, "linked": linked, "labels": labels, "totals": totals}[sys.argv[1]](Path(temp))

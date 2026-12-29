@@ -9,6 +9,10 @@ from package_io import relpath, target, xml
 from text_runs import decode_text, describe_text, shared_item
 
 
+def label_column(column):
+    return column.get("totalsRowFunction", "none") == "none" and column.find(X+"totalsRowFormula") is None
+
+
 class Table:
     def __init__(self, path, root):
         self.path, self.root = path, root
@@ -32,6 +36,10 @@ class Table:
             raise ValueError(f"{self.name}: missing or duplicate table column")
         self.headers = {get_column_letter(i)+str(self.top): label
                         for i, label in enumerate(self.names, self.left)} if self.header else {}
+        self.total_cells = {get_column_letter(i)+str(self.bottom): col
+                            for i, col in enumerate(self.columns, self.left)} if self.totals else {}
+        self.labels = {key: decode_text(col.get("totalsRowLabel"))
+                       for key, col in self.total_cells.items() if col.get("totalsRowLabel")}
 
 
 def part_ids(node):
@@ -76,28 +84,38 @@ def check_headers(tables, ids, cells, strings):
         raise ValueError("table relationship does not match tableParts")
     seen = set()
     for table in tables.values():
-        for addr, label in table.headers.items():
+        for addr, label in (table.headers | table.labels).items():
             value = cells.get(addr)
             if isinstance(value, tuple):
                 value = describe_text(shared_item(strings, value[1]))["value"]
             if addr in seen or value != label:
+                if addr in table.labels:
+                    raise ValueError(f"{table.name}!{addr}: table totals label differs from its cell")
                 raise ValueError(f"{table.name}!{addr}: table header does not match column name")
             seen.add(addr)
 
 
 class SheetTables:
-    """Collect only header cells when inspecting a worksheet as a stream."""
+    """Collect only headers and totals labels when streaming a worksheet."""
     def __init__(self, book, path):
         self.tables = related_tables(book, path)
-        self.headers = {key for t in self.tables.values() for key in t.headers}
+        self.label_slots = {k for t in self.tables.values() for k, c in t.total_cells.items() if label_column(c)}
+        self.watched = self.label_slots | {k for t in self.tables.values() for k in t.headers.keys() | t.labels.keys()}
+        self.invalid_label = None
         self.cells = {}
 
     def read(self, cell):
         address = cell.get("r")
-        if address in self.headers:
-            self.cells[address] = None if address in self.cells else header_value(cell)
+        if address not in self.watched:
+            return
+        if (address in self.label_slots and cell.find(X+"f") is None
+                and cell.get("t", "n") not in ("s", "str", "inlineStr") and cell.findtext(X+"v")):
+            self.invalid_label = address
+        self.cells[address] = None if address in self.cells else header_value(cell)
 
     def check(self, book, parts):
+        if self.invalid_label:
+            raise ValueError(f"{self.invalid_label}: expected a table totals label as text")
         shared = any(isinstance(v, tuple) for v in self.cells.values())
         strings = xml(book, "xl/sharedStrings.xml") if shared and "xl/sharedStrings.xml" in book.namelist() else ()
         check_headers(self.tables, part_ids(parts), self.cells, strings)
@@ -106,7 +124,7 @@ class SheetTables:
 
 def sheet_tables(book, path, root):
     sheet = SheetTables(book, path)
-    if sheet.headers:
+    if sheet.watched:
         for cell in root.iter(X+"c"):
             sheet.read(cell)
     return sheet.check(book, root.find(X+"tableParts"))

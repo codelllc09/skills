@@ -63,7 +63,7 @@ def audit(book):
                 if cell.tag == X+"tableParts":
                     parts = cell
                     continue
-                if tables and tables.headers:
+                if tables and tables.watched:
                     tables.read(cell)
                 stats["cells"] += 1
                 value = cell.find(X+"v")

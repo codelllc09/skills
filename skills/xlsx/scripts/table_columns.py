@@ -5,8 +5,8 @@ from openpyxl.utils.cell import absolute_coordinate, quote_sheetname
 
 from format_checks import X
 from package_io import xml
-from table_refs import containing, map_references, related_tables
-from text_runs import ENCODED
+from table_refs import Table, containing, label_column, map_references, related_tables
+from text_runs import ENCODED, encode_text
 
 # A column token can be plain, current-row, a section of a table, or an
 # endpoint of a column range. Unsupported escapes are never edited by guess.
@@ -101,6 +101,21 @@ class TableInputs:
         return map_references(text, expand)
 
 
+def update_totals(tables, values, formulas, parts):
+    for table in tables:
+        for key in table.total_cells.keys() & values.keys():
+            column, value = table.total_cells[key], values[key]
+            if formulas or not label_column(column):
+                raise ValueError(f"{key}: table totals formula needs the original spreadsheet engine")
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{key}: supply a table totals label as text or null")
+            if value:
+                column.set("totalsRowLabel", encode_text(value))
+            else:
+                column.attrib.pop("totalsRowLabel", None)
+            parts[table.path] = table.root
+
+
 def plan_headers(tables, values, formulas, changes):
     """Resolve old names first so multiple edits never cascade into one another."""
     for table in tables:
@@ -180,6 +195,8 @@ def rename_headers(book, sheets, parts, changes):
         if touched:
             parts[path] = root
         for table in tables:
+            if table.path in parts:
+                table = Table(table.path, parts[table.path])
             key = table.name.casefold()
             if key in seen:
                 raise ValueError(f"duplicate table name: {table.name}")
