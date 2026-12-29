@@ -62,3 +62,12 @@
 | 2026-12-29 | v43.2 | SKILL.md、scripts/check_page.py、references、tests | 恢复数据图优先，明确交付条件。成对的富文本标记在纯文本摘要中显示时提示复核。 |
 | 2026-12-29 | v44 | SKILL.md、assets/figures.*、scripts、references、tests | 交互图自动排回路并支持返回全图。--app 复用 CSV 输入。自动核对查询筛选与还原。--one-page 按需检查单页打印。 |
 | 2026-12-29 | v44.1 | SKILL.md、assets/figures.js、scripts/check_page.py、tests | 全图模式区分传入与传出，验收核对直接关系、切换和还原，报告已测范围。 |
+| 2026-12-30 | v45.1 | SKILL.md、assets、scripts、references、tests | 直接验收完整页面。改进触屏按钮和控件遮挡检查。折线和趋势可按日或月补齐缺测，横条图可逐行相减再汇总。流程图可分列上下游并标明空组。 |
+| 2026-12-30 | v46 | SKILL.md、assets/runtime.*、scripts/check_page.py、references、tests | 复用页签原位比较多页，保留控件与焦点。检查页签、面板、整体高度与返回。 |
+| 2026-12-30 | v46.1 | SKILL.md、references、scripts/check_page.py、tests | 提供可直接运行的多页对照和同图切换示例。验收检查次页的遮挡、裁切和无效读数。 |
+| 2026-12-30 | v46.2 | SKILL.md、scripts/check_page.py、references、tests | 同一张图切参数直接用 scene。检测内层容器只露出部分图形，区分可横滑与裁切。 |
+| 2026-12-30 | v46.3 | assets/figures.css、scripts/check_page.py、tests | 图上方的读数按容器宽度分栏。切换同一画布时提示纵向跳动。 |
+| 2026-12-30 | v46.4 | SKILL.md | 三分钟只计顺手附图的额外用时。明确要图时优先保证图意、交互和可读性，按需精修。 |
+| 2026-12-30 | v46.5 | SKILL.md、scripts、references、tests | 以解释和帮助理解为使用条件。保留 HTML。静态图用 --png 在同一次验收中另存图片并在回复中展示。互动图按需附首屏预览。 |
+| 2026-12-30 | v46.6 | SKILL.md | 触发描述补充按需交互，便于探索和比较。 |
+| 2026-12-30 | v46.7 | SKILL.md | 明确按需使用交互、附图和验收的条件，校正命令说明。 |

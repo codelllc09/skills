@@ -16,6 +16,8 @@
 
 ## 免截圖驗收
 
+現有可信完整頁直接執行 `render.py page.html --verify`，可換成 `--test`。這個用法離線讀取現有檔案，保留樣式、資料與操作，不產生片段。要重繪才傳入兩個路徑，如 `render.py page.fragment.html page.html --verify`。觸控按鈕預設留足間距，若自訂定位要核對實際點擊區。圖寬明顯超出內層容器會提示 partial diagram。scroll 可橫滑，clip 要檢查裁切。驗收會提示相鄰按鈕或選單重疊，略過共用邊框。
+
 本機頁面腳本錯誤會附瀏覽器回報的行、列。若有 `fragment:行:列`，先修留存的片段，再用同一路徑重新生成。
 
 `--one-page` 用 Chromium 離線檢查 A4 印表機的兩種預設方向，沿用 CSS 頁面尺寸。只在一個方向合頁時提示該方向，兩者都超頁則驗收失敗。頁數不保證內容完整。
@@ -26,13 +28,17 @@
 
 ## PNG
 
+`scripts/render.py view.html --png` 驗收並保留 HTML，另存同名 PNG，重名自動加序號。也能直接加在生成命令上。取 800 px 淺色頁的初始畫面，輸出兩倍解析度，含標題、圖例和註腳。PNG 在互動測試前擷取，驗收失敗不寫入。Pi 終端用 `read` 讀取輸出的實際圖片路徑一次，保留 PNG 和 HTML 連結。終端不支援圖片時用連結。
+
 `scripts/run.py png view.html view.png 2 --page` 输出整页当前可见状态，保留标题、图例和控件。默认宽 928 CSS 像素，可加 `--width 360` 或 `--dark`。长表只含当前分页，滚动框只含可见部分。只导出内联 SVG 时去掉 --page，可用 `--selector '#chart'` 指定。没有 SVG 且未指定选择器时自动改为整页。离线导出不加载外部资产。
 
 ## 離線圖表
 
 資料表可用 `--lookup data.csv --filter 分組 來源` 指定可見欄位並交叉篩選。不指定時沿用自動選單。`--where` 先從輸入排除無關列，`--columns` 只保留指定欄位。
 
-`--line` 與 `--trend` 共用排序和缺測規則。前者用相同縱軸，可標出極值。後者可聯動讀值、設門檻或基期。`--dot` 保留重複位置，`--label` 讀取標註文字並保留前導零。折線和散點用 `--mark max|min` 同值取第一筆，`last` 取最後有效點，折線依序列再依橫軸。`--bar` 一類一行，依輸入順序或加 `--sort asc|desc`，空缺排最後。`--bar` 加 `--mark min|max` 標示所有並列極值，窄屏會完整顯示類別名。`--box` 每次測量一行。空白不當作零。
+`--bar data.csv --columns 組別 流入 --minus 流出 --agg sum --sort desc` 先逐行相減，再依組彙總。兩欄都要有值，不把空白當成 0。
+
+`--line` 與 `--trend` 共用排序和缺測規則。空值斷線。僅在指定週期時加 `--every day`（YYYY-MM-DD）或 `--every month`（YYYY-MM），補齊首尾之間缺少的日期或月份，保留為空白。預設保留原始取樣間距。前者用相同縱軸，可標出極值。後者可聯動讀值、設門檻或基期。`--dot` 保留重複位置，`--label` 讀取標註文字並保留前導零。折線和散點用 `--mark max|min` 同值取第一筆，`last` 取最後有效點，折線依序列再依橫軸。`--bar` 一類一行，依輸入順序或加 `--sort asc|desc`，空缺排最後。`--bar` 加 `--mark min|max` 標示所有並列極值，窄屏會完整顯示類別名。`--box` 每次測量一行。空白不當作零。
 
 特殊標記用 `--kind plot --csv data.csv`，提交含 `marks` 的 Plot 選項。例子內只選非空且可轉數值的資料。
 
@@ -232,9 +238,31 @@ scope.addEventListener("change", e => draw(scope.value));
 ```
 `change` 事件 `detail.value` 为当前选择对象；`scope.value = {}` 重置（静默）。
 
-### `<dash-tabs>`
+### 原位切换
 
-`<dash-tabs id="views" aria-label="度量" variant="underline">`；`views.items = [{value,label}]`；`views.value`；用户切换派发 `change`（`detail.value`）；方向键/Home/End 自动支持。
+`.viz-compare` 的直接子元素各带一个唯一的 `data-variant` 标题。两页或多页共用同一位置，按最高页留足空间。所有面板保留 DOM，只有当前页能获得焦点。方向键、Home、End 或点击切换。容器的 `data-active-variant` 指定初始页并随切换更新。原有 `.viz-carousel` 适合逐张浏览。
+
+对比布局，两个 SVG 用同一 viewBox，页内标题等高，固定参照物。树图按稳定 ID 找到当前路径，连线从父节点直接连到子节点，避免用兄弟行的边框拼接。对比逻辑，把选择状态存在公共变量中，同一函数绘制各页。表单放在容器外，用 `UI.live` 一次更新所有面板。用 `--test` 选非默认值后切页再返回，核对两页差异和输入。自动验收检查切换、排版与返回，最多检查四组，每组超过八页抽查首、中、末页。业务逻辑单独验证。
+
+### dash-tabs
+
+同一图只变少量参数时，保留画布和参照物。这个 `--app` 片段只移动右侧圆点。
+
+```html
+<dash-tabs id="mode" aria-label="间距"></dash-tabs>
+<svg viewBox="0 0 240 60" role="img" aria-label="两点的间距">
+  <circle cx="40" cy="30" r="10" fill="currentColor"/>
+  <circle id="dot" cy="30" r="10" fill="var(--primary)"/>
+</svg>
+<script>
+const mode=UI.id("mode")
+mode.items=[{value:80,label:"紧凑"},{value:160,label:"宽松"}]
+const redraw=UI.live(()=>UI.id("dot").setAttribute("cx",mode.value))
+mode.addEventListener("change",redraw)
+</script>
+```
+
+用户切换派发 `change`（`detail.value`）。支持方向键、Home、End 和 `variant="underline"`。程序设置 `mode.value` 后自行调用 `redraw()`。
 
 ### `<dash-layout>` / `<dash-block>`
 

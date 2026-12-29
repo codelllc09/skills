@@ -2,6 +2,8 @@
 
 命令、繪圖、分欄和狀態操作見 [SKILL.md](../SKILL.md)。
 
+- **scene 自訂座標、移動與互動圖解** `{controls:{t:["時間",0,10,3,1,"s"]}, reset:true, draw({t},ui){const d=ui.paper(320,76); d.line(20,36,300,36); d.circle(20+28*t,36,6,Viz.tone(0)); ui.stats([["位移",2*t+" m"]])}}`。播放加 `play:{key:"t",reverse:true}`。更複雜的繪製見[接口](runtime-api.md)。
+
 ### 指定形狀或版面
 
 - **border 矩形分區、周邊步道、框邊面積** `{size:[寬,高],edges:[上,右,下,左],unit:"m",outer:"邊帶",inner:"中央"}`。四邊依北東南西填寬度，無填 0。等比例、標尺寸、交角去重。可調邊直接改填 [最小,最大,初值,步長]，多邊可同時調整。areaUnit:"m²" 自動換算公制，north:false 隱藏北向。
@@ -67,7 +69,7 @@
 - **field 方格演化** `{size:[行數,欄數],states:["空","亮"],seeds:[[行,欄,1]],rule:(v,N)=>[新狀態,短原因]}`。座標從 1 起，狀態 0 表空，各項可填 [名稱,顏色,字形]。N 依上右下左，域外 0。unit 是步數的單位。自動處理深淺色對比。同步更新、前後步、計數和點格查上步四鄰原因內建。
 - **walk 方格路徑、轉向、移動與軌跡回放** `{commands:["F3","L90","B2"],start:[1,1,0]}`。F 前進、B 後退、L 左轉、R 右轉。預設 [0,0,0] 置中朝上，順時針為正。也可用 frames:[[x,y,朝向度數,短註],…]。
 - **lineage 家譜、譜系、祖先與後代** 只填 `{families:[[["甲","乙"],["丙","丁"]],[["丙"],["戊"]]],selected:"丁"}`。每組 [父母陣列,子女陣列]。含共同親代、選點、遞迴追溯和去重計數。
-- **graph 流程、分支、依賴、回路、架構** `{links:[["來源","甲","即時"],["來源","乙","排隊"]],selected:null}`。第三項為箭頭標籤。自動分層、回線與手機轉向。點節點區分進出，按全圖還原。靜態圖改用 static:true，自動區分判斷與終點。
+- **graph 流程、分支、依賴、回路、架構** `{links:[["來源","甲","即時"],["來源","乙","排隊"]],selected:null}`。第三項為箭頭標籤。自動分層、回線與手機轉向。點節點區分進出，按全圖還原。加 `directions:["直接前置","直接後續"]` 自訂兩組標題，分列直接相鄰名稱，空組顯示「無」。可直接讀 CSV，如 `links:csvRows.map(r=>[r.來源,r.去向])`。靜態圖改用 static:true，自動區分判斷與終點。
 - **sequence 訊息時序** `{actors:[["用戶","phone"],["服務","server"]],paths:{"傳送":[[0,1,"送出"],[1,0,"收到",true]]}}`。依次為起點、終點、動作、回程虛線。圖示 phone/screen/server/store/stack。可加 summary:(訊息陣列,路徑名)=>標籤值對。
 - **gantt 專案排程、甘特圖** `{month:"YYYY-MM",tasks:[[任務名,起日,末日,前置名稱陣列],…],extend:[可延長的任務名,最多天數]}`。含首尾，跨月全用 ISO 日期。前置與 extend 可省。
 - **calendar 排程** `{view:"week",date:"YYYY-MM-DD",workweek:true,start:"HH:MM",end:"HH:MM",events:[[日期,開始HH:MM,結束HH:MM,標題,詳情],…]}`。重疊並排。view 也有 day、month。

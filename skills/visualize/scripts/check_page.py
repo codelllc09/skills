@@ -6,10 +6,45 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 VIEWS = ((800, 760, "light"), (360, 800, "light"), (1280, 900, "dark"))
-PROBE = """async () => {
+_PROBE = """async () => {
   // Only exercise controls explicitly owned by the built-in figure library.
   const samples=[];
+  const measure=MEASURE_PAGE;
   const wait=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  for(const root of [...document.querySelectorAll('.viz-compare')].slice(0,4)){
+    if(root.closest('[inert]')||!root.getBoundingClientRect().width)continue;
+    const tabs=[...root.querySelectorAll(':scope > dash-tabs > [role=tab]')];
+    const pages=[...root.querySelectorAll(':scope > [data-variant]')];
+    const original=tabs.findIndex(t=>t.getAttribute('aria-selected')==='true');
+    const rect=el=>el.getBoundingClientRect(),h=rect(root).height;
+    const selected=()=>pages.filter(p=>!p.inert&&getComputedStyle(p).visibility==='visible');
+    const first=selected()[0];let ok=tabs.length===pages.length&&original>=0&&!!first;
+    const top=first?rect(first).top-rect(root).top:0;
+    const baseline=measure();
+    const seen=tabs.length>8?[0,Math.floor(tabs.length/2),tabs.length-1]:tabs.map((_,i)=>i);
+    for(const i of seen){
+      if(!ok)break;
+      tabs[i].click();await wait();
+      const panel=pages[i],r=rect(panel);
+      ok=selected().length===1&&selected()[0]===panel&&r.width>0&&r.height>0&&
+        panel.getAttribute('aria-hidden')==='false'&&tabs[i].getAttribute('aria-selected')==='true'&&
+        tabs[i].getAttribute('aria-controls')===panel.id&&panel.getAttribute('aria-labelledby')===tabs[i].id&&
+        Math.abs(r.top-rect(root).top-top)<=1&&Math.abs(rect(root).height-h)<=1&&
+        document.documentElement.scrollWidth<=innerWidth+1;
+      if(!ok||original===i)continue;
+      // A layout audit of the initial page alone misses defects on other tabs.
+      const current=measure();
+      for(const key of ['errors','invalid','controlHits','partial','cut','clipped','hits','smallLabels','contrast']){
+        const extra=current[key].filter(x=>!baseline[key].some(y=>JSON.stringify(x)===JSON.stringify(y)));
+        if(!extra.length)continue;
+        const summary='page '+(i+1)+' ('+panel.dataset.variant+'), '+key+': '+extra.slice(0,2).join(' · ');
+        samples.push(key==='errors'?{failure:true,summary}:{advice:true,review:key!=='partial'||extra.some(x=>x.startsWith('clip ')),view:true,summary});
+      }
+    }
+    if(original>=0){tabs[original].click();await wait();ok&&=selected()[0]===first;}
+    const summary='comparison · '+seen.length+'/'+pages.length+' pages · visibility + stable frame + return';
+    samples.push(ok?{type:'views',changed:true,summary}:{failure:true,summary});
+  }
   for(const fig of [...document.querySelectorAll('.vf')].slice(0,4)){
     const out=fig.querySelector(':scope > .vf-out');
     if(!out)continue;
@@ -45,7 +80,12 @@ PROBE = """async () => {
     const flat=collapsed();
     const vector=()=>Array.from(out.querySelectorAll('svg.vf-paper')).map(e=>e.innerHTML.replace(/vf-cut-[0-9]+/g,'vf-cut')).join('');
     const initialVector=vector();
-    let imageTrials=0,changedVectors=0;
+    const paperFrame=()=>{
+      const p=out.querySelector(':scope > .vf-values ~ svg.vf-paper');
+      if(p)return {box:p.getAttribute('viewBox'),top:p.getBoundingClientRect().top-out.getBoundingClientRect().top};
+    };
+    const origin=initialVector&&paperFrame();
+    let imageTrials=0,changedVectors=0,shiftReported=false;
     if(out.children.length&&Array.from(out.children).every(e=>e.matches('dl.vf-values,.vf-note'))){
       samples.push({advice:true,summary:'只找到數字或文字。若要求繪圖，請用適合的 --kind 或在 scene 補 ui.plot、ui.layers 等。'});
     }
@@ -63,6 +103,13 @@ PROBE = """async () => {
       if(initialVector&&['choice','range'].includes(type)){
         imageTrials++;
         if(vector()!==initialVector)changedVectors++;
+        if(origin&&!shiftReported){
+          const now=paperFrame();
+          if(now&&origin.box===now.box&&Math.abs(now.top-origin.top)>2){
+            shiftReported=true;
+            samples.push({advice:true,review:true,view:true,summary:'diagram moved '+Math.round(now.top-origin.top)+'px · 同一畫布切換時上下跳動。把可變長的讀數放到圖下或固定高度。'});
+          }
+        }
       }
       samples.push({type,changed,summary:[where,take()].filter(Boolean).join(' → ')});
     };
@@ -226,8 +273,20 @@ PROBE = """async () => {
       if(group.matches('.vf-graph')&&old.dataset.vizProbe==='overview'){
         const nodes=[...group.querySelectorAll('button[data-viz-probe=node]')];
         const links=[...group.querySelectorAll('.vf-edge[data-from][data-to]')];
-        const tested=nodes.length<=8?nodes:[nodes[0],nodes[Math.floor(nodes.length/2)],nodes.at(-1)];
-        const check=name=>links.every(e=>e.dataset.active===String(!name||e.dataset.from===name||e.dataset.to===name));
+        const tested=nodes.length<=16?nodes:[nodes[0],nodes[Math.floor(nodes.length/2)],nodes.at(-1)];
+        const check=name=>{
+          if(!links.every(e=>e.dataset.active===String(!name||e.dataset.from===name||e.dataset.to===name)))return false;
+          if(!group.hasAttribute('data-directions'))return true;
+          const lists=[...group.parentElement.nextElementSibling.querySelectorAll('.vf-directions section')];
+          if(!name)return lists.length===0;
+          return lists.length===2&&lists.every((list,i)=>{
+            const expected=new Set(links.filter(e=>e.dataset[i?'from':'to']===name).map(e=>e.dataset[i?'to':'from']));
+            const items=[...list.querySelectorAll('li')];
+            return expected.size===items.length && (items.length
+              ?items.every(e=>e.firstChild?.textContent===e.dataset.neighbor&&expected.delete(e.dataset.neighbor))
+              :!!list.querySelector('.vf-empty')?.textContent.trim());
+          });
+        };
         let ok=check(null)&&links.length===group.querySelectorAll('.vf-edge').length;
         for(const node of tested){
           node.click();
@@ -656,9 +715,47 @@ METRICS = """() => {
       hits.push([texts[i].textContent.slice(0,32),texts[j].textContent.slice(0,32)]);
   }
   const charts=all('svg,canvas,.vf-cells,.vf-matrix,.vf-strip,.vf-limit-plot,.vf-groups,.vf-breakdown,.vf-grid-board,.vf-flow').filter(e=>box(e).width>=60 && box(e).height>=10);
+  // Page width can look fine while a nested scroller shows only half a diagram.
+  const partial=[];
+  for(const el of charts.filter(e=>e.matches('svg,canvas')).slice(0,32)){
+    const r=box(el);
+    if(r.width<120||r.height<42||el.closest('svg svg'))continue;
+    for(let parent=el.parentElement;parent&&parent!==document.body;parent=parent.parentElement){
+      if(!parent.clientWidth||r.width<parent.clientWidth*1.25)continue;
+      const mode=getComputedStyle(parent).overflowX;
+      if(mode==='visible')continue;
+      const kind=['auto','scroll'].includes(mode)?'scroll':'clip';
+      partial.push(kind+' '+el.localName+' '+Math.round(r.width)+'px in '+parent.clientWidth+'px');
+      break;
+    }
+    if(partial.length===3)break;
+  }
   const content=all('table,.vf-out,.viz-widget-surface,.viz-calendar-surface,figure,img,[role=img],dialog,form');
   const elements=all('button,select,input,textarea,[role=button]');
   const selectable=elements.filter(e=>!e.matches(':disabled,[aria-disabled="true"]'));
+  // Touch hit areas can overlap without increasing scrollWidth. Ignore
+  // shared borders, hidden variants and nested controls.
+  const controlHits=[], groups=new Map();
+  for (const el of selectable.slice(0,240)) {
+    if (!el.matches('button,select')) continue;
+    const style=getComputedStyle(el);
+    if (style.pointerEvents==='none'||style.opacity==='0'||el.closest('[inert],[aria-hidden=true]')) continue;
+    const r=box(el);
+    if (r.width<8||r.height<8) continue;
+    const peers=groups.get(el.parentElement)||[];
+    const label=(el.getAttribute('aria-label')||el.innerText||el.id||el.localName).trim().slice(0,32);
+    for (const p of peers) {
+      const dx=Math.min(r.right,p.right)-Math.max(r.left,p.left);
+      const dy=Math.min(r.bottom,p.bottom)-Math.max(r.top,p.top);
+      if (dx>2 && dy>2) {
+        controlHits.push([p.label,label,Math.round(dx)+'×'+Math.round(dy)+'px']);
+        if(controlHits.length===3)break;
+      }
+    }
+    if(controlHits.length===3)break;
+    peers.push({left:r.left,right:r.right,top:r.top,bottom:r.bottom,label});
+    groups.set(el.parentElement,peers);
+  }
   let vals=all('dl.vf-values,dl.vf-totals,.vo-panel,.vo-plan,.vp-run,.vf-trace header,.vf-flow-detail,.vf-map-info,.cal-selected,.viz-widget-detail,.st-error')
       .map(e=>e.innerText).join(' ').replace(/\\s+/g,' ').trim().slice(0,170);
   const seats=all('.vf-chair');
@@ -717,10 +814,17 @@ METRICS = """() => {
     return (["clip","hidden"].includes(s.overflowX)&&e.scrollWidth>e.clientWidth+2)||
            (["clip","hidden"].includes(s.overflowY)&&e.scrollHeight>e.clientHeight+2);
   }).slice(0,4).map(e=>e.localName+" "+e.textContent.trim().slice(0,36));
-  return {width:document.documentElement.scrollWidth,height:document.documentElement.scrollHeight,vals,layout,cut,summaryMarkup,
+  return {width:document.documentElement.scrollWidth,height:document.documentElement.scrollHeight,vals,layout,cut,summaryMarkup,controlHits,partial,
           text:document.body.innerText.trim().length,charts:charts.length,blocks:content.length,smallLabels:smallLabels.slice(0,5),
           controls:elements.length,enabled:selectable.length,clipped,contrast:lowContrast(),invalid:[...invalid],hits:hits.slice(0,4),errors:all('.viz-widget-error').map(e=>e.innerText)};
 }"""
+
+PROBE = _PROBE.replace("MEASURE_PAGE", METRICS)
+
+
+def needs_review(key, values):
+    """Allow intentional horizontal scrolling without suppressing READY."""
+    return key != "partial" or any(x.startswith("clip ") for x in values)
 
 
 def exercise(page, test):
@@ -787,9 +891,24 @@ def single_sheet(page):
     return fits
 
 
-def check(path, shots=None, *, offline=False, test=None, one_page=False):
-    if test is not None or one_page:
+def save_preview(path, data):
+    """Never overwrite an earlier image or follow a link beside the HTML."""
+    image = path.with_suffix(".png")
+    index = 1
+    while True:
+        try:
+            with image.open("xb") as f:
+                f.write(data)
+            return image.resolve()
+        except FileExistsError:
+            index += 1
+            image = path.with_name(f"{path.stem}-{index}.png")
+
+
+def check(path, shots=None, *, offline=False, test=None, one_page=False, png=False):
+    if png or test is not None or one_page:
         offline = True
+    preview = None
     passed_tests = 0
     failures = []
     warnings = 0
@@ -804,7 +923,9 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False):
         browser = driver.chromium.launch()
         try:
             for width, height, theme in VIEWS:
+                capture = png and width == 800 and theme == "light"
                 page = browser.new_page(viewport=dict(width=width, height=height), color_scheme=theme,
+                                        device_scale_factor=2 if capture else 1,
                                         reduced_motion="reduce", has_touch=width==360, accept_downloads=False,
                                         service_workers="block" if offline else "allow")
                 errors = []
@@ -852,6 +973,9 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False):
                         failures.append(f"print: {str(exc)[:180]}")
                 if m['layout'] and width in (800,360):
                     print("layout:", " · ".join(m['layout']))
+                if m['partial']:
+                    warnings += needs_review('partial', m['partial'])
+                    print(f"inspect {label}: partial diagram {m['partial']}. 優先完整顯示，刻意橫滑時留提示。")
                 if m['cut']:
                     warnings += 1
                     print(f"inspect {label}: clipped HTML text {m['cut']}")
@@ -865,6 +989,9 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False):
                     if m[key]:
                         warnings += 1
                         print(f"inspect {label}: {reason} {m[key]}")
+                if m["controlHits"]:
+                    warnings += 1
+                    print(f"inspect {label}: overlapping controls {m['controlHits']}. Check spacing and touch sizes.")
                 if m["hits"]:
                     warnings += 1
                     print(f"inspect {label}: possible SVG label collisions {m['hits']}")
@@ -878,6 +1005,13 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False):
                 if not m["charts"] and m["text"]<2:
                     errors.append("blank page")
                 failures.extend(f"{label}: {msg}" for msg in errors + m["errors"])
+                if capture and not failures:
+                    # Capture before the interaction probes, publish only after all views pass.
+                    from export_png import page_png
+                    try:
+                        preview = page_png(page, width, 2, errors)
+                    except (PlaywrightError, SystemExit) as exc:
+                        failures.append(f"PNG: {str(exc)[:200]}")
                 if shots:
                     page.screenshot(path=str(shots/f"{width}-{theme}.png"), full_page=True, animations="disabled")
                 if width == 360:
@@ -891,18 +1025,18 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False):
                     if narrow['width'] > 321:
                         failures.append(f"320px touch overflow: {narrow['width']-320}px")
                     failures.extend(f"320px touch: {msg}" for msg in narrow['errors'])
-                    for k, why in (('cut','clipped HTML text'),('hits', 'label collisions'), ('clipped', 'label outside SVG viewport'),
+                    for k, why in (('partial','partial diagram'), ('controlHits','overlapping controls'), ('cut','clipped HTML text'),('hits', 'label collisions'), ('clipped', 'label outside SVG viewport'),
                                    ('invalid', 'invalid number with unit'), ('smallLabels', 'text below 11px'),
                                    ('contrast', 'low-contrast text on solid fill')):
                         extra = [r for r in narrow[k] if r not in m[k]]
                         if extra:
-                            warnings += 1
+                            warnings += needs_review(k, extra)
                             print(f"inspect 320px touch: {why} {extra[:4]}")
                             if k == "hits":
                                 print("窄屏標籤相碰。優先換行或增加間距，保留完整名稱。")
                     resize(360)
                     failures.extend(f"touch resize: {msg}" for msg in errors[prior:])
-                built_in = page.locator(".vf, viz-waterfall, viz-calendar, viz-flame-chart, viz-stack-trace, dash-table").count()
+                built_in = page.locator(".vf, .viz-compare, viz-waterfall, viz-calendar, viz-flame-chart, viz-stack-trace, dash-table").count()
                 if not errors and width in (800, 360) and (test is not None or built_in):
                     prior=len(errors)
                     if test is not None:
@@ -915,8 +1049,8 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False):
                     probes=page.evaluate(PROBE) if built_in else []
                     for probe in probes:
                         if probe.get('advice'):
-                            if width==800:
-                                print('check:',probe['summary'])
+                            if width==800 or probe.get('view'):
+                                print(f'check {label}:' if probe.get('view') else 'check:',probe['summary'])
                                 if probe.get('review'):
                                     warnings += 1
                             continue
@@ -933,12 +1067,12 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False):
                         print(f"360px controls: {sum(bool(p['changed']) for p in controls)}/{len(controls)} DOM updates")
                     failures.extend(f"{label} interaction: {msg}" for msg in errors[prior:])
                     after=page.evaluate(METRICS)
-                    for key,reason in (('cut','clipped HTML text'),('hits','possible SVG label collisions'),
+                    for key,reason in (('partial','partial diagram'), ('controlHits','overlapping controls'), ('cut','clipped HTML text'),('hits','possible SVG label collisions'),
                                        ('smallLabels','text below 11px'),('invalid','invalid number with unit'),
                                        ('clipped','label outside SVG viewport'),('contrast','low-contrast text on solid fill')):
                         extra=[x for x in after[key] if x not in m[key]]
                         if extra:
-                            warnings += 1
+                            warnings += needs_review(key, extra)
                             print(f"inspect {label} interaction: {reason} {extra}")
                     if after['width']>width+1:
                         failures.append(f"{label} interaction overflow")
@@ -948,6 +1082,16 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False):
                 page.context.close()
         finally:
             browser.close()
+    if not failures and preview is not None:
+        try:
+            image = save_preview(path, preview)
+        except OSError as exc:
+            failures.append(f"PNG: {exc}")
+        else:
+            uri = image.as_uri().replace("(", "%28").replace(")", "%29")
+            print(f"PNG · {image}")
+            print(f"![圖表預覽]({uri})")
+            print(f"[開啟 PNG]({uri})")
     for failure in dict.fromkeys(failures):
         print("FAIL", failure, file=sys.stderr)
     if not failures:
@@ -968,13 +1112,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("html", type=Path)
     parser.add_argument("--shots", type=Path)
+    parser.add_argument("--png", action="store_true", help="save a 2x PNG of the initial view alongside the HTML after verification")
     parser.add_argument("--one-page", action="store_true", help="check single-sheet printing offline in both A4 printer orientations")
     parser.add_argument("--offline", action="store_true", help="check a standalone page without external resources")
     parser.add_argument("--test", help="offline JS function returning true or named boolean checks on desktop and touch")
     args = parser.parse_args()
     if not args.html.is_file():
         parser.error(f"file not found: {args.html}")
-    return check(args.html, args.shots, offline=args.offline, test=args.test, one_page=args.one_page)
+    return check(args.html, args.shots, offline=args.offline, test=args.test, one_page=args.one_page, png=args.png)
 
 
 if __name__ == "__main__":

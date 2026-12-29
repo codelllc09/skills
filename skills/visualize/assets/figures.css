@@ -26,6 +26,11 @@
 .vf-switch button { min-height:36px; border:0; border-radius:18px; background:transparent; color:var(--muted-foreground); padding:6px 14px; cursor:pointer; font:inherit; }
 .vf-switch [aria-pressed=true] { background:var(--muted); color:var(--foreground); font-weight:600; }
 .vf-values { display:flex; gap:12px 28px; flex-wrap:wrap; align-items:start; }
+/* Keep a changed reading from moving the diagram below to another row. */
+.vf-out > .vf-values:has(~ .vf-paper, ~ .vf-paper-scroll) {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,6.25rem),1fr));
+}
 .vf-values > div { display:grid; min-width:0; gap:2px; flex:1 1 auto; overflow-wrap:anywhere; }
 .vf-values dt { display:flex; align-items:center; gap:7px; font-size:13px; color:var(--muted-foreground); }
 .vf-values dd { margin:0; font-size:clamp(16px,2.4vw,22px); font-weight:550; line-height:1.35; }
@@ -595,6 +600,11 @@
 .vf-static .vf-station[data-terminal] { border-radius:24px; background:var(--viz-series-1); color:var(--background); }
 .vf-graph .vf-edge-label { fill:var(--foreground); font-size:12.5px; stroke-width:5px; }
 .vf-graph-detail:empty { display:none; }
+.vf-graph-detail .vf-directions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr)); gap:10px; }
+.vf-directions section { display:grid; align-content:start; gap:5px; padding-inline-start:10px; }
+.vf-directions li { padding:0; }
+.vf-station.vf-incoming { border-inline-start:4px solid var(--viz-series-2); }
+.vf-station.vf-outgoing { border-inline-end:4px solid var(--viz-series-1); }
 .vf-graph-detail .vf-graph-key { font-size:13px; }
 /* preset lineage */
 .vf-kin-tree { position:relative; }

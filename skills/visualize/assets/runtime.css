@@ -224,6 +224,15 @@ hr { width: 100%; height: 1px; margin: 8px 0; border: 0; background: var(--borde
 .viz-carousel { position: relative; min-width: 0; }
 .viz-carousel:has(> .viz-carousel-controls) { min-height: 48px; padding-bottom: 48px; }
 .viz-carousel > [data-variant][hidden] { display: none !important; }
+/* Compare alternate pages without moving the switch or the controls below. */
+.viz-compare { display:grid; grid-template-columns:minmax(0,1fr); row-gap:12px; }
+.viz-compare > dash-tabs { grid-area:1/1; align-items:stretch; gap:5px; }
+.viz-compare > dash-tabs button[role=tab] { min-height:38px; max-width:100%; overflow-wrap:anywhere; background:var(--card); color:var(--foreground); border:1px solid var(--border); border-radius:7px; padding:6px 14px; font-weight:600; cursor:pointer; }
+.viz-compare > dash-tabs button[aria-selected=true] { background:var(--primary); color:var(--primary-foreground); border-color:var(--primary); }
+.viz-compare > dash-tabs button:focus-visible, .viz-compare > [data-variant]:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+.viz-compare > [data-variant] { grid-area:2/1; min-width:0; margin-block:0; }
+.viz-compare > [data-variant][inert] { visibility:hidden; pointer-events:none; }
+@media (pointer:coarse) { .viz-compare > dash-tabs button[role=tab] { min-height:44px; } }
 .viz-carousel > [data-variant] { isolation: isolate; }
 .viz-carousel-controls {
   position: absolute; z-index: 2; bottom: 6px; left: 50%; transform: translateX(-50%);

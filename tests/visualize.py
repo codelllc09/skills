@@ -26,7 +26,9 @@ class Launcher(unittest.TestCase):
             (["png","a.html","out.png","2","--page","--width","360","--dark"],
              [str(run.EXPORT_PNG),"a.html","out.png","2","--page","--width","360","--dark"]),
             (["check", "a page.html"], [str(run.CHECK_PAGE), "a page.html"]),
+            (["check", "--offline", "a.html"], [str(run.CHECK_PAGE), "a.html", "--offline"]),
             (["check","a.html","--one-page"], [str(run.CHECK_PAGE),"a.html","--one-page"]),
+            (["check","a.html","--png"], [str(run.CHECK_PAGE),"a.html","--png"]),
             (["check", "a.html", "--test", "()=>true"], [str(run.CHECK_PAGE),"a.html","--test","()=>true"]),
             (["setup"], None),
         ]
@@ -176,6 +178,29 @@ class Launcher(unittest.TestCase):
                 load("0,1/2,1",**invalid)
         self.assertEqual(render.figure_source("scene","{}",source="</script>").count("</script>"),1)
 
+    def test_verify_page_is_read_only(self):
+        import render, io
+        source = self.root / "page.html"
+        source.write_bytes(b"<!doctype html><h1>original page</h1>")
+        fragment = source.with_suffix(".fragment.html")
+        fragment.write_bytes(b"prior source")
+        for option in (["--verify"], ["--png"], ["--one-page"], ["--test", "()=>true"]):
+            with patch.object(sys, "argv", ["render.py", str(source), *option]), \
+                 patch("render.subprocess.run") as child:
+                child.return_value.returncode = 1
+                self.assertEqual(render.main(), 1)
+                cmd = child.call_args.args[0]
+                self.assertIn("--offline", cmd)
+                self.assertIn(str(source), cmd)
+                self.assertEqual(cmd[cmd.index(str(source))+1:], [] if option==["--verify"] else option)
+        for wrong in (["--app"], ["--verify", "--title", "xx"], ["--verify", "--auto-dir"]):
+            with patch.object(sys, "argv", ["render.py", str(source), *wrong]), \
+                 patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"  \n"))), \
+                 patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                render.main()
+        self.assertEqual(source.read_bytes(), b"<!doctype html><h1>original page</h1>")
+        self.assertEqual(fragment.read_bytes(), b"prior source")
+
     def test_app_round_trip(self):
         import io, render
         out = self.root / "app.html"
@@ -214,6 +239,62 @@ class Launcher(unittest.TestCase):
             self.assertEqual(src.count("</script>"), 1)
             self.assertIn("takeaway:summaryCaption", src)
             self.assertIn("sourceCaption", src)
+
+    def test_bar_row_differences_before_grouping(self):
+        import json, render
+        f = self.root / "adjustments.csv"
+        def read(body, **opts):
+            f.write_text(body,encoding="utf-8")
+            raw=render.csv_view(f, ["place","received"], "Net", False, "en",
+                                chart="bar", minus="spent", sort="desc", **opts)
+            self.assertNotIn("PRIVATE", raw)
+            return json.loads(json.loads(raw.split("JSON.parse(")[1].split(");")[0]))
+        rows="place,spent,received,note\nY,1,1,PRIVATE\nZ,0.1,0.3,PRIVATE\nX,2,1,PRIVATE"
+        points=[{"x":"Z","y":0.2},{"x":"Y","y":0},{"x":"X","y":-1}]
+        self.assertEqual(read(rows)["points"],points)
+        batch=rows+"\nX,0,2,PRIVATE"
+        got=read(batch,agg="sum")
+        self.assertEqual(got["points"],[{"x":"X","y":1}]+points[:2])
+        self.assertEqual(got["y"],"received − spent")
+        self.assertEqual(read(batch,agg="mean",where=[["place","X"]])["points"],[{"x":"X","y":0.5}])
+        for bad in [rows+"\nZ,,3,text", rows+"\nX,0,,text", rows+"\nY,1e309,1e309,text"]:
+            with self.assertRaises(ValueError):read(bad,agg="sum")
+        with self.assertRaises(ValueError):read(rows,agg="count")
+        with self.assertRaises(ValueError):read(batch)
+        with self.assertRaises(ValueError):
+            render.csv_view(f,["place","received"],"Net",False,"en",chart="bar",minus="received")
+
+    def test_time_grid_gaps_are_explicit_and_bounded(self):
+        import json, render
+        f = self.root / "period.csv"
+        def read(body, every=None, trend=False, **kw):
+            f.write_text(body, encoding="utf-8")
+            src = render.csv_view(f, None, "test", trend, "en", chart=None if trend else "line", every=every, **kw)
+            return json.loads(json.loads(src.split("JSON.parse(")[1].split(");")[0]))
+        leap = "t,n\n2024-03-02,3\n2024-02-28,0\n2024-03-01,\n"
+        self.assertEqual(read(leap)["series"], [["n",[0,None,3]]])
+        line = read(leap,"day")
+        self.assertEqual(line["series"], [["n",[0,None,None,3]]])
+        self.assertEqual(line["labels"], ["2024-02-28","2024-02-29","2024-03-01","2024-03-02"])
+        self.assertEqual(line["positions"][-1]-line["positions"][0],3)
+        trend = read(leap, "day", True)
+        self.assertEqual(trend["dates"],line["labels"])
+        self.assertEqual(trend["panels"][0]["data"],[0,None,None,3])
+        wide = "t,a,b\n2024-01,0,3\n2023-11,5,4"
+        monthly = read(wide,"month",True)
+        self.assertEqual(monthly["labels"],["2023-11","2023-12","2024-01"])
+        self.assertEqual(monthly["x"][-1]-monthly["x"][0],2)
+        self.assertEqual([v["data"] for v in monthly["panels"]],[[5,None,0],[4,None,3]])
+        raw = "t,name,n\n2025-02,a,0\n2024-12,b,8\n2025-02,a,2"
+        self.assertEqual(read(raw,"month",long_fields=["t","name","n"],agg="sum")["series"],
+                         [["a",[None,None,2]],["b",[8,None,None]]])
+        for text,ev,opts in [(wide,"day",{}),(leap,"month",{}),("t,n\n1,3\n2,4","day",{}),
+                             ("t,v\n0001-01-01,4\n9999-01-01,5","day",{}),
+                             ("t,v\n2025-02,5\n2025-04,9","month",dict(mark="rise"))]:
+            with self.assertRaises(ValueError):
+                read(text,ev,**opts)
+        with self.assertRaisesRegex(ValueError,"--every"):
+            render.csv_view(f,None,"test",False,"en",chart="bar",every="day")
 
     def test_plot_csv_and_named_filters(self):
         import json, render
@@ -375,6 +456,164 @@ class Charts(unittest.TestCase):
         self.assertEqual(p.evaluate("document.documentElement.scrollWidth"), width)
         return p
 
+    def test_comparison_pages_preserve_shared_and_local_state(self):
+        from check_page import PROBE
+        html = """<label>n <input type="range" id="n" min="1" max="9" value="2"></label>
+          <div class="viz-compare" data-active-variant="B" aria-label="Views">
+          <section data-variant="A"><input id="memo" value="first"></section>
+          <section data-variant="B"><div style="height:120px">B</div><output id="out"></output></section>
+          <section data-variant="C">C</section></div><p id="after">End</p>
+          <script>UI.live(()=>UI.id("out").textContent=2*UI.id("n").value)</script>"""
+        for width in [320,800]:
+            p=self.app(html,width,"dark" if width==320 else "light")
+            panel=p.get_by_role("tabpanel")
+            tabs=p.get_by_role("tab")
+            self.assertEqual(tabs.count(),3)
+            self.assertEqual(panel.count(),1)
+            self.assertTrue(panel.inner_text().startswith("B"))
+            after=p.locator("#after").bounding_box()["y"]
+            tabs.nth(1).focus()
+            p.keyboard.press("ArrowLeft")
+            self.assertTrue(tabs.first.evaluate("e=>document.activeElement===e"))
+            p.locator("#memo").fill("saved")
+            p.locator("#n").fill("6")
+            tabs.first.focus()
+            p.keyboard.press("End")
+            self.assertEqual(panel.inner_text(),"C")
+            p.keyboard.press("ArrowLeft")
+            self.assertEqual(panel.locator("output").inner_text(),"12")
+            self.assertTrue(tabs.nth(1).evaluate("e=>document.activeElement===e"))
+            if width==320:tabs.first.tap()
+            else:tabs.first.click()
+            self.assertEqual(panel.locator("#memo").input_value(),"saved")
+            self.assertEqual(p.locator("#n").input_value(),"6")
+            self.assertAlmostEqual(p.locator("#after").bounding_box()["y"],after,delta=.5)
+            checks=p.evaluate(PROBE)
+            self.assertTrue(any(x.get("type")=="views" and "3/3" in x["summary"] for x in checks),checks)
+            self.assertEqual(panel.locator("#memo").input_value(),"saved")
+            self.assertFalse(p.evaluate(self.metrics)["controlHits"])
+            p.evaluate("document.querySelector('dash-tabs').value='B'")
+            self.assertEqual(panel.locator("output").inner_text(),"12")
+            p.evaluate("document.querySelector('[role=tab]').removeAttribute('aria-controls')")
+            self.assertTrue(any(x.get("failure") for x in p.evaluate(PROBE)))
+
+    def test_documented_comparison_snippets(self):
+        root=Path(__file__).resolve().parents[1]/"skills/visualize"
+        guide=(root/"SKILL.md").read_text(encoding="utf-8")
+        example=guide.split("--app --verify <<'HTML'\n",1)[1].split("\nHTML\n",1)[0]
+        p=self.app(example,360)
+        self.assertIn("10",p.get_by_role("tabpanel").inner_text())
+        p.locator("#n").fill("6")
+        p.get_by_role("tab").last.tap()
+        self.assertIn("24",p.get_by_role("tabpanel").inner_text())
+        p.get_by_role("tab").first.tap()
+        self.assertIn("30",p.get_by_role("tabpanel").inner_text())
+        guide=(root/"references/runtime-api.md").read_text(encoding="utf-8")
+        example=guide.split("### dash-tabs\n",1)[1].split("```html\n",1)[1].split("\n```",1)[0]
+        p=self.app(example,800,"dark")
+        self.assertEqual(p.locator("#dot").get_attribute("cx"),"80")
+        p.get_by_role("tab").first.focus()
+        p.keyboard.press("ArrowRight")
+        self.assertEqual(p.locator("#dot").get_attribute("cx"),"160")
+        p.keyboard.press("Home")
+        self.assertEqual(p.locator("#dot").get_attribute("cx"),"80")
+
+    def test_same_diagram_recipe_keeps_the_other_parameter(self):
+        root=Path(__file__).resolve().parents[1]/"skills/visualize"
+        guide=(root/"SKILL.md").read_text(encoding="utf-8")
+        src=guide.split("--kind scene --verify <<'FIG'\n",1)[1].split("\nFIG\n",1)[0]
+        for w in (320,800):
+            p=self.render("scene",src,w)
+            def positions():
+                return p.locator("svg.vf-paper circle").evaluate_all("els=>els.map(c=>+c.getAttribute('cx'))")
+            self.assertEqual(positions(),[20,70])
+            slider=p.locator("input[type=range]")
+            slider.fill("60")
+            p.get_by_role("button",name="加倍").click()
+            self.assertEqual(positions(),[20,140])
+            self.assertIn("120 cm",p.locator("svg.vf-paper").text_content())
+            p.get_by_role("button",name="原值").click()
+            self.assertEqual(slider.input_value(),"60")
+            self.assertEqual(positions(),[20,80])
+            self.assertFalse(p.evaluate(self.metrics)["partial"])
+
+    def test_readout_width_does_not_move_a_shared_drawing(self):
+        from check_page import PROBE
+        spec="""{controls:{mode:["Phase",["Start","Finish"],0]},draw({mode},ui){
+          ui.stats([["Phase",mode?"Finish":"Start"],["Distance","67 km"],["Unit","m"],
+                    ["Speed","4.5 km/h"],["Result",mode?"Over limit":"OK"]])
+          const d=ui.paper(240,100)
+          d.circle(mode?150:50,40,10)
+        }}"""
+        for width in [320,360,390,800]:
+            p=self.render("scene",spec,width)
+            def top():
+                return p.locator(".vf-paper").bounding_box()["y"]
+            initial=top()
+            p.get_by_role("button",name="Finish").click()
+            self.assertAlmostEqual(top(),initial,delta=1)
+            p.get_by_role("button",name="Start").click()
+            self.assertAlmostEqual(top(),initial,delta=1)
+            def movement():
+                return [x for x in p.evaluate(PROBE) if "diagram moved" in x["summary"]]
+            self.assertFalse(movement())
+            if width==360:
+                p.add_style_tag(content=".vf:has(.vf-switch button:last-child[aria-pressed=true]) .vf-values{padding-bottom:40px}")
+                self.assertTrue(movement())
+
+    def test_diagram_wider_than_its_inner_frame(self):
+        from check_page import PROBE
+        p=self.app("""<div class="viz-compare">
+        <div data-variant="Overview"><svg width="100%" height="90"></svg></div>
+        <div data-variant="Detail">
+          <div style="overflow-x:auto"><svg style="min-width:710px" height="100"></svg></div>
+          <div style="overflow:hidden"><canvas style="width:650px;max-width:none"></canvas></div>
+        </div></div>""",360)
+        self.assertFalse(p.evaluate(self.metrics)["partial"])
+        checks=p.evaluate(PROBE)
+        self.assertTrue(any(x.get("review") and "Detail" in x["summary"] and "partial" in x["summary"]
+                            for x in checks),checks)
+        p.get_by_role("tab").last.tap()
+        m=p.evaluate(self.metrics)
+        self.assertEqual(m["width"],360)
+        self.assertTrue(any(s.startswith("scroll svg") for s in m["partial"]),m["partial"])
+        self.assertTrue(any(s.startswith("clip canvas") for s in m["partial"]),m["partial"])
+        p.evaluate("""()=>{for(const e of document.querySelectorAll('canvas,svg')){e.style.minWidth='0';e.style.maxWidth='100%'}}""")
+        self.assertFalse(p.evaluate(self.metrics)["partial"])
+
+    def test_probe_inspects_inactive_view_and_returns(self):
+        from check_page import PROBE
+        p=self.app("""<div class="viz-compare">
+          <section data-variant="Clean">OK</section>
+          <section data-variant="Other"><output>NaN mm</output>
+          <svg width="90" height="32" style="overflow:hidden"><text x="82" y="19">Overrun</text></svg>
+          </section></div>""",360)
+        self.assertFalse(p.evaluate(self.metrics)["invalid"])
+        result=p.evaluate(PROBE)
+        for key in ("invalid","clipped"):
+            self.assertTrue(any(x.get("review") and "Other" in x["summary"] and key in x["summary"]
+                                for x in result),result)
+        self.assertEqual(p.get_by_role("tabpanel").inner_text(),"OK")
+        self.assertFalse(any(x.get("failure") for x in result))
+
+    def test_comparisons_are_scoped_and_legacy_navigation_still_works(self):
+        fragment = """<div class="viz-compare"><div data-variant="A">A</div><div data-variant="B">B</div></div>"""
+        legacy = fragment.replace("viz-compare","viz-carousel")
+        p=self.app(fragment*2+legacy+'<dash-tabs id="days"></dash-tabs>',360)
+        self.assertTrue(p.evaluate("""()=>{const ids=[...document.querySelectorAll('[id]')].map(e=>e.id);
+          return ids.length===new Set(ids).size}"""))
+        p.locator(".viz-compare").nth(1).get_by_role("tab",name="B").tap()
+        self.assertEqual(p.get_by_role("tabpanel").all_inner_texts(),["A","B"])
+        p.locator(".viz-carousel-next").click()
+        self.assertEqual(p.locator(".viz-carousel").get_attribute("data-active-variant"),"B")
+        p.evaluate("""()=>{const d=document.querySelector('#days');d.items=[{value:0,label:'Sun'},{value:1,label:'Mon'}];
+            d.addEventListener('change',e=>window.selected=e.detail.value)}""")
+        p.locator("#days [role=tab]").first.focus()
+        p.keyboard.press("ArrowRight")
+        p.keyboard.press("ArrowRight")
+        self.assertEqual(p.evaluate("window.selected"),0)
+        self.assertEqual(p.locator("#days [aria-selected=true]").inner_text(),"Sun")
+
     def test_live_range_and_reset(self):
         form = """<form class="panel">
         <div class="row">
@@ -399,6 +638,19 @@ class Charts(unittest.TestCase):
             }"""), w == 320)
             if w == 320:
                 self.assertGreaterEqual(p.locator("button").bounding_box()["height"],44)
+
+    def test_touch_mark_and_button_geometry(self):
+        pg = self.app("""<style>.mark{position:absolute;height:34px;padding:0;left:10px;width:115px}
+        .row2{top:40px}</style><section style="position:relative;height:100px">
+        <button class="mark" style="top:0">First</button><button class="mark row2">Next</button>
+        <button hidden class="mark" style="top:0">Closed</button></section><button id="ordinary">Open</button>""")
+        self.assertGreaterEqual(pg.locator("#ordinary").bounding_box()["height"], 44)
+        self.assertEqual(pg.locator(".mark").first.bounding_box()["height"],34)
+        self.assertFalse(pg.evaluate(self.metrics)["controlHits"])
+        pg.locator(".row2").evaluate("e=>e.style.top='30px'")
+        self.assertEqual(pg.evaluate(self.metrics)["controlHits"],[["First","Next","115×4px"]])
+        pg.locator(".row2").evaluate("e=>e.style.top='33px'")
+        self.assertFalse(pg.evaluate(self.metrics)["controlHits"])
 
     def test_app_drag_hit_capture_and_release(self):
         p = self.app("""<canvas width="480" height="240" id="area"
@@ -518,6 +770,23 @@ class Charts(unittest.TestCase):
             self.assertAlmostEqual(bounds[0][0]+bounds[0][1],bounds[3][0],delta=.1)
             self.assertAlmostEqual(bounds[0][1]*2,bounds[3][1]*3,delta=.1)
             self.assertEqual(bounds[2][1],0)
+
+    def test_small_daily_chart_preserves_dates_and_marks_missing(self):
+        import render
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp)/"daily.csv"
+            f.write_text("date,n\n2024-03-05,7\n2024-02-25,2\n2024-02-26,0\n2024-02-28,3\n2024-02-29,\n2024-03-01,5\n2024-03-02,4\n2024-03-03,2\n2024-03-04,0", encoding="utf-8")
+            fragment = render.csv_view(f, None, "Daily", False, "zh-TW", chart="line", mark="max", every="day")
+        for w,theme in [(320,"light"),(360,"dark"),(800,"light")]:
+            page = self.open_page(render.render(fragment,"Chart","zh-TW"),"line",w,theme)
+            axis = page.locator('[aria-label="x-axis tick label"] text')
+            self.assertEqual(axis.count(),10)
+            gaps = page.locator('[aria-description="missing"] text')
+            self.assertEqual(gaps.all_text_contents(),["缺測","缺測"])
+            self.assertEqual(page.locator('[aria-label="line"] path').first.get_attribute("d").count("M"),3)
+            self.assertEqual(page.locator('[aria-label="dot"]').first.locator("circle").count(),8)
+            self.assertTrue(axis.evaluate_all("""els=>els.every((e,i)=>!i||
+               e.getBoundingClientRect().left>=els[i-1].getBoundingClientRect().right-1)"""))
 
     def test_shared_legend_symbols_and_full_wrapped_labels(self):
         import render
@@ -639,6 +908,33 @@ class Charts(unittest.TestCase):
         self.assertLessEqual(page.evaluate(self.metrics)["width"], 361)
         page.evaluate("document.querySelector('.vf-edge').dataset.from='wrong'")
         self.assertTrue(any(t.get("failure") and "graph" in t["summary"] for t in page.evaluate(PROBE)))
+
+    def test_optional_direction_groups(self):
+        from check_page import PROBE
+        cfg = dict(links=[["A","B","fast"],["A","B","slow"],["B","C"],["C","B"],["C","D"]],
+                   directions=["Predecessors","Successors"])
+        for width,theme in [(320,"dark"),(880,"light")]:
+            page = self.render("graph",cfg,width,theme)
+            panels = page.locator(".vf-directions section")
+            self.assertEqual(panels.count(),0)
+            checks = page.evaluate(PROBE)
+            self.assertTrue(any(x.get("type")=="node" and x["changed"] for x in checks), checks)
+            for name,left,right in [("B",["A","C"],["C"]),("A",[],["B"]),("D",["C"],[])]:
+                page.get_by_role("button", name=name, exact=True).click()
+                self.assertEqual(panels.count(),2)
+                for i,expected in enumerate([left,right]):
+                    box = panels.nth(i)
+                    self.assertEqual(box.locator("b").inner_text(),cfg["directions"][i])
+                    self.assertEqual(box.locator("li").evaluate_all("es=>es.map(e=>e.dataset.neighbor)"),expected)
+                    if not expected:self.assertEqual(box.locator(".vf-empty").inner_text(),"None")
+                self.assertEqual(page.locator(".vf-incoming").count(),len(left))
+                self.assertEqual(page.locator(".vf-outgoing").count(),len(right))
+                if name=="B":self.assertIn("fast / slow",panels.first.inner_text())
+                self.assertLessEqual(page.evaluate(self.metrics)["width"],width+1)
+            page.get_by_role("button",name="Show all").click()
+            self.assertEqual(page.locator(".vf-incoming,.vf-outgoing,.vf-directions").count(),0)
+            page.evaluate("document.querySelector('.vf-edge').dataset.to='other'")
+            self.assertTrue(any(x.get("failure") for x in page.evaluate(PROBE)))
 
     def test_graph_legacy_and_static(self):
         cfg = {"links":[["A","B","first"],["B","C","next"],["C","A","review"]]}
@@ -1419,6 +1715,35 @@ class Charts(unittest.TestCase):
         page.locator('.vf-play[data-direction="-1"]').click()
         page.wait_for_function("()=>document.querySelector('input[type=range]').value==='0'")
         self.assertEqual(page.locator('.vf-play[aria-pressed=true]').count(),0)
+
+    def test_png_companion_is_optional_and_uses_initial_state(self):
+        import struct, subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "plot (1).html"
+            html = ('<!doctype html><style>body{margin:0;height:180px}</style>'
+                    '<button onclick="document.body.style.height=\'300px\'">Open</button>'
+                    '<p>This is the initial chart. The browser test changes its height after loading.</p>')
+            path.write_text(html, encoding="utf-8")
+            def audit(*options):
+                return subprocess.run([sys.executable, str(run.CHECK_PAGE), str(path), "--offline", *options],
+                                      capture_output=True, text=True, timeout=45)
+            test = "()=>{document.querySelector('button').click();return document.body.offsetHeight===300}"
+            result = audit("--test", test)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(list(path.parent.glob("*.png")))
+            path.with_suffix(".png").write_bytes(b"older image")
+            result = audit("--png", "--test", test)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            image = path.with_name("plot (1)-2.png")
+            self.assertEqual(struct.unpack(">II", image.read_bytes()[16:24]), (1600, 360))
+            self.assertIn(image.as_uri(), result.stdout)
+            self.assertIn(path.as_uri(), result.stdout)
+            self.assertEqual(path.read_text(encoding="utf-8"), html)
+            self.assertEqual(path.with_suffix(".png").read_bytes(), b"older image")
+            result = audit("--png", "--test", "()=>false")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("FAIL", result.stderr)
+            self.assertFalse(path.with_name("plot (1)-3.png").exists())
 
     def test_png_page_capture_and_bounds(self):
         import struct

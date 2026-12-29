@@ -268,12 +268,52 @@
   // ---------------------------------------------------------------- carousel
   const chevron = (dir) =>
     `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="${dir < 0 ? "M10 3.5 5.5 8l4.5 4.5" : "M6 3.5 10.5 8 6 12.5"}" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const variantSelector = ".viz-carousel,.viz-compare";
+  let comparisonID = 0;
+  const initComparison = (root, panels) => {
+    const tabs = document.createElement("dash-tabs");
+    const names = panels.map(p => p.dataset.variant.trim());
+    if (names.some(v => !v) || new Set(names).size !== names.length)
+      throw Error("viz-compare: give each data-variant a unique nonempty label");
+    const label = root.getAttribute("aria-label") || (/^zh/.test(document.documentElement.lang) ? "方案" : "Variants");
+    tabs.setAttribute("aria-label", label);
+    tabs.items = names.map(value => ({value}));
+    tabs.value = names.includes(root.dataset.activeVariant) ? root.dataset.activeVariant : names[0];
+    root.prepend(tabs);
+    const fresh = () => {
+      let id;
+      do { id = "viz-compare-" + (++comparisonID); } while (document.getElementById(id));
+      return id;
+    };
+    panels.forEach((panel,i) => {
+      const button = tabs.children[i];
+      button.id = fresh();
+      if (!panel.id) panel.id = fresh();
+      button.setAttribute("aria-controls", panel.id);
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", button.id);
+      panel.tabIndex = 0;
+      panel.hidden = false;
+    });
+    const show = () => {
+      root.dataset.activeVariant = tabs.value;
+      panels.forEach((panel,i) => {
+        // Keep the same grid track and live DOM, with just one focusable page.
+        panel.inert = names[i] !== tabs.value;
+        panel.setAttribute("aria-hidden", String(panel.inert));
+      });
+    };
+    tabs.addEventListener("viz-view", show);
+    show();
+  };
   const initCarousel = root => {
     if (root.dataset.vizCarouselReady) return;
+    if (root.matches(".viz-compare") && document.readyState === "loading") return;
     const panels = [...root.querySelectorAll(":scope > [data-variant]")];
     if (!panels.length) return;
     root.dataset.vizCarouselReady = "1";
     root.setAttribute("role", "group");
+    if (root.matches(".viz-compare")) return initComparison(root, panels);
     panels.forEach((panel, i) => {
       panel.hidden = i !== 0;
       panel.setAttribute("role", "group");
@@ -628,12 +668,23 @@
     get items() { return this._items || []; }
     set items(v) { this._items = Array.isArray(v) ? v : []; this._render(); }
     get value() { return this._value; }
-    set value(v) { this._value = v; this._render(); }
+    set value(v) {
+      if (this.isConnected && this.children.length && this.items.some(x => String(x.value) === String(v))) this._select(v, false);
+      else { this._value = v; this._render(); }
+    }
     _select(value, emit) {
-      if (this._value === value) return;
-      this._value = value;
-      this._render();
-      if (emit) this.dispatchEvent(new CustomEvent("change", { detail: { value }, bubbles: true }));
+      const item = this.items.find(entry => String(entry.value) === String(value));
+      if (!item || this._value === item.value) return;
+      this._value = item.value;
+      // Updating in place preserves keyboard focus and panel associations.
+      for (const btn of this.querySelectorAll(":scope > button[role='tab']")) {
+        const selected = btn.dataset.value === String(item.value);
+        btn.classList.toggle("active", selected);
+        btn.setAttribute("aria-selected", String(selected));
+        btn.tabIndex = selected ? 0 : -1;
+      }
+      this.dispatchEvent(new Event("viz-view"));
+      if (emit) this.dispatchEvent(new CustomEvent("change", { detail: { value: item.value }, bubbles: true }));
     }
     _render() {
       if (!this.isConnected) return;
@@ -2128,7 +2179,7 @@
   // ---------------------------------------------------------------- boot
   const boot = () => {
     initTabs();
-    for (const root of document.querySelectorAll(".viz-carousel")) initCarousel(root);
+    for (const root of document.querySelectorAll(variantSelector)) initCarousel(root);
     scanIcons();
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
@@ -2139,8 +2190,8 @@
       if (m.type === "childList") {
         for (const node of m.addedNodes) {
           if (!(node instanceof Element)) continue;
-          if (node.matches?.(".viz-carousel")) initCarousel(node);
-          if (node.querySelector?.(".viz-carousel")) node.querySelectorAll(".viz-carousel").forEach(initCarousel);
+          if (node.matches(variantSelector)) initCarousel(node);
+          node.querySelectorAll(variantSelector).forEach(initCarousel);
           if (node.matches?.("[data-lucide]") || node.querySelector?.("[data-lucide]")) { scanIcons(); break; }
         }
       }

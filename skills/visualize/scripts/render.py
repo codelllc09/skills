@@ -3,7 +3,9 @@
 
 Usage: render.py <fragment.html|-> [destination.html] [--kind KIND | --app] [--title T] [--verify]
        render.py output.html (--line | --bar | --dot | --box | --trend | --matrix | --points | --lookup | --rates) <input.csv|-> [--columns NAME ...] [--verify]
-Contract: fragment is not a full document; see SKILL.md.
+       render.py existing.html (--verify | --png) [--test FUNCTION] [--one-page]
+Use --png to verify and attach a PNG of the initial view alongside the HTML.
+Only the single-path verification form accepts a complete document. It never rewrites it.
 """
 from __future__ import annotations
 
@@ -222,12 +224,14 @@ def embedded_csv(path: Path, columns: list[str] | None = None) -> str:
 def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lang: str | None,
              *, long_fields=None, matrix=False, points_only=False, indexed=False, unit="", source="",
              gap=None, above=None, below=None, rates=False, where=None, agg=None, summary="", filters=None,
-             chart=None, mark=None, label=None, by=None, sort=None) -> str:
+             chart=None, mark=None, label=None, by=None, sort=None, every=None, minus=None) -> str:
     """Map CSV fields directly to existing views. No implicit fill, aggregation or rebasing."""
     import math
     def tr(hant, hans, en):
         return en if lang == "en" else hans if lang in ("zh-CN", "zh-Hans") else hant
 
+    if every is not None and (every not in ("day","month") or not (trend or chart == "line")):
+        raise ValueError("--every day|month requires --line or --trend")
     if long_fields and (columns or len(long_fields)!=3 or len(set(long_fields))!=3):
         raise ValueError("--long needs three distinct fields, without --columns")
     if (indexed or any(z is not None for z in (gap, above, below))) and not trend:
@@ -261,7 +265,10 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
     if rates and (long_fields or trend or matrix or points_only or chart or
                   (columns and (len(columns) not in (3,4) or len(set(columns)) != len(columns)))):
         raise ValueError("--rates needs three or four distinct fields: row [column] part total")
-    extra = [k for k in (by, label) if k]
+    if minus is not None and (chart != "bar" or not columns or len(columns)!=2 or
+                              not minus or minus in columns or agg == "count"):
+        raise ValueError("--minus requires --bar --columns GROUP VALUE --minus DEDUCTION with distinct fields, not --agg count")
+    extra = [k for k in (by, label, minus) if k]
     selected = long_fields or (columns + extra if columns else None)
     fields, rows = csv_records(path, selected, allow_stdin=True, where=where)
     if extra:
@@ -330,6 +337,14 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
             a, b = r[x].strip(), r[y].strip()
             if not a:
                 raise ValueError(f"--{chart} needs nonempty positions")
+            if minus is not None:
+                from decimal import Decimal
+                deduction = r[minus].strip()
+                if not b or not deduction:
+                    raise ValueError("--minus needs both readings on every selected row. Resolve blanks explicitly")
+                number(b)
+                number(deduction)
+                b = str(Decimal(b)-Decimal(deduction))
             if agg:
                 entries = batches.setdefault(a, [])
                 if b:
@@ -354,7 +369,7 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
             raise ValueError(f"--{chart} needs numeric readings")
         if len(groups) > 6:
             raise ValueError("--by supports up to six distinct groups. Filter with --where")
-        spec = {"kind":chart, "title":title, "x":x, "y":y, "points":sorted_points(points), "unit":unit,
+        spec = {"kind":chart, "title":title, "x":x, "y":f"{y} − {minus}" if minus else y, "points":sorted_points(points), "unit":unit,
                 "by":by, "mark":mark, "label":label}
         if any(p["y"] is None for p in points):
             spec["note"] = (tr("空缺標為 —", "缺测标为 —", "Missing values shown as —") if chart == "bar"
@@ -512,9 +527,28 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
         options["categorical"] = True
     if gap is not None:
         options["maxGap"] = gap
-    options["labels"] = [raw[i] for i in order]
+    labels = [raw[i] for i in order]
+    # Only a declared sampling interval makes absent positions missing observations.
+    if every:
+        if every == "day" and all(dates):
+            positions = [date.fromisoformat(t).toordinal() for t in labels]
+        elif every == "month" and all(months):
+            positions = options["x"]
+        else:
+            raise ValueError("--every day needs YYYY-MM-DD, --every month needs YYYY-MM")
+        span = range(positions[0], positions[-1]+1)
+        if len(span)*len(names) > 100000:
+            raise ValueError("--every would exceed 100000 cells, choose a shorter interval")
+        present = dict(zip(positions, order))
+        order = [present.get(i) for i in span]
+        if every == "day":
+            labels = options["dates"] = [date.fromordinal(i).isoformat() for i in span]
+        else:
+            options["x"] = list(span)
+            labels = [f"{i//12:04d}-{i%12+1:02d}" for i in span]
+    options["labels"] = labels
     for k,name in enumerate(names):
-        points = [reading(i,k) for i in order]
+        points = [None if i is None else reading(i,k) for i in order]
         if not any(v is not None for v in points):
             raise ValueError("trend: a selected column has no readings")
         if indexed:
@@ -756,6 +790,29 @@ def render(source: str, title: str, lang: str | None = None) -> str:
 """
 
 
+def verify_page(out: Path, args, *, offline=False) -> int:
+    # A provisioned skill interpreter already has the browser driver. Running
+    # the checker directly also works in a read-only installation.
+    import importlib.util
+    if (Path(sys.prefix).resolve() == (ROOT / ".venv").resolve()
+            and importlib.util.find_spec("playwright") is not None):
+        cmd = [sys.executable, str(ROOT / "scripts/check_page.py")]
+    else:
+        cmd = [sys.executable, str(ROOT / "scripts/run.py"), "check"]
+    if offline:
+        cmd.append("--offline")
+    cmd.append(str(out))
+    if args.png:
+        cmd.append("--png")
+    if args.shots:
+        cmd.extend(["--shots", str(args.shots)])
+    if args.one_page:
+        cmd.append("--one-page")
+    if args.test is not None:
+        cmd.extend(["--test", args.test])
+    return subprocess.run(cmd).returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -768,6 +825,7 @@ def main() -> int:
     quick = parser.add_mutually_exclusive_group()
     quick.add_argument("--line", type=Path, help="Plot line chart, shared y-axis, time or ordered categories and numeric series")
     quick.add_argument("--bar", type=Path, help="Plot horizontal bars with values, one row per category")
+    parser.add_argument("--minus", metavar="FIELD", help="--bar --columns GROUP VALUE: subtract FIELD on each row before aggregation. Both readings required")
     quick.add_argument("--dot", type=Path, help="Plot scatter: two numeric fields with optional groups")
     quick.add_argument("--box", type=Path, help="Plot box plots: category and individual measurement")
     quick.add_argument("--trend",type=Path,help="CSV to linked plots. First field is the axis, remaining fields are numbers")
@@ -786,6 +844,7 @@ def main() -> int:
     parser.add_argument("--columns", nargs="+", help="only embed these CSV columns")
     parser.add_argument("--long", nargs=3, metavar=("ROW", "SERIES", "VALUE"), help="map three fields to a trend or heatmap")
     parser.add_argument("--index", action="store_true", help="compare trends from a common base of 100 and keep raw values")
+    parser.add_argument("--every", choices=("day","month"), help="--line or --trend: add missing dates (YYYY-MM-DD) or months (YYYY-MM) between the first and last readings as gaps")
     parser.add_argument("--gap", type=float, help="break a trend across gaps longer than this many minutes, days, months or axis units")
     threshold = parser.add_mutually_exclusive_group()
     threshold.add_argument("--above", type=float, help="mark readings strictly above this limit and report the longest runs")
@@ -802,6 +861,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=0, help="--serve port, 0 picks a free port")
     parser.add_argument("--check", action="store_true", help="validate the fragment offline without rendering")
     parser.add_argument("--verify", action="store_true", help="open the result in a fresh headless browser for layout and JS checks")
+    parser.add_argument("--png", action="store_true", help="verify offline and also save a 2x PNG of the initial page next to the HTML")
     parser.add_argument("--test", help="offline browser JS assertion function, implies --verify")
     parser.add_argument("--one-page", action="store_true", help="check single-sheet printing offline, implies --verify")
     parser.add_argument("--shots", type=Path, help="save viewport images while verifying (implies --verify)")
@@ -813,6 +873,10 @@ def main() -> int:
         parser.error("--app expects an HTML fragment, not a CSV view or --kind")
     if not chart and (args.by or args.label or args.mark or (args.sort and not args.rates)):
         parser.error("--by/--label require --dot, --mark requires --line, --bar or --dot, --sort requires --bar or --rates")
+    if args.minus is not None and not args.bar:
+        parser.error("--minus needs --bar")
+    if args.every and not (args.line or args.trend):
+        parser.error("--every needs --line or --trend")
     if args.filters and not args.lookup:
         parser.error("--filter requires --lookup")
     if (args.where or args.agg) and not quick_input:
@@ -838,10 +902,17 @@ def main() -> int:
         parser.error("--geojson requires --kind")
     if args.geo_fields and not args.geojson:
         parser.error("--geo-fields requires --geojson")
-    if args.shots or args.one_page or args.test is not None:
+    if args.png or args.shots or args.one_page or args.test is not None:
         args.verify = True
     if args.check and args.verify:
         parser.error("--check and --verify are mutually exclusive")
+    if args.verify and not (args.destination or args.kind or args.app) and args.fragment != Path("-"):
+        if args.serve or args.auto_dir or args.title is not None or args.lib or args.lang:
+            parser.error("to render a fragment, supply both the source and destination")
+        if (args.fragment.suffix.lower() not in (".htm", ".html") or
+            args.fragment.name.lower().endswith(".fragment.html") or not args.fragment.is_file()):
+            parser.error("verify an existing HTML page, or supply a fragment and destination")
+        return verify_page(args.fragment.resolve(), args, offline=True)
     if (args.kind or (args.app and not args.destination and not args.check)) and args.fragment != Path("-"):
         if (args.destination or args.check or sys.stdin.isatty()
             or args.fragment.suffix.lower() not in (".html", ".htm")
@@ -872,9 +943,9 @@ def main() -> int:
                 content = csv_view(quick_input,args.columns,args.title,bool(args.trend),args.lang,
                                    long_fields=args.long, matrix=bool(args.matrix), indexed=args.index,
                                    unit=args.unit, source=args.source, points_only=bool(args.points),
-                                   gap=args.gap, above=args.above, below=args.below, rates=bool(args.rates), where=args.where, agg=args.agg,
+                                   gap=args.gap, every=args.every, above=args.above, below=args.below, rates=bool(args.rates), where=args.where, agg=args.agg,
                                    summary=args.summary, filters=args.filters, chart=chart, by=args.by,
-                                   label=args.label, mark=args.mark, sort=args.sort)
+                                   label=args.label, mark=args.mark, sort=args.sort, minus=args.minus)
             elif args.kind:
                 if args.csv and args.csv.resolve() in (args.destination.resolve(), args.destination.with_suffix(".fragment.html").resolve()):
                     raise ValueError("--csv input must be different from the output")
@@ -897,6 +968,8 @@ def main() -> int:
     app = args.app or source.startswith(APP_MARK + "\n")
     if app:
         source = source.removeprefix(APP_MARK + "\n")
+        if not source.strip():
+            parser.error("--app needs a non-empty HTML fragment. Use output.html --verify to check an existing page")
         if args.csv:
             if args.csv.resolve() in (p.resolve() for p in (args.fragment, args.destination) if p):
                 parser.error("--csv input must be different from the fragment and output")
@@ -942,16 +1015,9 @@ def main() -> int:
     out.write_text(html_out, encoding="utf-8")
     print(f"rendered: {out.resolve()}", flush=True)
     if args.verify:
-        cmd = [sys.executable, str(ROOT / "scripts/run.py"), "check", str(out)]
-        if args.shots:
-            cmd.extend(["--shots", str(args.shots)])
-        if args.one_page:
-            cmd.append("--one-page")
-        if args.test is not None:
-            cmd.extend(["--test", args.test])
-        proc = subprocess.run(cmd)
-        if proc.returncode:
-            return proc.returncode
+        status = verify_page(out, args)
+        if status:
+            return status
     if not args.serve:
         return 0
 

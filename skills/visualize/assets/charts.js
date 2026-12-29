@@ -219,7 +219,24 @@
       options.marginLeft = Math.max(options.marginLeft, Math.ceil(tickSize/2)+4);
       options.marginRight = Math.max(20, Math.ceil(tickSize / 2) + 4);
       const range = width - options.marginLeft - options.marginRight;
-      const space = (domain.at(-1)-domain[0]) * (tickSize+14) / Math.max(1, range);
+      const span = domain.at(-1) - domain[0];
+      const pitch = Math.max(1, range-10) / span;
+      const step = d3.min(d3.pairs(domain), ([a,b]) => (b-a)*pitch);
+      let space = (tickSize+14) / pitch;
+      // Preserve every date on short series. Put the month under the first day
+      // and under changes of month, even in narrow viewports.
+      if (shortDate && step < tickSize+14 && step >= size("00")+3) {
+        const units = labels.map(v => v.slice(5,7));
+        const starts = domain.filter((_,i) => !i || units[i] !== units[i-1]);
+        if (starts.every((v,i) => !i || (v-starts[i-1])*pitch >= size(lang.startsWith("zh") ? "12月" : "Sep")+2)) {
+          const month = new Intl.DateTimeFormat(lang || "en", {month:"short", timeZone:"UTC"});
+          domain.forEach((v,i) => {
+            const label = labels[i].slice(-2);
+            ticks.set(v, !i || units[i] !== units[i-1] ? label+"\n"+month.format(new Date(labels[i])) : label);
+          });
+          space = (size("00")+2)/pitch;
+        }
+      }
       const shown = [domain[0]];
       for (const v of domain.slice(1, -1)) {
         if (v - shown.at(-1) >= space && domain.at(-1) - v >= space) shown.push(v);
@@ -229,6 +246,13 @@
       options.x = {...options.x, ticks:shown, tickFormat:v => ticks.get(v), inset:5, labelOffset:44+extra};
       options.marginBottom += extra;
       if (extra) options.height = (narrow ? 290 : 360)+extra;
+      const missing = domain.filter((_,i) => series.every(([,ys]) => ys[i] == null));
+      if (missing.length && step >= 15) {
+        const label = lang.startsWith("zh") ? (/^zh-(CN|Hans)/i.test(lang) ? "缺测" : "缺測") : "N/A";
+        marks.push(Plot.ruleX(missing, {stroke:tk.muted, strokeOpacity:.11, strokeWidth:Math.min(36,step*.85)}),
+          Plot.text(missing, {x:d=>d, frameAnchor:"middle", text:()=>step>=size(label)+5 ? label : lang.startsWith("zh") ? label.split("").join("\n") : "×",
+            fill:tk.muted, fontSize:11, ariaDescription:"missing"}));
+      }
       const ink = group ? "group" : color;
       const title = p => [group && p.group, p.label, number(p.y)].filter(Boolean).join(" · ");
       if (group) {

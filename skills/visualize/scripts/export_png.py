@@ -25,6 +25,13 @@ def capture_page(page, args, errors):
     page.set_viewport_size({"width": width, "height": 720})
     page.evaluate("document.fonts.ready")
     page.evaluate("() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))")
+    data = page_png(page, width, args.scale, errors)
+    args.out.parent.mkdir(parents=True,exist_ok=True)
+    args.out.write_bytes(data)
+
+
+def page_png(page, width, scale, errors):
+    """Capture a settled page without resizing or opening a second browser."""
     rect = page.evaluate("""() => {
         const body=document.body, root=document.documentElement, box=body.getBoundingClientRect();
         const hasContent=body.innerText.trim() || [...document.querySelectorAll('svg,canvas,img,video')]
@@ -40,12 +47,10 @@ def capture_page(page, args, errors):
     if rect["width"] > width+1:
         raise SystemExit("Page overflows horizontally. Pass --page --width with a wider viewport.")
     height=rect["height"]
-    check_size(width,height,args.scale)
+    check_size(width,height,scale)
     # A clip keeps small charts tight while full_page exposes the bottom of tall ones.
-    data=page.screenshot(type="png",full_page=True,animations="disabled",timeout=8000,
-                         clip={"x":0,"y":0,"width":width,"height":height})
-    args.out.parent.mkdir(parents=True,exist_ok=True)
-    args.out.write_bytes(data)
+    return page.screenshot(type="png",full_page=True,animations="disabled",timeout=8000,
+                           clip={"x":0,"y":0,"width":width,"height":height})
 
 
 def check_size(width, height, scale):

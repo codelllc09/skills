@@ -67,9 +67,11 @@ def main():
     png.add_argument("--dark", action="store_true", help="use dark mode")
     check = commands.add_parser("check", help="smoke-check a rendered HTML page (console, 360px overflow, light/dark)")
     check.add_argument("html")
+    check.add_argument("--offline", dest="local_page", action="store_true", help="check an existing page without external resources")
     check.add_argument("--test", help="offline JS function for browser assertions")
     check.add_argument("--one-page", action="store_true", help="check single-sheet printing offline")
     check.add_argument("--shots", help="save viewport screenshots in a directory")
+    check.add_argument("--png", action="store_true", help="also save a PNG of the initial page")
     args = parser.parse_args()
 
     python, env = prepare(args.offline)
@@ -78,12 +80,16 @@ def main():
         return 0
     if args.tool == "check":
         command = [str(CHECK_PAGE), args.html]
+        if args.local_page:
+            command.append("--offline")
         if args.one_page:
             command.append("--one-page")
         if args.test is not None:
             command.extend(["--test",args.test])
         if args.shots:
             command.extend(["--shots",args.shots])
+        if args.png:
+            command.append("--png")
     else:
         command = [str(EXPORT_PNG), args.src, args.out]
         if args.scale is not None:

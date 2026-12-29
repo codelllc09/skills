@@ -1691,9 +1691,13 @@
       }
     }
     scroller.append(board);out.append(scroller,status);
-    // Null explicitly opts into an overview. Existing graphs still start on their first node.
-    let selected=cfg.selected===undefined?nodes.keys().next().value:cfg.selected;
-    const all=!fixed&&selected===null?$('button','btn vf-undo',tr('全圖','全图','Show all')):null;
+    // Direction headings opt into the overview without changing legacy graphs.
+    const headings=cfg.directions;
+    if(headings!=null&&(!Array.isArray(headings)||headings.length!==2||!headings.every(s=>typeof s==='string'&&s.trim())))
+      throw Error('graph: directions needs two headings, incoming then outgoing');
+    if(headings&&!fixed)board.dataset.directions='';
+    let selected=cfg.selected===undefined?(headings?null:nodes.keys().next().value):cfg.selected;
+    const all=!fixed&&(selected===null||headings)?$('button','btn vf-undo',tr('全圖','全图','Show all')):null;
     const fallback=$('ul','vf-graph-key');
     if(all){
       all.type='button';all.dataset.vizProbe='overview';
@@ -1708,6 +1712,7 @@
       selected=name;
       const neighbors=new Set([center]);
       const caption=$('div'),list=$('ul');
+      const groups=headings&&center?[new Map(),new Map()]:null;
       if(center)caption.append($('strong','',name));
       if(center?.detail)caption.append($('span','',center.detail));
       for(const edge of edges){
@@ -1723,6 +1728,15 @@
         }
         if(!center||!active)continue;
         neighbors.add(a);neighbors.add(b);
+        if(groups){
+          // Keep parallel labels but list each neighbor once. Loops belong on both sides.
+          for(const i of [0,1])if((i?a:b)===center){
+            const neighbor=i?b:a;
+            if(!groups[i].has(neighbor))groups[i].set(neighbor,new Set());
+            if(title)groups[i].get(neighbor).add(title);
+          }
+          continue;
+        }
         const item=$('li','',a.name+' → '+b.name);
         if(all){
           const direction=a===b?tr('自環','自环','Loop'):a===center?tr('傳出','传出','Outgoing'):tr('傳入','传入','Incoming');
@@ -1736,8 +1750,28 @@
         const {button}=node;
         button.setAttribute('aria-pressed',String(node===center));
         button.classList.toggle('vf-related',neighbors.has(node));
+        if(headings){
+          button.classList.toggle('vf-incoming',node!==center&&!!groups?.[0].has(node));
+          button.classList.toggle('vf-outgoing',node!==center&&!!groups?.[1].has(node));
+        }
       }
-      if(center)status.replaceChildren(caption,list);
+      if(groups){
+        const columns=$('div','vf-directions');
+        groups.forEach((group,i)=>{
+          const section=$('section'),items=$('ul');
+          section.style.borderInlineStart='3px solid '+tone(1-i);
+          section.append($('b','',headings[i]));
+          for(const [neighbor,titles] of group){
+            const entry=$('li','',neighbor.name);
+            entry.dataset.neighbor=neighbor.name;
+            if(titles.size)entry.append($('span','',' · '+[...titles].join(' / ')));
+            items.append(entry);
+          }
+          section.append(group.size?items:$('span','vf-empty',tr('無','无','None')));
+          columns.append(section);
+        });
+        status.replaceChildren(caption,columns);
+      }else if(center)status.replaceChildren(caption,list);
       else status.replaceChildren(...(fallback.children.length?[fallback]:[]));
       if(notify)cfg.onSelect?.(name);
     };

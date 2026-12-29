@@ -22,7 +22,9 @@ body { max-width:1100px; margin-inline:auto; overflow-wrap:anywhere; }
   border-radius:6px; background:var(--background);
 }
 :where(input[type=range]) { width:100%; margin:0; min-height:30px; }
-:where(button) { font-weight:550; background:var(--card); cursor:pointer; }
+/* A button may also be a chart mark with explicit geometry. Give ordinary
+   buttons a usable size without stretching marks past the assigned bounds. */
+:where(button) { min-height:0; padding-block:max(6px, calc(19px - .5lh)); font-weight:550; background:var(--card); cursor:pointer; }
 :where(button.primary,button[type=submit]) { background:var(--primary); color:var(--primary-foreground); border-color:var(--primary); }
 :where(button:hover:enabled) { border-color:var(--primary); filter:brightness(.94); }
 :where(button:disabled) { opacity:.55; cursor:default; }
@@ -32,5 +34,5 @@ body { max-width:1100px; margin-inline:auto; overflow-wrap:anywhere; }
 :where(th) { color:var(--muted-foreground); background:var(--card); font-weight:600; }
 @media (pointer:coarse) {
   :where(button,select,textarea,input:not([type=radio],[type=checkbox])) { font-size:16px; min-height:44px; }
-  :where(button) { min-width:44px; }
+  :where(button) { min-height:0; padding-block:max(9px, calc(22px - .5lh)); min-width:min(44px, 100%); }
 }
