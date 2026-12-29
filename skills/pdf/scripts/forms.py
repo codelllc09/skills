@@ -314,14 +314,25 @@ def readback_pages(original, changes):
     return touched
 
 
-def expected_text(record, value):
-    """Only plain single-line text and combo boxes display one literal label."""
-    if isinstance(value, str):
+def verify_saved_text(doc, fields):
+    """A viewer can regenerate the right value while the saved stream prints an old one."""
+    for name, record in fields.items():
+        value = inherited(record.raw, "/V")
+        if not isinstance(value, str):
+            continue
         if record.kind == "/Ch" and record.flags & 131072:
-            return record.labels.get(value, value)
-        if record.kind == "/Tx" and not record.flags & (4096 | 8192 | 1048576 | 16777216 | 33554432):
-            return value
-    return None
+            label = record.labels.get(value, value)
+        elif record.kind == "/Tx" and not record.flags & (4096 | 8192 | 1048576 | 16777216 | 33554432):
+            label = value
+        else:
+            continue
+        for number, widget in record.widgets:
+            normal = get(get(widget, "/AP", {}), "/N")
+            if not hasattr(normal, "get_data"):
+                continue  # Populated fields already require a stream. A blank one can omit it.
+            shown = doc.pages[number-1].extract_xform_text(normal, orientations=(0, 90, 180, 270))
+            if shown.split() != label.split():
+                raise ValueError("cannot verify appearance text: "+name)
 
 
 def verify(doc, changes, untouched, *, final, pages):
@@ -349,7 +360,6 @@ def verify(doc, changes, untouched, *, final, pages):
         if record.kind == "/Btn" and expected != "/Off" and not any(
                 expected in states(widget) for _, widget in record.widgets):
             raise ValueError("button appearance mismatch: "+name)
-        label = expected_text(record, expected) if final else None
         for number, widget in record.widgets:
             if issue := visibility_issue(doc.pages[number-1], widget):
                 raise ValueError(f"{name}: {issue}")
@@ -365,13 +375,10 @@ def verify(doc, changes, untouched, *, final, pages):
                 raise ValueError("missing appearance: "+name)
             if expected and not normal.get_data().strip():
                 raise ValueError("empty appearance: "+name)
-            if label is not None:
-                # A viewer can regenerate the right value while the saved stream prints an old one.
-                shown = doc.pages[number-1].extract_xform_text(normal, orientations=(0, 90, 180, 270))
-                if shown.split() != label.split():
-                    raise ValueError("cannot verify appearance text: "+name)
             if name in changes and record.kind == "/Tx" and expected and not record.flags & 4096:
                 from pypdf.generic import ContentStream
                 ops = ContentStream(normal, doc).operations
                 if any(float(args[1]) < 7 for args, op in ops if op == b"Tf"):
                     raise ValueError(f"{name}: entry would require type smaller than 7 pt")
+    if final:
+        verify_saved_text(doc, fields)

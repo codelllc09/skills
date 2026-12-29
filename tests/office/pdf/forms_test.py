@@ -278,6 +278,25 @@ class Applications(unittest.TestCase):
         writer.write("stale-code.pdf")
         pages("fill", "stale-code.pdf", self.values, "--final", "wrong-code.pdf", error="appearance text")
 
+    def test_cleared_value_with_old_text(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        writer.root_object["/AcroForm"][Key("/NeedAppearances")] = BooleanObject(True)
+        ticket = writer.pages[0]["/Annots"][0].get_object()
+        ticket[Key("/V")] = TextStringObject("")
+        writer.write("cleared.pdf")
+        edit = write("new-place.json", {"venue": "Hall 2"})
+        # Writing the combo box changes the viewer setting for all pages.
+        pages("fill", "cleared.pdf", edit, "old-number.pdf", error="appearance text")
+        pages("fill", "cleared.pdf", edit, "--flatten", "old-print.pdf", error="appearance text")
+        blank = write("clear-ticket.json", {"ticket": "", "venue": "Hall 2"})
+        pages("fill", "cleared.pdf", blank, "--flatten", "blank-print.pdf")
+        self.assertNotIn("OLD", PdfReader("blank-print.pdf").pages[0].extract_text())
+        # An untouched blank field need not have a stored appearance.
+        ticket.pop("/AP")
+        writer.write("blank-field.pdf")
+        pages("fill", "blank-field.pdf", edit, "--final", "blank-final.pdf")
+        self.assertEqual(PdfReader("blank-final.pdf").get_fields()["ticket"]["/V"], "")
+
     def test_viewer_generated_appearances(self):
         writer = PdfWriter(clone_from="ticket.pdf")
         writer.root_object["/AcroForm"][Key("/NeedAppearances")] = BooleanObject(True)
