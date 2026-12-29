@@ -39,4 +39,4 @@ V2 新题用 `--fill-missing`。假设发行款计入期初，末期还本并确
 
 ## 原生验收
 
-Windows 装有 Excel 和 PowerShell 时运行 `uv run --isolated --frozen --no-build --no-python-downloads --project skills/xlsx python tests/office/xlsx/native.py`。只生成临时样表，禁宏、不更新链接。全量重算后改倍率、另存再开，检查结果 54 和 18、长编号、字重、图表和文本框，另报共享格数。不具备环境返回 77。本轮仅验 PowerShell 7.7.0 语法及样表读写，Excel 待验。
+第二轮仅验 PowerShell 7.7.0 语法及样表读写。第三轮已完成 [Windows 独立桌面往返](round3.md#原生-excel)。
