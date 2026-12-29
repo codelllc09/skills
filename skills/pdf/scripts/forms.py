@@ -129,6 +129,10 @@ class Field:
         return int(inherited(self.raw, "/Ff", 0))
 
     @property
+    def listbox(self):
+        return self.kind == "/Ch" and not self.flags & 131072
+
+    @property
     def labels(self):
         result = {}
         if self.kind == "/Ch":
@@ -162,9 +166,12 @@ class Field:
             options = list(dict.fromkeys(k for box in boxes for k in box["options"]))
             if not self.flags & 16384:
                 options.append("/Off")
-        return dict(type=self.kind, readonly=bool(self.flags & 1), max_length=inherited(self.raw, "/MaxLen"),
+        info = dict(type=self.kind, readonly=bool(self.flags & 1), max_length=inherited(self.raw, "/MaxLen"),
                     linked=self.linked, recoverable=self.recoverable, options=options, labels=labels,
                     pages=sorted({n for n, _ in self.widgets}), widgets=boxes, issues=self.issues)
+        if self.kind == "/Ch":
+            info["listbox"] = self.listbox
+        return info
 
 
 def index(doc, *, selected=None):

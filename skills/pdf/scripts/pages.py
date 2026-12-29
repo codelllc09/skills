@@ -131,12 +131,9 @@ def fill(args):
     # Some writers match both the full name and its last component. Avoid
     # updating dept.code while filling an unrelated top-level field called code.
     shadowed = {k.rsplit(".", 1)[1] for k in original if "." in k}
-    custom = {k: v for k, v in values.items() if original[k].kind == "/Btn" or
-              (original[k].kind == "/Tx" and (args.font or original[k].flags & 16777216 or "." in k or k in shadowed)) or
-              (original[k].kind == "/Ch" and original[k].flags & 131072)}
+    custom = {k: v for k, v in values.items() if original[k].kind != "/Tx" or
+              args.font or original[k].flags & 16777216 or "." in k or k in shadowed}
     ordinary = {k: v for k, v in values.items() if k not in custom}
-    if ordinary.keys() & shadowed:
-        raise ValueError("ambiguous short field name")
     sizes = [(k, i, style) for k, v in ordinary.items() for i, style in fit_line(reader, original[k], v)]
     shared = shared_appearances(original, ordinary)
     # Custom appearances disable viewer regeneration for the entire document.

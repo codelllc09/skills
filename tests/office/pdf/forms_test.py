@@ -366,6 +366,33 @@ class Applications(unittest.TestCase):
             self.assertIn(f"({label}) Tj".encode(), field["/AP"]["/N"].get_data())
             self.assertEqual(pdf.get_fields()["ticket"]["/V"], "OLD")
 
+    def test_scrollable_choices(self):
+        for name, value in (("plain", "Session 12"), ("pair", "TS12")):
+            with self.subTest(name=name):
+                source, edit, static = (f"{name}-{suffix}.pdf" for suffix in ("list", "edit", "static"))
+                samples.workshops(source, paired=name == "pair")
+                original = Path(source).read_bytes()
+                args = ["fill", source, write("last.json", {"course": value})]
+                pages(*args, "--final", edit)
+                doc = PdfReader(edit)
+                field = doc.pages[0]["/Annots"][0].get_object()
+                self.assertEqual(field["/V"], value)
+                self.assertEqual(field["/I"], [11])
+                self.assertEqual(field["/TI"], 8)
+                self.assertEqual(field["/Opt"], PdfReader(source).get_fields()["course"]["/Opt"])
+                self.assertEqual(doc.get_fields()["code"]["/V"], "KEEP")
+                labels = [f"Session {n:02}" for n in (9, 10, 11, 12)]
+                self.assertEqual(doc.pages[0].extract_xform_text(field["/AP"]["/N"]).split(), " ".join(labels).split())
+                pages(*args, "--flatten", static)
+                self.assertFalse(PdfReader(static).get_fields())
+                self.assertEqual(Path(source).read_bytes(), original)
+                for view in [render] + ([print_view] if PRINT else []):
+                    for path in (edit, static):
+                        box = view(path).convert("L").crop((220, 196, 572, 320))
+                        self.assertGreater(box.getpixel((300, 74)), 160)
+                        self.assertLess(box.getpixel((300, 106)), 115)
+                        self.assertGreater(box.crop((8, 94, 130, 120)).getextrema()[1], 235)
+
     def test_duplicate_instructions(self):
         plan = Path("repeated.json")
         for action, source, payload, output in [

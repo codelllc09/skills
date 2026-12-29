@@ -49,6 +49,20 @@ def registration():
     c.save()
 
 
+def workshops(path, *, paired=True, multiple=False):
+    c = Canvas(path, pagesize=(350, 280), invariant=1)
+    c.drawString(25, 223, "Conference schedule")
+    c.drawString(25, 161, "Workshop")
+    c.drawString(25, 62, "ID")
+    options = [(f"Session {n:02}", f"TS{n:02}") for n in range(1, 13)]
+    c.acroForm.listbox(name="course", x=110, y=120, width=176, height=62, fontSize=12,
+                       options=options if paired else [label for label, _ in options],
+                       value="TS01" if paired else "Session 01", fieldFlags="multiSelect" if multiple else "")
+    c.acroForm.textfield(name="code", x=110, y=52, width=176, height=24, value="KEEP")
+    c.showPage()
+    c.save()
+
+
 def roster():
     """One parent per guest. The four leaf names recur on every page."""
     data = BytesIO()
