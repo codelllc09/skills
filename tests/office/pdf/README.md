@@ -53,6 +53,7 @@
 | P35 · 只改时段，原编号的外观被压成一条线 | `867c6b2` 定稿通过，编号回读正常却看不见 | 小改保留原栏。定稿和静态稿均拒绝退化的外观变换 |
 | P36 · 给原先在内容流内转字的工牌改编号 | `bf6b460` 回读 A36-012，三页压扁或倒置 | 按[控件方向](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=417)重建，三个引擎各自比较四页，图像完全一致 |
 | P37 · 四个方向填姓名、地点和五格编号 | `bf6b460` 拒填旋转控件 | 交互和静态版均显示李明 A36、East Wing 和分格 12345，原编号及链接保留 |
+| P38 · MuPDF 重存工牌，只改第 2 页编号 | 未测 | 16 个值、4 条链接和页方向正确。三个阅读引擎和离线打印均只在编号框内有变化 |
 
 P17–P19 沿用共享回归。`OFFICE_TESSDATA` 需含英文识别数据。另验字段树和注释数组中的空节点不影响有效控件。重叠框非零退出，输出已存在或与输入同路径时保留原字节。
 
@@ -72,6 +73,13 @@ flock -s . env OFFICE_TESTS=1 node --test tests/office/pdf/forms.test.mjs
 P27 单独复测。在 Okular 26.08.3 显示表单，分别用键盘改编号、鼠标点下午，Ctrl+S 后重载。切换时界面曾同时显示两项选中，未经处理的原表也能复现。重开、PDFium 与 Poppler 渲染、离线打印均只选下午。
 
 P34 用 PDFium 的 LCD 模式统一交互文字与静态文字的抗锯齿方式。另用 Poppler 26.08.0、MuPDF 1.28.2 各自对照两版，四页均无像素差异。
+
+P38 需设置 `OFFICE_CJK_FONT`，并备好 `pdftoppm`。加 `OFFICE_PDF_PRINT=1` 可同时验打印。
+
+```bash
+uv run --isolated --frozen --no-build --no-python-downloads --project skills/pdf \
+  --with pymupdf==1.28.2 python -B tests/office/pdf/readers.py
+```
 
 可选计时。把基线版本的脚本放在仓外临时目录，`BASE` 指向其中的 `pages.py`。每版本预热一次，交替七次，计 Python 进程启动到命令退出，另验成品。共享机器的耗时不作 CI 门槛。
 

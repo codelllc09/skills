@@ -1,0 +1,84 @@
+"""Optional cross-reader and resave checks on generated forms."""
+from contextlib import chdir
+from io import BytesIO
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from PIL import Image, ImageChops
+import pymupdf
+from pypdf import PdfReader
+
+from forms_test import FONT, PRINT, pages, print_view, render, write
+import samples
+
+
+def poppler(path, index):
+    n = str(index+1)
+    png = subprocess.run(["pdftoppm", "-f", n, "-l", n, "-r", "144", "-cropbox",
+                          "-png", "-singlefile", path], check=True, stdout=subprocess.PIPE, timeout=20)
+    with Image.open(BytesIO(png.stdout)) as image:
+        return image.convert("RGB")
+
+
+def mupdf(path, index):
+    with pymupdf.open(path) as doc:
+        pix = doc[index].get_pixmap(dpi=144, alpha=False)
+        return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+
+def pdfium(path, index):
+    return render(path, index, mode="lcd")
+
+
+def check_badges():
+    if not FONT:
+        raise SystemExit("set OFFICE_CJK_FONT to a Chinese TrueType font")
+    samples.badges()
+    entries = {f"{key}{angle}": value for angle in (0, 90, 180, 270)
+               for key, value in (("member", "李明 A36"), ("site", "E"), ("pin", "12345"))}
+    args = ["fill", "badges.pdf", write("plan.json", entries), "--font", FONT]
+    pages(*args, "--final", "edit.pdf")
+    pages(*args, "--flatten", "static.pdf")
+    original = Path("edit.pdf").read_bytes()
+    with pymupdf.open("edit.pdf") as doc:
+        page = doc[1]
+        code, = [w for w in page.widgets() if w.field_name == "code90"]
+        assert code.field_value == "OLD"
+        code.field_value = "REV-098"
+        code.update()
+        doc.save("resaved.pdf")
+    assert original == Path("edit.pdf").read_bytes()
+    entries.update({f"code{a}": "REV-098" if a == 90 else "OLD" for a in (0, 90, 180, 270)})
+    doc = PdfReader("resaved.pdf")
+    assert {k: field.get("/V") for k, field in doc.get_fields().items()} == entries
+    assert [p.rotation for p in doc.pages] == [0, 90, 180, 270]
+    for page in doc.pages:
+        link, = [a.get_object() for a in page["/Annots"] if a.get_object()["/Subtype"] == "/Link"]
+        assert link["/A"]["/URI"] == "https://example.org/"
+    for reader in [pdfium, poppler, mupdf] + ([print_view] if PRINT else []):
+        control = reader("edit.pdf", 0)
+        gray = control.convert("L")
+        for x in (234, 258):
+            assert gray.crop((x, 282, x+24, 322)).getextrema()[0] < 80, (reader.__name__, x)
+        for x in range(230, 530, 60):
+            assert gray.crop((x+5, 490, x+55, 532)).getextrema()[0] < 80, (reader.__name__, x)
+        for i in range(4):
+            for path in ("edit.pdf", "static.pdf"):
+                current = reader(path, i)
+                assert current.size == control.size == (720, 720)
+                assert not ImageChops.difference(control, current).getbbox(), (reader.__name__, path, i)
+            saved = reader("resaved.pdf", i)
+            assert saved.size == control.size
+            delta = ImageChops.difference(control, saved).getbbox()
+            if i == 1:
+                x, y, r, b = delta
+                assert 230 <= x < r <= 530 and 172 <= y < b <= 224, (reader.__name__, delta)
+            else:
+                assert delta is None, (reader.__name__, i, delta)
+        print(reader.__name__, "4 pages match, resave changed only code90")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp, chdir(tmp):
+        check_badges()
