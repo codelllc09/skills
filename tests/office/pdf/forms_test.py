@@ -12,7 +12,7 @@ from PIL import Image, ImageChops
 import pypdfium2 as pdfium
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (
-    ArrayObject, DecodedStreamObject, DictionaryObject, NameObject as Key, NumberObject, RectangleObject,
+    ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, NameObject as Key, NumberObject, RectangleObject,
     TextStringObject,
 )
 
@@ -41,6 +41,14 @@ def render(path, index=0):
 def write(name, value):
     Path(name).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
     return name
+
+
+def blank_venue(writer):
+    venue = writer.pages[1]["/Annots"][0].get_object()
+    empty = DecodedStreamObject()
+    empty[Key("/BBox")] = venue["/AP"]["/N"]["/BBox"]
+    empty.set_data(b"")
+    venue["/AP"][Key("/N")] = writer._add_object(empty)
 
 
 def check_mark(path, original, rect):
@@ -197,11 +205,7 @@ class Applications(unittest.TestCase):
 
     def test_final_checks_existing_appearance(self):
         writer = PdfWriter(clone_from="ticket.pdf")
-        venue = writer.pages[1]["/Annots"][0].get_object()
-        empty = DecodedStreamObject()
-        empty[Key("/BBox")] = venue["/AP"]["/N"]["/BBox"]
-        empty.set_data(b"")
-        venue["/AP"][Key("/N")] = writer._add_object(empty)
+        blank_venue(writer)
         writer.write("missing-ink.pdf")
         changes = write("number.json", {"ticket": "C-305"})
         pages("fill", "missing-ink.pdf", changes, "draft.pdf")
@@ -210,6 +214,23 @@ class Applications(unittest.TestCase):
                 pages("fill", "missing-ink.pdf", changes, mode, mode[2:]+"-missing.pdf", error="empty appearance")
         pages("fill", "ticket.pdf", changes, "--final", "complete.pdf")
         self.assertEqual(PdfReader("complete.pdf").get_fields()["venue"]["/V"], "Hall 1")
+
+    def test_viewer_generated_appearances(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        writer.root_object["/AcroForm"][Key("/NeedAppearances")] = BooleanObject(True)
+        blank_venue(writer)
+        writer.write("automatic.pdf")
+        changes = write("local-number.json", {"ticket": "C-305"})
+        pages("fill", "automatic.pdf", changes, "automatic-edit.pdf")
+        edited = PdfReader("automatic-edit.pdf")
+        self.assertTrue(edited.root_object["/AcroForm"]["/NeedAppearances"].value)
+        self.assertEqual(edited.get_fields()["ticket"]["/V"], "C-305")
+        self.assertEqual(edited.get_fields()["venue"]["/V"], "Hall 1")
+        self.assertIsNone(ImageChops.difference(render("automatic.pdf", 1), render("automatic-edit.pdf", 1)).getbbox())
+        pages("fill", "automatic.pdf", changes, "--final", "automatic-final.pdf", error="empty appearance")
+        if FONT:
+            changes = write("custom.json", {"ticket": "中文"})
+            pages("fill", "automatic.pdf", changes, "--font", FONT, "custom-loss.pdf", error="empty appearance")
 
     def test_selected_preview(self):
         plan = write("subset.json", [dict(page=1, box=[40, 70, 180, 90], text="Draft"),

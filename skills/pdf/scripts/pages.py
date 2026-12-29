@@ -10,7 +10,7 @@ import re
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
-from forms import check_signatures, has_form, index, reconnect, snapshot, states, verify, visibility_issue
+from forms import check_signatures, get, has_form, index, reconnect, snapshot, states, verify, visibility_issue
 
 
 def selection(spec, count):
@@ -98,6 +98,10 @@ def fill(args):
     ordinary = {k: v for k, v in values.items() if k not in custom}
     if ordinary.keys() & shadowed:
         raise ValueError("ambiguous short field name")
+    # Custom appearances disable viewer regeneration for the entire document.
+    # A simple text edit can preserve it and leave unrelated pages alone.
+    regenerate = get(get(reader.root_object, "/AcroForm", {}), "/NeedAppearances")
+    final = args.final or args.flatten or (bool(custom) and getattr(regenerate, "value", False))
     writer = PdfWriter(clone_from=reader)
     if custom or any(not original[k].linked for k in values):
         items = index(writer)
@@ -114,14 +118,14 @@ def fill(args):
     try:
         if ordinary:
             for n in sorted({page for k in ordinary for page in available[k]["pages"]}):
-                writer.update_page_form_field_values(writer.pages[n-1], ordinary, auto_regenerate=False)
+                writer.update_page_form_field_values(writer.pages[n-1], ordinary, auto_regenerate=False if final else None)
         if custom:
             from typeset import custom_fields
             custom_fields(writer, items, custom, args.font)
     finally:
         logger.removeHandler(guard)
     save(writer, args.output, len(reader.pages), changes=values, static=args.flatten,
-         untouched=untouched, final=args.final)
+         untouched=untouched, final=final)
 
 
 def assemble(args):
