@@ -13,7 +13,11 @@ const page = { width: 11906, height: 16838 }; // A4 in twips
 const margin = { left: 1417, right: 1417, top: 1300, bottom: 1300 };
 const width = page.width - margin.left - margin.right;
 const columns = [3200, 2900, width - 6100];
-const none = { style: BorderStyle.NONE, size: 0 };
+// Word line widths are measured in eighths of a point.
+const none = { style: BorderStyle.NIL };
+const outer = { style: BorderStyle.SINGLE, size: 12, color: "000000" };
+const divider = { style: BorderStyle.SINGLE, size: 6, color: "000000" };
+const headerRows = 1;
 const rows = [
   ["服務項目", "本季完成", "較上季"],
   ["初次諮詢", "240 件", "+12 件"],
@@ -23,18 +27,18 @@ const rows = [
 const table = new Table({
   width: { size: width, type: WidthType.DXA },
   layout: TableLayoutType.FIXED, columnWidths: columns,
-  borders: { top: none, bottom: none, left: none, right: none, insideVertical: none,
-    insideHorizontal: { style: BorderStyle.SINGLE, size: 5, color: "D2DFE3" } },
+  borders: { top: outer, bottom: outer, left: none, right: none,
+    insideVertical: none, insideHorizontal: none },
   margins: { top: 115, bottom: 115, left: 140, right: 140 },
   rows: rows.map((row, i) => new TableRow({
-    tableHeader: i === 0, cantSplit: true,
+    tableHeader: i < headerRows, cantSplit: true,
     children: row.map((text, j) => new TableCell({
       width: { type: WidthType.DXA, size: columns[j] },
-      shading: { fill: i === 0 ? "173B42" : "FFFFFF" },
+      borders: i + 1 === headerRows && headerRows < rows.length ? { bottom: divider } : undefined,
       children: [new Paragraph({
         alignment: j ? AlignmentType.RIGHT : AlignmentType.LEFT,
         spacing: { after: 0 },
-        children: [new TextRun({ text, bold: !i, color: i ? "19343A" : "FFFFFF" })],
+        children: [new TextRun({ text, color: "000000" })],
       })],
     })),
   })),

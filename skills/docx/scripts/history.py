@@ -7,7 +7,7 @@ from lxml import etree as ET
 
 from comments import COMMENTS, read_comments
 from package_io import RID, relpath, target, xml
-from review import EDITS, STORY, TEXT, W, text
+from review import EDITS, TEXT, W, stories, text
 
 
 def revisions(root):
@@ -27,36 +27,49 @@ def signature(rev):
     return (rev.tag, rev.get(W+"id"), rev.get(W+"author"), rev.get(W+"date"), text(rev))
 
 
-def lines(root, omitted):
+def lines(root, omitted, existing):
     result = []
+    anchors = []
     for p in root.iter(W+"p"):
         line = []
-        for node in p.iter(*TEXT, W+"instrText", W+"delInstrText"):
-            if next(node.iterancestors(W+"p")) is not p:
+        pos = 0
+        for node in p.iterdescendants():
+            if node not in existing and node.tag not in (*TEXT, W+"instrText", W+"delInstrText"):
+                continue
+            if next(node.iterancestors(W+"p"), None) is not p:
                 continue
             if any(parent in omitted for parent in node.iterancestors(W+"ins")):
                 continue
+            if node in existing:
+                anchors.append((len(result), pos, ET.tostring(node, method="c14n", exclusive=True)))
+                if node.tag not in (*TEXT, W+"instrText", W+"delInstrText"):
+                    continue
             if node.tag in (W+"instrText", W+"delInstrText"):
                 line.append("\x00"+(node.text or "")+"\x00")
             else:
                 line.append(text(node))
+            pos += len(line[-1])
         result.append("".join(line))
-    return result
+    return result, anchors
 
 
 def compare(part, root, original, author, issues):
+    from revisions import paragraph_mark
     before = Counter(signature(node) for node in revisions(original)) if original is not None else Counter()
-    omitted = set()
+    omitted, retained = set(), set()
     new = 0
     for node in revisions(root):
         key = signature(node)
         if before[key]:
             before[key] -= 1
+            retained.add(node)
             continue
         new += 1
         if author is not None and node.get(W+"author") != author:
             issues.append([part, "unexpected author", node.get(W+"id")])
         if original is None:
+            continue
+        if node.tag == W+"del" and paragraph_mark(node):
             continue
         if (node.tag not in (W+"ins", W+"del") or node.getparent().tag != W+"p"
                 or any(c.tag != W+"r" for c in node) or not len(node)):
@@ -66,8 +79,10 @@ def compare(part, root, original, author, issues):
     if any(before.values()):
         issues.append([part, "existing revision removed or altered"])
     if original is not None:
-        old = lines(original, set())
-        restored = lines(root, omitted)
+        old, anchors = lines(original, set(), set(revisions(original)))
+        restored, kept = lines(root, omitted, retained)
+        if anchors != kept:
+            issues.append([part, "existing revision moved or reformatted"])
         if len(old) != len(restored):
             issues.append([part, "paragraph count differs", len(old), len(restored)])
         for i, (left, right) in enumerate(zip(old, restored), 1):
@@ -88,20 +103,48 @@ def hyperlinks(package, part, root):
             for h in root.iter(W+"hyperlink")]
 
 
+def note_issues(package, require):
+    from formatting import related
+    from review import MAIN
+    root = xml(package, MAIN)
+    for kind in ("footnote", "endnote"):
+        refs = Counter(n.get(W+"id") for n in root.iter(W+kind+"Reference")
+                       if next(n.iterancestors(W+"del", W+"moveFrom"), None) is None)
+        if require and kind == "footnote" and not refs:
+            yield [MAIN, "missing requested footnotes"]
+        if not refs and "word/"+kind+"s.xml" not in package.namelist():
+            continue
+        for key, count in refs.items():
+            if count > 1:
+                yield [MAIN, "repeated "+kind+" reference", key]
+        try:
+            name = related(package, kind+"s")
+            notes = xml(package, name)
+        except (KeyError, ValueError):
+            yield [MAIN, "missing or ambiguous "+kind+" part"]
+            continue
+        for note in notes.findall(W+kind):
+            if note.get(W+"type", "normal") != "normal":
+                continue
+            kept = "".join(n.text or "" for n in note.iter(W+"t")
+                           if next(n.iterancestors(W+"del", W+"moveFrom"), None) is None)
+            if not kept.strip() and next(note.iter(W+"drawing", W+"pict"), None) is None:
+                yield [name, "empty "+kind, note.get(W+"id")]
+
+
 def check(package, args):
     from validate import audit
     issues = audit(args.source)[0]
+    issues.extend(note_issues(package, getattr(args, "require_footnotes", False)))
     refs = Counter()
     count = new = 0
     baseline = {}
     if args.original:
         with ZipFile(args.original) as old:
-            baseline = {n: xml(old, n) for n in old.namelist() if STORY.fullmatch(n)}
+            baseline = {n: xml(old, n) for n in stories(old)}
             links = {n: hyperlinks(old, n, root) for n, root in baseline.items()}
             original_comments = list(read_comments(old)) if not args.clean else []
-    for path in package.namelist():
-        if not STORY.fullmatch(path):
-            continue
+    for path in stories(package):
         root = xml(package, path)
         refs.update(r.get(W+"id") for r in root.iter(W+"commentReference"))
         count += sum(1 for _ in revisions(root))

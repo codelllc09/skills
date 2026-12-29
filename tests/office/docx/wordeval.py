@@ -106,16 +106,7 @@ def inventory(rows, recipes, results):
         code = (row["track"], row["line"])
         status = results.get(code, "未运行")
         covered = [("atomic", n) in recipes for n in row["steps"]]
-        if code in recipes:
-            state = "直接支持" if status == "本地通过" else "待实测"
-            if status == "缺少命令":
-                state = "缺少入口"
-            if status == "本地失败":
-                state = "存在缺陷"
-        elif any(covered):
-            state = "部分支持"
-        else:
-            state = "缺少入口"
+        state = "已编排" if code in recipes else "仅有单项编排" if any(covered) else "未编排"
         missing = [key for n, key in zip(row["steps"], row["keys"]) if ("atomic", n) not in recipes]
         gap = "" if code in recipes else join(missing)
         if not gap and code not in recipes:
@@ -125,7 +116,7 @@ def inventory(rows, recipes, results):
         if status == "缺少命令":
             gap = "所测版本缺少此命令或参数"
         if "待刷新" in status or status == "待桌面刷新":
-            state, gap = "待桌面刷新", "需桌面 Word 刷新并回读域"
+            gap = "需桌面 Word 刷新并回读域"
         entry = [recipes[code][0]] if code in recipes else [
             recipes[("atomic", n)][0] for n, ok in zip(row["steps"], covered) if ok]
         if flag := refresh_flag(code):
@@ -134,7 +125,7 @@ def inventory(rows, recipes, results):
         yield {"题号": row["case_id"], "类型": row["track"], "行": row["line"],
                "主题": join(topic(n) for n in row["steps"]), "操作数": len(row["steps"]),
                "建议首检": ("目标与邻文", "对象与相关页", "全部受影响范围")[level],
-               "能力": state, "实测": status, "入口": join(x for x in entry if x),
+               "编排": state, "实测": status, "入口": join(x for x in entry if x),
                "涉及操作": join(row["keys"]), "待补": gap,
                "题面": f"https://github.com/microsoft/WordEval/blob/{REV}/wordeval/{row['track']}/cases.jsonl#L{row['line']}"}
 
@@ -162,11 +153,12 @@ def main():
     parser.add_argument("out", type=Path, help="new report directory")
     parser.add_argument("--probe", action="store_true", help="run curated tool checks on public inputs")
     parser.add_argument("--word", action="store_true", help="also refresh field results in an idle Windows desktop Word")
+    parser.add_argument("--reuse-refresh", type=Path, help="recheck matching field outputs from a previous desktop run")
     parser.add_argument("--skill", type=Path, default=SKILL)
     parser.add_argument("--schemas", type=Path, help="local ECMA-376 Part 4 archive for --probe")
     args = parser.parse_args()
-    if args.schemas and not args.probe:
-        parser.error("--schemas needs --probe")
+    if (args.schemas or args.reuse_refresh) and not args.probe:
+        parser.error("--schemas and --reuse-refresh need --probe")
     if args.word and (not args.probe or sys.platform != "win32"):
         parser.error("--word requires --probe and an interactive Windows desktop")
     rows = cases(args.root)
@@ -186,7 +178,7 @@ def main():
         writer.writerows(table)
     for track in ("atomic", "compositional"):
         group = [r for r in table if r["类型"] == track]
-        print(track, len(group), dict(Counter(r["能力"] for r in group)))
+        print(track, len(group), dict(Counter(r["编排"] for r in group)))
     print("local checks", dict(Counter(r["实测"] for r in table)))
     expected = {"本地通过"} if args.word else {"本地通过", "结构通过，待刷新", "待桌面刷新"}
     return int(args.probe and any(v not in expected for v in results.values()))

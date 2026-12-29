@@ -21,9 +21,14 @@ def examples(add):
         add(n, "sections break", [1, "TARGET", *(["--blank"] if count == 2 else [])], "layout-edit", ("break", count))
     for n, part in ((106, "footer"), (107, "header")):
         add(n, "sections story", [1, part, "--clear"], "layout-edit", ("clear", part))
+    add(108, "sections rule", [1, "TARGET"], "layout-edit", ("rule", None))
+    for n, part in ((149, "footer"), (161, "header")):
+        add(n, "sections story", [1, part, "--blank-three", "[Type here]"], "layout-edit", ("zones", part))
     add(111, "contents remove", [], "layout-edit", ("remove", None))
     for n, title in [(203, "Contents"), (204, "Table of Contents")]:
         add(n, "contents add", [1, "--title", title], "layout-edit", ("toc", title))
+    add(205, "contents manual", [1, "--title", "Table of Contents", "--prompt", "Type chapter title (level {level})"],
+        "layout-edit", ("manual", None))
     for n, where in ((171, "footer"), (184, "header")):
         for offset, template, align, bold in (
                 (0, "Page {PAGE} of {NUMPAGES}", "left", True),
@@ -66,7 +71,7 @@ def require_no_mark(z):
 def check(original, z, before, after, changed, exp):
     from lxml import etree as et
     kind, value = exp
-    if kind in ("remove", "break"):
+    if kind in ("remove", "break", "rule"):
         require(changed == {DOC}, "unrelated package parts changed")
     if kind in {"citation", "bibliography", "citation-style", "compound"}:
         source = "customXml/item1.xml"
@@ -117,6 +122,37 @@ def check(original, z, before, after, changed, exp):
         stream = "".join((n.text or "") if n.tag == W+"t" else "\f" if n.get(W+"type") == "page" else "\n"
                          for n in after.iter(W+"t", W+"br"))
         require(stream == plain(before).replace("TARGET", "TARGET"+"\f"*value), "wrong page break position")
+    elif kind == "rule":
+        ps = after.findall(W+"body/"+W+"p")
+        require([plain(p) for p in ps] == ["Alpha TARGET", "", " Omega."] and plain(before) == plain(after),
+                "wrong rule position or lost prose")
+        rect, = after.iter("{urn:schemas-microsoft-com:vml}rect")
+        require(next(rect.iterancestors(W+"p")) is ps[1] and
+                rect.get("{urn:schemas-microsoft-com:office:office}hr") == "t" and
+                rect.get("style") == "width:468pt;height:1.5pt", "expected a full-width horizontal rule")
+        require(et.tostring(before.find(W+"body/"+W+"sectPr")) == et.tostring(after.find(W+"body/"+W+"sectPr")),
+                "section layout changed")
+    elif kind == "zones":
+        glossary = "word/glossary/document.xml"
+        require(changed == {DOC, REL, "[Content_Types].xml", glossary, "word/"+value+"1.xml"},
+                "unexpected changes outside selected story")
+        story = part(z, after, value)
+        p, = story.iter(W+"p")
+        require(plain(after) == plain(before) and codes(before) == codes(after), "body changed")
+        require([n.tag for n in p] == [W+"pPr", W+"sdt", W+"r", W+"sdt", W+"r", W+"sdt"],
+                "expected left, centre, right placeholders with two separators")
+        require([(n.get(W+"alignment"), n.get(W+"relativeTo")) for n in p.iter(W+"ptab")] ==
+                [("center", "margin"), ("right", "margin")], "wrong alignment tabs")
+        require([(n.get(W+"val"), n.get(W+"pos")) for n in p.iter(W+"tab")] ==
+                [("center", "4680"), ("right", "9360")], "wrong fallback positions")
+        entry, = et.fromstring(z.read(glossary)).iter(W+"docPart")
+        name = entry.find(W+"docPartPr/"+W+"name").get(W+"val")
+        controls = p.findall(W+"sdt/"+W+"sdtPr")
+        require(plain(entry) == "[Type here]" and [plain(n) for n in p.findall(W+"sdt")] == [plain(entry)]*3
+                and len({n.find(W+"id").get(W+"val") for n in controls}) == 3
+                and all(n.find(W+"showingPlcHdr") is not None and
+                        n.find(W+"placeholder/"+W+"docPart").get(W+"val") == name for n in controls),
+                "not three distinct editable prompts")
     elif kind == "clear":
         require(plain(after) == plain(before) and codes(before) == codes(after), "changed body or field")
         require(plain(part(original, before, value)) and not plain(part(z, after, value)), "story not cleared")
@@ -128,6 +164,29 @@ def check(original, z, before, after, changed, exp):
                 "unexpected TOC")
         require([et.tostring(p) for p in a[:9]+a[12:]] == [et.tostring(p) for p in b],
                 "non-TOC content or index changed")
+    elif kind == "manual":
+        glossary = "word/glossary/document.xml"
+        require(changed == {DOC, REL, "word/styles.xml", glossary, "[Content_Types].xml"},
+                "unexpected manual TOC parts")
+        body = after.find(W+"body")
+        block = body[0]
+        rows = block.find(W+"sdtContent")
+        require(block.tag == W+"sdt" and len(rows) > 1 and plain(rows[0]) == "Table of Contents"
+                and not list(block.iter(W+"fldChar", W+"fldSimple", W+"hyperlink")), "expected independent contents")
+        require([et.tostring(n) for n in body[1:]] == [et.tostring(n) for n in before.find(W+"body")],
+                "manual TOC altered the document")
+        definitions = {n.find(W+"docPartPr/"+W+"name").get(W+"val"): plain(n)
+                       for n in et.fromstring(z.read(glossary)).iter(W+"docPart")}
+        for row in rows[1:]:
+            label, page = row.findall(W+"sdt")
+            for control in (label, page):
+                ref = control.find(W+"sdtPr/"+W+"placeholder/"+W+"docPart")
+                require(ref is not None and plain(control) and plain(control) == definitions[ref.get(W+"val")]
+                        and control.find(W+"sdtPr/"+W+"showingPlcHdr") is not None, "missing editable placeholder")
+            tab = row.find(W+"pPr/"+W+"tabs/"+W+"tab")
+            require(plain(label) != plain(page) and not plain(page).isnumeric()
+                    and tab.get(W+"val") == "right" and tab.get(W+"leader") == "dot"
+                    and int(tab.get(W+"pos", "0")) > 0, "manual label, tab or page differs")
     elif kind == "toc":
         require(changed == {DOC, "word/styles.xml"}, "unexpected TOC parts")
         styles = et.fromstring(z.read("word/styles.xml"))

@@ -1,10 +1,10 @@
-"""Use a document's own table styles first. Install a portable preset only on request."""
+"""Native table rules and named styles. Never modify a shared template definition."""
 from colorsys import hls_to_rgb, rgb_to_hls
 import re
 
 from lxml import etree as ET
 
-from formatting import W, put, related
+from formatting import W, put, related, units
 from package_io import xml
 
 PRESETS = {"grid": "Table Grid", "plain": "Plain Table 1", "header": "Grid Table 4",
@@ -34,6 +34,120 @@ def name(style):
 
 def add(parent, tag, **attrs):
     return ET.SubElement(parent, W+tag, {W+k: str(v) for k, v in attrs.items()})
+
+
+def discard(parent, tag):
+    if parent is not None:
+        for node in parent.findall(W+tag):
+            parent.remove(node)
+
+
+def rule_size(value):
+    size = units(value, 8, 12, positive=True)
+    if size < 2:
+        raise ValueError("line width must be 0.25 to 12 pt in eighths of a point")
+    return size
+
+
+def reset_format(table, *, shading=False):
+    discard(table.find(W+"tblPr"), "shd" if shading else "tblBorders")
+    for row in table.findall(W+"tr"):
+        discard(row.find(W+"tblPrEx"), "shd" if shading else "tblBorders")
+        for cell in row.findall(W+"tc"):
+            discard(cell.find(W+"tcPr"), "shd" if shading else "tcBorders")
+
+
+def three_line(table, header_rows=None, outer_pt="1.5", inner_pt="0.75"):
+    """Apply to one w:tbl, including python-docx Table._tbl. Never descend into nested tables."""
+    outer, inner = rule_size(outer_pt), rule_size(inner_pt)
+    rows = table.findall(W+"tr")
+    if not rows or any(n.tag not in {W+"tblPr", W+"tblGrid", W+"tr"} for n in table):
+        raise ValueError("expected a table with unwrapped rows")
+    if any(n.tag not in {W+"tblPrEx", W+"trPr", W+"tc"} for row in rows for n in row):
+        raise ValueError("expected unwrapped table cells")
+    revisions = ("tblPrChange", "tblGridChange", "tblPrExChange", "trPrChange", "tcPrChange",
+                 "cellIns", "cellDel", "cellMerge")
+    if (next(table.iter(*(W+n for n in revisions)), None) is not None or
+            any(row.find(W+"trPr/"+W+k) is not None for row in rows for k in ("ins", "del"))):
+        raise ValueError("resolve table revisions before changing borders")
+    if header_rows is None:
+        header_rows = 0
+        for row in rows:
+            flag = row.find(W+"trPr/"+W+"tblHeader")
+            if flag is None or flag.get(W+"val", "1") in ("0", "false", "off"):
+                break
+            header_rows += 1
+        header_rows = header_rows or int(len(rows) > 1)
+    if not 0 <= header_rows < len(rows):
+        raise ValueError("leave at least one data row after --header-rows")
+    if header_rows:
+        for cell in rows[header_rows].findall(W+"tc"):
+            merge = cell.find(W+"tcPr/"+W+"vMerge")
+            if merge is not None and merge.get(W+"val", "continue") == "continue":
+                raise ValueError("a vertical merge spans the header boundary; adjust --header-rows")
+    props = put(table, "tblPr")
+    discard(props, "tblStyle")
+    reset_format(table)
+    borders = put(props, "tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        if edge in ("top", "bottom"):
+            add(borders, edge, val="single", sz=outer, color="000000")
+        else:
+            add(borders, edge, val="nil")
+    for index, row in enumerate(rows, 1):
+        extra = row.find(W+"tblPrEx")
+        tr = row.find(W+"trPr")
+        discard(tr, "tblHeader")
+        if index <= header_rows:
+            if tr is None:
+                tr = ET.Element(W+"trPr")
+                row.insert(int(extra is not None), tr)
+            add(tr, "tblHeader")
+        if index == header_rows:
+            for cell in row.findall(W+"tc"):
+                add(put(put(cell, "tcPr"), "tcBorders"), "bottom", val="single", sz=inner, color="000000")
+    return header_rows
+
+
+def options(cmd, *, inserting):
+    group = cmd.add_mutually_exclusive_group()
+    presets = ["three-line", *PRESETS]
+    if inserting:
+        presets.append("inherit")
+    else:
+        group.add_argument("--clear-style", action="store_true")
+        cmd.add_argument("--reset-borders", action="store_true", help="remove direct table, row and cell borders")
+        cmd.add_argument("--clear-shading", action="store_true", help="remove direct table, row and cell shading")
+    group.add_argument("--style", help="existing table style ID")
+    group.add_argument("--preset", choices=presets, help="new tables default to three-line")
+    cmd.add_argument("--accent", type=int, choices=range(1, 7))
+    cmd.add_argument("--header-rows", type=int, help="repeated rows above the divider (0 for no header)")
+    cmd.add_argument("--outer-pt", help="three-line top and bottom width in points (default 1.5)")
+    cmd.add_argument("--inner-pt", help="three-line header rule width in points (default 0.75)")
+
+
+def format_table(parts, table, args):
+    preset = args.preset
+    if args.action == "table" and args.style is None and preset is None:
+        preset = "three-line"
+    if args.accent is not None and preset not in THEMED:
+        raise ValueError("--accent requires header, dark or colorful")
+    if args.action == "layout" and (args.reset_borders or args.clear_shading):
+        if next(table.iter(W+"trPrChange", W+"tcPrChange"), None) is not None:
+            raise ValueError("resolve row and cell revisions first")
+        if args.reset_borders and preset != "three-line":
+            reset_format(table)
+        if args.clear_shading:
+            reset_format(table, shading=True)
+    if preset == "three-line":
+        if getattr(args, "outside", None):
+            raise ValueError("choose either --outside or --preset three-line")
+        three_line(table, args.header_rows, "1.5" if args.outer_pt is None else args.outer_pt,
+                   "0.75" if args.inner_pt is None else args.inner_pt)
+    elif any(v is not None for v in (args.header_rows, args.outer_pt, args.inner_pt)):
+        raise ValueError("header rows and rule widths require the three-line preset")
+    elif args.style is not None or preset in PRESETS:
+        apply(parts, put(table, "tblPr"), args)
 
 
 def accent_color(parts, key):
@@ -106,8 +220,6 @@ def apply(parts, props, args):
         put(props, "tblStyle", val=args.style)
         return
     preset = args.preset
-    if args.accent is not None and preset not in THEMED:
-        raise ValueError("--accent requires header, dark or colorful")
     label = PRESETS[preset]
     accent = args.accent or 1
     if preset in THEMED:

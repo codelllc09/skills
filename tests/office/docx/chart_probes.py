@@ -10,6 +10,7 @@ def examples(add):
     add(226, "chart_format switch", [PART], "chart-edit", [226])
     flags = {
         225: ["--reset-series"],
+        315: ["--monochrome", "accent5"],
         317: ["--labels", "center"], 318: ["--labels", "outside-end"],
         319: ["--table", "plain"], 320: ["--table", "keys"],
         321: ["--grid", "major-horizontal"], 322: ["--grid", "major-vertical"],
@@ -38,7 +39,7 @@ def examples(add):
             params += ["--grid", "major-horizontal"]
         add(n, "chart_format edit", params, "chart-edit", [n])
     for n, steps in [(19, [333, 328, 318, 321, 319, 339]), (20, [334, 328, 318, 321, 336]),
-                     (22, [331, 338, 333, 317, 329]), (23, [332, 334, 328, 321])]:
+                     (21, [333, 329, 317, 315]), (22, [331, 338, 333, 317, 329]), (23, [332, 334, 328, 321])]:
         record(n, steps, "compositional")
 
 
@@ -49,7 +50,9 @@ def value(node, path):
 
 def check(original, saved, changed, steps):
     from lxml import etree as et
-    require(changed == {PART}, "changed document, workbook or other chart parts")
+    color_part = "word/charts/colors1.xml"
+    expected = {PART, color_part} if 315 in steps else {PART}
+    require(changed == expected, "changed document, workbook or other chart parts")
     before, after = [et.fromstring(z.read(PART)).find(C+"chart") for z in (original, saved)]
     plot = after.find(C+"plotArea")
     series = list(plot.iter(C+"ser"))
@@ -71,13 +74,32 @@ def check(original, saved, changed, steps):
     for old, new in zip(prior, series):
         for node in ("idx", "order", "tx", "cat", "val"):
             require(et.tostring(old.find(C+node)) == et.tostring(new.find(C+node)), "series or data changed")
-        if 225 not in steps and new.findtext(C+"tx//"+C+"v") != "Series 1":
+        if 225 not in steps and 315 not in steps and new.findtext(C+"tx//"+C+"v") != "Series 1":
             require(et.tostring(old) == et.tostring(new), "unrelated series changed")
     axes = [a for a in plot if a.tag in {C+"catAx", C+"valAx"}]
     groups = [e for e in plot if e.tag in (C+"barChart", C+"lineChart")]
     for n in steps:
         if n == 225:
             require(not any(x.find(C+"spPr") is not None for x in series), "series formatting remains")
+        elif n == 315:
+            theme = et.fromstring(saved.read("word/theme/theme1.xml"))
+            require(theme.find(".//"+A+"accent5/"+A+"srgbClr").get("val") == "A02B93", "expected purple accent")
+            colors = et.fromstring(saved.read(color_part))
+            require(colors.get("meth") == "cycle" and len(colors) == len(series) == 3, "palette size or method")
+            brightness = []
+            for swatch in colors:
+                require(swatch.tag == A+"schemeClr" and swatch.get("val") == "accent5", "non-theme color")
+                mod = swatch.find(A+"lumMod")
+                off = swatch.find(A+"lumOff")
+                brightness.append((int(mod.get("val")) if mod is not None else 100000)
+                                  +2*(int(off.get("val")) if off is not None else 0))
+            require(brightness[0] < brightness[1] < brightness[2], "series shades out of order")
+            for s in series:
+                i = int(value(s, "idx"))
+                item = s.find(C+"spPr/"+A+"solidFill/"+A+"schemeClr")
+                require(item is not None and item.get("val") == "accent5" and
+                        [(e.tag, e.get("val")) for e in item] == [(e.tag, e.get("val")) for e in colors[i]],
+                        "display and palette disagree")
         elif n in (317, 318):
             for group in groups:
                 require(value(group, "dLbls/showVal") == "1" and value(group, "dLbls/dLblPos") ==

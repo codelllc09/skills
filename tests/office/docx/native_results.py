@@ -105,10 +105,37 @@ def validated(args):
     return rows, ids, recipes, local, digests, states
 
 
-def batch(run, out, ids, digests, states, limit):
+def history_matches(path, ids, digests, *, incremental=False):
+    """Historical and interrupted logs may guide scheduling, never score a suite."""
+    matches = {}
+    seen = set()
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        item = json.loads(line)
+        code = item["id"]
+        require(code in ids and code not in seen, "unknown or duplicate historical result "+code)
+        seen.add(code)
+        track, n = ids[code]
+        require(item["key"] == track[0]+str(n) and type(item["official"]) is bool
+                and item["s"] in ("passed", "failed", "error")
+                and re.fullmatch("[a-f0-9]{64}", item["sha256"]), "invalid historical result "+code)
+        if digests.get(code) == item["sha256"] and (item["official"] or incremental or item["s"] != "passed"):
+            matches[code] = item["s"]
+    return matches
+
+
+def queue(ids, digests, states, history, first):
+    labels = {f"{track[0].upper()}{n:03}": code for code, (track, n) in ids.items()}
+    require(len(set(first)) == len(first) and set(first) <= labels.keys(), "invalid or repeated priority case")
+    order = [labels[key] for key in first]
+    order.extend(code for code, status in history.items() if status in ("failed", "error"))
+    return [code for code in dict.fromkeys([*order, *ids])
+            if code in digests and states[code] == "missing" and history.get(code) != "passed"]
+
+
+def batch(run, out, ids, digests, states, limit, history=None, first=()):
     """Stage a bounded set of checked predictions. Never launch Word or modify the source run."""
     require(limit > 0, "choose a positive batch size")
-    todo = [code for code in ids if code in digests and states[code] == "missing"]
+    todo = queue(ids, digests, states, history or {}, first)
     require(todo, "no checked predictions remain")
     chosen = todo[:limit]
     copies = {}
@@ -129,7 +156,8 @@ def verify(args):
     import wordeval
     rows, ids, recipes, local, digests, states = validated(args)
     if args.mode == "batch":
-        selected, remaining = batch(args.run, args.out, ids, digests, states, args.limit)
+        matches = history_matches(args.history, ids, digests, incremental=args.incremental) if args.history else {}
+        selected, remaining = batch(args.run, args.out, ids, digests, states, args.limit, matches, args.first)
         print("selected", selected, "remaining", remaining)
         return
     table = list(wordeval.inventory(rows, recipes, local))
@@ -159,7 +187,12 @@ def main():
         cmd.add_argument("reports", nargs="+" if mode == "verify" else "*", type=Path)
         if mode == "batch":
             cmd.add_argument("--limit", type=int, required=True, help="maximum number of checked answers")
+            cmd.add_argument("--history", type=Path, help="skip matching passes from complete historical batches")
+            cmd.add_argument("--incremental", action="store_true", help="also skip matching partial passes for development")
+            cmd.add_argument("--first", nargs="+", default=[], help="prioritize eligible items, e.g. A298 C080")
     args = parser.parse_args()
+    if args.mode == "batch" and args.incremental and not args.history:
+        parser.error("--incremental needs --history")
     if args.mode == "compact":
         data = compact(read(args.report))
         with args.out.open("x", encoding="utf-8") as f:

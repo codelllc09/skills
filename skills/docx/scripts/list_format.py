@@ -1,7 +1,9 @@
-"""Create one independent Word numbering instance for a selected range."""
+"""Apply a new list, continue an existing list, or reuse its formatting with independent counters."""
+from copy import deepcopy
+
 from lxml import etree as ET
 
-from formatting import W, field_paragraphs, put, related
+from formatting import W, field_paragraphs, list_definition, put, related
 from package_io import xml
 
 BULLETS = {"check": "✓", "circle": "○", "disc": "•", "square": "■"}
@@ -49,7 +51,100 @@ def definition(key, preset):
     return node
 
 
+def from_indents(paragraphs):
+    """Rank direct paragraph indents, rejecting mixed sources or skipped levels."""
+    distances = []
+    for p in paragraphs:
+        props = p.find(W+"pPr")
+        distance = 0
+        if props is not None:
+            if any(props.find(W+n) is not None for n in ("numPr", "pStyle", "bidi", "tabs")):
+                raise ValueError("styled or numbered paragraphs need explicit --levels")
+            ind = props.find(W+"ind")
+            if ind is not None:
+                if any(ind.get(W+k) is not None for k in ("leftChars", "startChars", "firstLine",
+                                                          "firstLineChars", "hanging", "hangingChars")):
+                    raise ValueError("use --levels for character-based or first-line indentation")
+                values = {int(ind.get(W+k)) for k in ("left", "start") if ind.get(W+k) is not None}
+                if len(values) > 1 or any(v < 0 for v in values):
+                    raise ValueError("ambiguous paragraph indentation")
+                distance = next(iter(values), 0)
+        distances.append(distance)
+    rank = {value: i for i, value in enumerate(sorted(set(distances)), 1)}
+    levels = [rank[v] for v in distances]
+    if levels[0] != 1 or any(b > a+1 for a, b in zip(levels, levels[1:])):
+        raise ValueError("indentation skips a parent level; specify --levels")
+    return levels
+
+
+def reference(parts, paragraph, numbering):
+    """Resolve direct numbering or a paragraph style's numId and matching level."""
+    if paragraph.getparent().tag != W+"body" or next(paragraph.iter(W+"pPrChange", W+"numberingChange"), None) is not None:
+        raise ValueError("choose an unrevised source paragraph in the body")
+    props = paragraph.find(W+"pPr")
+    explicit = paragraph.find(W+"pPr/"+W+"numPr/"+W+"ilvl")
+    styles = None
+    chain = []
+    while True:
+        if props is not None:
+            ids = props.findall(W+"numPr/"+W+"numId")
+            if len(ids) > 1 or props.find(W+"numPr/"+W+"ins") is not None:
+                raise ValueError("ambiguous or revised list source")
+            if ids:
+                number = ids[0].get(W+"val")
+                break
+        if styles is None:
+            styles = xml(parts.package, related(parts.package, "styles"))
+            link = paragraph.find(W+"pPr/"+W+"pStyle")
+        else:
+            link = style.find(W+"basedOn")
+        name = link.get(W+"val") if link is not None else None
+        if not name or name in chain:
+            raise ValueError("no unambiguous list on the source paragraph")
+        matches = [s for s in styles.findall(W+"style")
+                   if s.get(W+"styleId") == name and s.get(W+"type") == "paragraph"]
+        if len(matches) != 1:
+            raise ValueError("missing or ambiguous list style")
+        style = matches[0]
+        props = style.find(W+"pPr")
+        chain.append(name)
+    if not number or int(number) <= 0:
+        raise ValueError("source paragraph has numbering disabled")
+    instance, levels = list_definition(numbering, number)
+    if explicit is not None:
+        level = int(explicit.get(W+"val", ""))+1
+    elif chain:
+        # In a style, the abstract level's pStyle takes precedence over the style's ilvl.
+        matched = [index for name in chain for index, lvl in levels.items()
+                   if any(p.get(W+"val") == name for p in lvl.findall(W+"pStyle"))]
+        if len(matched) != 1:
+            raise ValueError("no unique list level for paragraph style")
+        level = matched[0]
+    else:
+        level = 1
+    if level not in levels:
+        raise ValueError("missing source list level")
+    return instance, levels, level
+
+
+def start_at(instance, level, value):
+    if value < 0:
+        raise ValueError("choose a non-negative list start")
+    index = str(level-1)
+    override = next((n for n in instance.findall(W+"lvlOverride") if n.get(W+"ilvl") == index), None)
+    if override is None:
+        override = ET.SubElement(instance, W+"lvlOverride", {W+"ilvl": index})
+    starts = override.findall(W+"startOverride")
+    if len(starts) > 1:
+        raise ValueError("ambiguous list start")
+    if not starts:
+        override.insert(0, ET.Element(W+"startOverride"))
+    override.find(W+"startOverride").set(W+"val", str(value))
+
+
 def apply(parts, args):
+    from sections import require_untracked, settings
+    require_untracked(settings(parts)[1])
     end = args.through if args.through is not None else args.paragraph
     ps = list(parts.doc.iter(W+"p"))
     if not 1 <= args.paragraph <= end <= len(ps):
@@ -60,31 +155,59 @@ def apply(parts, args):
             or p.find(W+"pPr/"+W+"sectPr") is not None or next(p.iter(W+"numberingChange"), None) is not None
             for p in selected) or any(p.getnext() is not q for p, q in zip(selected, selected[1:]))):
         raise ValueError("select contiguous, unrevised body paragraphs in one section")
-    levels = [int(v) for v in args.levels.split(",")] if args.levels is not None else [1]*len(selected)
-    abstract = definition(0, args.preset)
-    count = len(abstract.findall(W+"lvl"))
-    if len(levels) != len(selected) or any(n < 1 or n > count for n in levels):
-        raise ValueError(f"expected one level (1 to {count}) per paragraph")
+    continuing = args.continue_from is not None
+    source = args.continue_from if continuing else args.like
+    if (source is None) == (args.preset is None):
+        raise ValueError("choose exactly one preset, --like or --continue-from")
+    if continuing and (source >= args.paragraph or args.start is not None):
+        raise ValueError("continue from an earlier item without resetting the counter")
+    if source is not None and not 1 <= source <= len(ps):
+        raise ValueError("invalid source paragraph")
     if any(r.get("Type", "").endswith("/numbering") for r in parts.rels):
         path = related(parts.package, "numbering")
         root = xml(parts.package, path)
         if root.tag != W+"numbering":
             raise ValueError("invalid numbering part")
-        parts.changes[path] = root
+        if not continuing:
+            parts.changes[path] = root
     else:
+        if source is not None:
+            raise ValueError("missing numbering part")
         root = ET.Element(W+"numbering", nsmap={"w": W[1:-1]})
         path = "word/numbering.xml"
         parts.create(path, "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml", root)
         parts.link("numbering", path)
-    key = max([-1]+[int(n.get(W+"abstractNumId")) for n in root.findall(W+"abstractNum")])+1
-    num = max([0]+[int(n.get(W+"numId")) for n in root.findall(W+"num")])+1
-    abstract.set(W+"abstractNumId", str(key))
-    position = next((i for i, n in enumerate(root) if n.tag in (W+"num", W+"numIdMacAtCleanup")), len(root))
-    root.insert(position, abstract)
-    instance = ET.Element(W+"num", {W+"numId": str(num)})
-    ET.SubElement(instance, W+"abstractNumId", {W+"val": str(key)})
-    cleanup = root.find(W+"numIdMacAtCleanup")
-    root.insert(root.index(cleanup) if cleanup is not None else len(root), instance)
+    if source is not None:
+        instance, allowed, default = reference(parts, ps[source-1], root)
+        if not continuing:
+            instance = deepcopy(instance)
+    else:
+        key = max([-1]+[int(n.get(W+"abstractNumId")) for n in root.findall(W+"abstractNum")])+1
+        abstract = definition(key, args.preset)
+        position = next((i for i, n in enumerate(root) if n.tag in (W+"num", W+"numIdMacAtCleanup")), len(root))
+        root.insert(position, abstract)
+        instance = ET.Element(W+"num")
+        ET.SubElement(instance, W+"abstractNumId", {W+"val": str(key)})
+        allowed = {i: lvl for i, lvl in enumerate(abstract.findall(W+"lvl"), 1)}
+        default = 1
+    if args.from_indents:
+        levels = from_indents(selected)
+    else:
+        levels = [int(v) for v in args.levels.split(",")] if args.levels is not None else [default]*len(selected)
+    if len(levels) != len(selected) or any(n not in allowed for n in levels):
+        raise ValueError(f"expected one defined level per paragraph from {sorted(allowed)}")
+    if not continuing:
+        num = max([0]+[int(n.get(W+"numId")) for n in root.findall(W+"num")])+1
+        instance.set(W+"numId", str(num))
+        if args.start is not None:
+            fmt = allowed[levels[0]].find(W+"numFmt")
+            if fmt is None or fmt.get(W+"val") in ("bullet", "none"):
+                raise ValueError("use --start only with numbered levels")
+            start_at(instance, levels[0], args.start)
+        cleanup = root.find(W+"numIdMacAtCleanup")
+        root.insert(root.index(cleanup) if cleanup is not None else len(root), instance)
+    else:
+        num = int(instance.get(W+"numId"))
     for p, level in zip(selected, levels):
         props = put(p, "pPr")
         pr = put(props, "numPr")

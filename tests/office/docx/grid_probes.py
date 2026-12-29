@@ -8,7 +8,7 @@ def examples(add):
     add(46, "native layout → native cells → native layout",
         [[1, "--preset", "header"], [1, 1, 1, 3, 3, "--direction", "up"], [1, "--outside", "double"]],
         "table-style", 46, track="compositional")
-    add(81, "native table → native layout", [[1, 2, 2, "--data", "$cells"], [1, "--preset", "header"]],
+    add(81, "native table", [1, 2, 2, "--data", "$cells", "--preset", "header"],
         "table-style", 81, track="compositional")
     add(132, "native sort", [1, 1, "--header-rows", 1, "--expect-header", "Name"], "grid", 132)
     add(133, "native sort", [1, 2, "--header-rows", 1, "--expect-header", "Score",

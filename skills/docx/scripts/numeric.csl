@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" class="in-text" default-locale="en-US">
+  <info>
+    <title>Numbered references in citation order</title>
+    <id>urn:uuid:d607d4f4-30f3-4039-9249-652a3bcd2ece</id>
+    <updated>2026-12-30T00:00:00Z</updated>
+  </info>
+  <citation>
+    <layout prefix="[" suffix="]" delimiter=", ">
+      <group delimiter=", ">
+        <text variable="citation-number"/>
+        <group delimiter=" "><label variable="locator" form="short"/><text variable="locator"/></group>
+      </group>
+    </layout>
+  </citation>
+  <bibliography et-al-min="7" et-al-use-first="6" second-field-align="flush">
+    <layout>
+      <text variable="citation-number" suffix=". "/>
+      <names variable="author" suffix=". ">
+        <name initialize-with="" name-as-sort-order="all" sort-separator=" " delimiter=", "/>
+        <substitute><names variable="editor"/></substitute>
+      </names>
+      <text variable="title" suffix=". "/>
+      <text variable="container-title" suffix=". "/>
+      <text variable="edition" suffix=" ed. "/>
+      <group delimiter=": " suffix=". ">
+        <text variable="publisher-place"/>
+        <text variable="publisher"/>
+      </group>
+      <group delimiter=";" suffix=".">
+        <date variable="issued"><date-part name="year"/></date>
+        <group delimiter=":">
+          <group><text variable="volume"/><text variable="issue" prefix="(" suffix=")"/></group>
+          <text variable="page"/>
+        </group>
+      </group>
+      <choose>
+        <if variable="DOI"><text variable="DOI" prefix=" https://doi.org/"/></if>
+        <else><text variable="URL" prefix=" "/></else>
+      </choose>
+    </layout>
+  </bibliography>
+</style>

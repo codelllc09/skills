@@ -197,6 +197,35 @@ def thread_state(package, thread, state, expected):
     return changes
 
 
+def edit_message(package, args):
+    """Edit an existing plain comment without changing the last paragraph ID used by replies."""
+    rows = [row for row in read_comments(package) if row["comment"] == args.id]
+    if (len(rows) != 1 or rows[0]["text"] != args.expect or not args.message.strip()
+            or any(c in args.message for c in "\r\n\t")):
+        raise ValueError("confirm the existing comment and provide one line of text")
+    path = rows[0]["part"]
+    root = xml(package, path)
+    comment, = [n for n in root if n.get(W+"id") == args.id]
+    if (any(n.tag != W+"p" for n in comment)
+            or any(n.tag not in (W+"pPr", W+"r") for p in comment for n in p)
+            or any(n.tag not in (W+"t", W+"rPr", W+"annotationRef") for r in comment.iter(W+"r") for n in r)
+            or next(comment.iter(W+"rPrChange", W+"pPrChange"), None) is not None):
+        raise ValueError("structured comment requires manual review")
+    texts = list(comment[-1].iter(W+"t"))
+    if not texts or not args.append and len(comment) != 1:
+        raise ValueError("replace one plain paragraph or append to the last one")
+    if args.append:
+        node = texts[-1]
+        node.text = (node.text or "")+args.message
+    else:
+        node = texts[0]
+        node.text = args.message
+        for t in texts[1:]:
+            t.text = ""
+    node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    return {path: root}
+
+
 def add(package, changes, args):
     if not args.message.strip():
         raise ValueError("comment may not be empty")

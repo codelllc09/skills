@@ -12,7 +12,8 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 
-from native import Parts, control_id, element, paragraph, placeholder_name, splice
+import sequences
+from native import Parts, control_ids, element, paragraph, placeholder_name, splice
 from package_io import RID, save, xml
 from review import MAIN, W
 
@@ -312,7 +313,7 @@ def placeholder(parts, args):
     style = element(props, "rPr")
     element(style, "rFonts", ascii="Cambria Math", hAnsi="Cambria Math")
     element(style, "i")
-    element(props, "id", val=control_id(doc))
+    element(props, "id", val=next(control_ids(parts)))
     element(element(props, "placeholder"), "docPart", val=placeholder_name(parts, args.prompt))
     element(props, "temporary")
     element(props, "showingPlcHdr")
@@ -325,6 +326,18 @@ def placeholder(parts, args):
 
 
 def modify(doc, args):
+    if args.action == "renumber":
+        sequences.renumber(doc, realign=args.realign, freeze=args.freeze)
+        return
+    if args.action == "number":
+        items = list(locate(doc))
+        if not 1 <= args.index <= len(items):
+            raise ValueError("equation index out of range")
+        obj, _, editable = items[args.index-1]
+        if not editable or slot(obj) is not None or visible(obj) != args.expect:
+            raise ValueError("equation is protected or no longer matches the expected text")
+        sequences.number(doc, next(obj.iterancestors(W+"p")), args.bookmark, args.fixed_number)
+        return
     if args.action == "convert":
         items = list(locate(doc))
         if not items or not args.all and not 1 <= args.index <= len(items):
@@ -352,6 +365,8 @@ def modify(doc, args):
         container = ET.SubElement(p, M+"oMathPara", nsmap={"m": M[1:-1]})
         container.append(convert(tex, True, args.fraction))
         anchor.addnext(p)
+        if args.bookmark is not None:
+            sequences.number(doc, p, args.bookmark, args.fixed_number)
         return
     items = list(locate(doc))
     if not 1 <= args.index <= len(items):
@@ -359,7 +374,7 @@ def modify(doc, args):
     current, _, editable = items[args.index-1]
     if not editable or visible(current) != args.expect:
         raise ValueError("equation is protected or no longer matches the expected text")
-    incoming = convert(tex, current.getparent().tag == M+"oMathPara", args.fraction)
+    incoming = convert(tex, current.getparent().tag == M+"oMathPara" or sequences.numbered(current), args.fraction)
     prompt = slot(current)
     if prompt is not None:
         if args.action != "replace":
@@ -379,12 +394,19 @@ def modify(doc, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("list", "append", "replace", "insert", "inline", "placeholder", "convert"):
+    for action in ("list", "append", "replace", "insert", "inline", "placeholder", "convert", "number", "renumber"):
         cmd = commands.add_parser(action)
         cmd.add_argument("source", type=Path)
         if action == "list":
             continue
         cmd.add_argument("output", type=Path)
+        if action == "renumber":
+            cmd.add_argument("--realign", action="store_true", help="recalculate tab stops after column changes")
+            cmd.add_argument("--freeze", action="store_true", help="write equation numbers and references as plain text")
+            continue
+        if action in ("insert", "number"):
+            cmd.add_argument("--bookmark", required=action == "number", help="add a right-aligned number and bookmark")
+            cmd.add_argument("--fixed-number", type=int, help="static number for submissions without fields")
         if action == "convert":
             scope = cmd.add_mutually_exclusive_group(required=True)
             scope.add_argument("--index", type=int)
@@ -392,9 +414,11 @@ def main():
             cmd.add_argument("--expect")
             cmd.add_argument("--to", required=True, choices=("linear", "professional", "normal", "math"))
             continue
-        if action in {"append", "replace"}:
+        if action in {"append", "replace", "number"}:
             cmd.add_argument("index", type=int)
             cmd.add_argument("--expect", required=True, help="token text as shown by list")
+            if action == "number":
+                continue
         else:
             cmd.add_argument("paragraph", type=int)
             if action in ("inline", "placeholder"):
@@ -407,9 +431,14 @@ def main():
         group.add_argument("--tex")
         group.add_argument("--tex-file", type=Path)
     args = parser.parse_args()
+    if args.action == "insert" and args.fixed_number is not None and not args.bookmark:
+        parser.error("--fixed-number requires --bookmark")
     if args.action == "convert" and (args.index is None) != (args.expect is None):
         parser.error("use --index with --expect, or --all")
     with ZipFile(args.source) as package:
+        if args.action != "list":
+            from sections import require_untracked, settings
+            require_untracked(settings(Parts(package))[1])
         if args.action == "placeholder":
             parts = Parts(package)
             placeholder(parts, args)
@@ -420,7 +449,7 @@ def main():
             for i, (obj, p, ok) in enumerate(locate(doc), 1):
                 print(json.dumps(dict(index=i, paragraph=p, text=visible(obj), editable=ok,
                                       placeholder=slot(obj) is not None,
-                                      display=obj.getparent().tag == M+"oMathPara",
+                                      display=obj.getparent().tag == M+"oMathPara" or sequences.numbered(obj),
                                       elements=[ET.QName(n).localname for n in obj if isinstance(n.tag, str)]),
                                  ensure_ascii=False))
             return

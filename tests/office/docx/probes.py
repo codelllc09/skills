@@ -66,7 +66,7 @@ def plans():
         (63, "letter", [("upperLetter", "%1.")]), (64, "roman", [("upperRoman", "%1.")]),
     ]:
         levels = [1, 2, 2, 3, 3, 2, 1, 2] if n < 61 else [1]*3
-        add(n, "native list", [1, preset, "--through", len(levels), "--levels", ",".join(map(str, levels))],
+        add(n, "native list", [1, preset, "--through", len(levels), *(["--from-indents"] if n < 61 else [])],
             "list", (formats, levels, {}))
     for n, preset, glyph, line in [(5, "disc", "•", "1.5"), (6, "check", "✓", "3"), (7, "decimal", "%1.", "2")]:
         level = 2 if n == 6 else 1
@@ -182,7 +182,9 @@ def plans():
     for n, action, flags in [(79, "layout", [1, "--outside", "double"]),
                              (80, "cells", [1, 1, 1, 2, 2, "--align", "center", "--vertical", "middle"]),
                              (82, "cells", [1, 2, 2, 2, 2, "--align", "center"])]:
-        add(n, "native table → native "+action, [[1, 2, 2, "--data", "$cells"], flags],
+        # Only the outside border is requested in 79. Leave the document's inner borders alone.
+        insert = [1, 2, 2, "--data", "$cells"] + (["--preset", "inherit"] if n == 79 else [])
+        add(n, "native table → native "+action, [insert, flags],
             "filled", n, track="compositional")
     for n, fit, dim in [(44, "window", "columns"), (45, "contents", "rows")]:
         add(n, "native layout → native layout → native cells",
@@ -240,39 +242,66 @@ def glyphs(p):
     return [(char, run_signature(r)) for r in p.iter(W+"r") for char in plain(r)]
 
 
-def check_style(kind, exp, before, after):
-    from lxml import etree as et
-    require(plain(before) == plain(after), "text changed while formatting")
-    old = list(before.iter(W+"p"))
-    new = list(after.iter(W+"p"))
-    require(len(old) == len(new), "paragraphs changed")
-    if kind == "run":
-        target, want = exp
-        require(all(et.tostring(p) == et.tostring(q) for p, q in zip(old[1:], new[1:])),
-                "unrelated paragraphs changed")
-        i = plain(old[0]).index(target)
-        j = i + len(target)
-        left, right = glyphs(old[0]), glyphs(new[0])
-        require(left[:i]+left[j:] == right[:i]+right[j:], "neighboring characters changed")
-        selected = [r for r in new[0].iter(W+"r") if plain(r) == target]
-        require(len(selected) == 1, "unknown target")
-        check_props(prop(selected[0], "rPr"), want)
+def _remove_empty(node):
+    if node is not None and not len(node) and not node.attrib and not node.text:
+        node.getparent().remove(node)
+
+
+def _ignore_requested(props, path, output):
+    name, _, attr = path.partition("@")
+    parts = name.split("/")
+    node = props
+    for tag in parts:
+        node = prop(node, tag)
+    if node is None:
+        return
+    parent = node.getparent()
+    if attr:
+        omit = [attr]
+        if name == "spacing" and attr in {"after", "before"}:
+            omit.extend([attr+"Lines", attr+"Autospacing"])
+            if output:
+                require(W+omit[1] not in node.attrib and node.get(W+omit[2], "0") in ("0", "false", "off"),
+                        "automatic spacing overrides requested value")
+        if path == "ind@left":
+            omit.extend(["leftChars", "start", "startChars"])
+            if output:
+                require(not any(W+k in node.attrib for k in omit[1:]), "indent overridden")
+        for key in omit:
+            node.attrib.pop(W+key, None)
+        _remove_empty(node)
     else:
-        start, end, want = exp
-        for pos, (p, q) in enumerate(zip(old, new), 1):
-            if start <= pos <= end:
-                check_props(prop(q, "pPr"), want)
-                require(glyphs(p) == glyphs(q), "paragraph edit affected run formatting")
-                for item in (p, q):
-                    props = prop(item, "pPr")
-                    if props is not None:
-                        for tag in {k.split("/")[0].split("@")[0] for k in want}:
-                            node = prop(props, tag)
-                            if node is not None:
-                                props.remove(node)
-                        if len(props) == 0:
-                            item.remove(props)
-            require(et.tostring(p) == et.tostring(q), f"unexpected paragraph change {pos}")
+        parent.remove(node)
+    if parent is not props:
+        _remove_empty(parent)
+
+
+def check_paragraph(exp, before, after, *, inherit_size=False):
+    from copy import deepcopy
+    from inline_checks import canonical
+    original, current = deepcopy(before), deepcopy(after)
+    old = list(original.iter(W+"p"))
+    new = list(current.iter(W+"p"))
+    start, end, want = exp
+    require(1 <= start <= end <= len(old) == len(new), "paragraph range changed or invalid")
+    for i in range(start-1, end):
+        check_props(prop(new[i], "pPr"), want)
+        if inherit_size:
+            for node in old[i].findall(W+"pPr")+old[i].findall(W+"r"):
+                if node.tag == W+"r" and any(c.tag not in {W+"rPr", W+"t", W+"tab", W+"br"} for c in node):
+                    continue
+                style = prop(node, "rPr")
+                if style is not None:
+                    for size in style.findall(W+"sz")+style.findall(W+"szCs"):
+                        style.remove(size)
+                    _remove_empty(style)
+        for item in (old[i], new[i]):
+            props = prop(item, "pPr")
+            if props is not None:
+                for path in want:
+                    _ignore_requested(props, path, item is new[i])
+                _remove_empty(props)
+    require(canonical(original) == canonical(current), "unrequested document change")
 
 
 def check_threads(z, after):
@@ -335,8 +364,11 @@ def verify(src, out, kind, exp, args):
         elif kind == "table-style":
             from grid_probes import check_style as check_table_style
             check_table_style(original, z, before, after, changed, exp)
-        elif kind in {"run", "paragraph"}:
-            check_style(kind, exp, before, after)
+        elif kind in {"run", "text"}:
+            from inline_checks import check_inline
+            check_inline(before, after, kind, exp, args)
+        elif kind == "paragraph":
+            check_paragraph(exp, before, after)
         elif kind == "ligatures":
             ns = "{http://schemas.microsoft.com/office/word/2010/wordml}"
             require(changed == {DOC} and plain(before) == plain(after), "text or related part changed")
@@ -347,18 +379,7 @@ def verify(src, out, kind, exp, args):
             require(et.tostring(before) == et.tostring(after), "wholly unrelated formatting changed")
         elif kind == "style-size":
             index = int(args[0])
-            source = list(before.iter(W+"p"))[index-1]
-            target = list(after.iter(W+"p"))[index-1]
-            require(len(list(source.iter(W+"sz"))) == 2 and not list(target.iter(W+"sz", W+"szCs")),
-                    "direct size still overrides title style")
-            for props in list(source.iter(W+"rPr")):
-                for size in props.findall(W+"sz"):
-                    props.remove(size)
-                if len(props) == 0:
-                    props.getparent().remove(props)
-            check_style("paragraph", (index, index, {"pStyle": exp}), before, after)
-        elif kind == "text":
-            require(plain(after) == plain(before).replace(*exp, 1), "replacement differs")
+            check_paragraph((index, index, {"pStyle": exp}), before, after, inherit_size=True)
         elif kind == "list":
             formats, levels, props = exp
             require(plain(after) == plain(before), "list text changed")
@@ -540,7 +561,7 @@ def verify(src, out, kind, exp, args):
                     and props.find(W+"rPr/"+W+"rFonts").get(W+"ascii") == "Cambria Math", "prompt definition")
         elif kind == "math":
             from math_probes import check
-            check(before, after, exp)
+            check(before, after, exp, args)
             require(plain(before) == plain(after), "body text changed")
         elif kind == "filled":
             table, = after.iter(W+"tbl")
@@ -608,6 +629,12 @@ def verify(src, out, kind, exp, args):
                         check_props(cell.find(W+"p/"+W+"pPr"), {"jc": "center"})
             elif exp == "clear":
                 require(prop(props, "tblStyle") is None, "style remains")
+                old, = before.iter(W+"tbl")
+                source = prop(old, "tblPr")
+                style, = source.findall(W+"tblStyle")
+                source.remove(style)
+                require(et.tostring(before, method="c14n") == et.tostring(after, method="c14n"),
+                        "clearing the table style also changed direct formatting or other content")
             else:
                 check_props(prop(props, "tblBorders"), {side: exp for side in ("top", "bottom", "left", "right")})
                 for side in ("insideH", "insideV", "tcBorders"):
@@ -688,15 +715,16 @@ def publish(path, dest):
 
 
 def run(args, rows, recipes):
-    from field_probes import refresh, refresh_flag
+    from field_probes import previous_refreshes, refresh_flag, refresh_or_reuse
     from lxml import etree as et
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "skills/docx/scripts"))
     from validate import Schemas, audit
     schemas = Schemas(args.schemas) if args.schemas else None
+    previous = previous_refreshes(getattr(args, "reuse_refresh", None), rows)
     original = {}
     results = {}
     log = args.out / "checks.jsonl"
-    with log.open("x", encoding="utf-8") as stream:
+    with log.open("x", encoding="utf-8") as stream, (args.out/"refreshed.jsonl").open("x", encoding="utf-8") as receipts:
         for row in rows:
             key = row["track"], row["line"]
             if key not in recipes:
@@ -722,19 +750,25 @@ def run(args, rows, recipes):
                             output, options = execute(args.skill, row, src, work, entry, flags, exp)
                             verify(src, output, kind, exp, options)
                         report = inspect_output(output, schemas, original[src])
+                        receipt = None
                         if flag:
                             report["refresh"] = flag
-                            if getattr(args, "word", False):
-                                output = refresh(args.skill, output, work, key)
-                                report.update(inspect_output(output, schemas, original[src]))
-                        if flag and not getattr(args, "word", False):
-                            status = "待桌面刷新" if kind == "desktop" else "结构通过，待刷新"
                             if kind != "desktop":
                                 dest.mkdir(parents=True)
                                 report["pending_sha256"] = publish(output, dest/"pending.docx")
+                            output, receipt = refresh_or_reuse(args, key, row["case_id"], output, work,
+                                                              previous.get(row["case_id"]))
+                        if flag and not receipt:
+                            status = "待桌面刷新" if kind == "desktop" else "结构通过，待刷新"
                         else:
-                            dest.mkdir(parents=True)
+                            if receipt:
+                                report.update(inspect_output(output, schemas, original[src]))
+                                report["refresh_origin"] = receipt["origin"]
+                            if not flag or kind == "desktop":
+                                dest.mkdir(parents=True)
                             report["sha256"] = publish(output, dest/"pred.docx")
+                            if receipt:
+                                print(json.dumps(receipt), file=receipts, flush=True)
                             status = "本地通过"
                 except NotImplementedError as exc:
                     status, detail = "缺少命令", str(exc)

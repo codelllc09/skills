@@ -54,7 +54,8 @@ def preflight(package):
             if item.start.get(W+"fldLock") in ("1", "on", "true"):
                 raise ValueError("locked field: "+item.kind)
             if item.kind == "CITATION":
-                entries.append(item.code.split()[1] if len(item.code.split()) > 1 else "")
+                from source_list import citation
+                entries.extend(citation(item.code, strict=False)[0])
             kinds[item.kind] += 1
     if entries or kinds["BIBLIOGRAPHY"]:
         from citations import sources
@@ -101,7 +102,7 @@ def bibliography_table(table):
 def signature(package):
     """Compare body text outside calculated results and key document objects across the round trip."""
     root = xml(package, MAIN)
-    top = {f.start: f.kind for f in fields(root) if not f.depth}
+    top = {f.start: f for f in fields(root) if not f.depth}
     tokens = []
     depth = 0
     bibliography = result = False
@@ -111,7 +112,7 @@ def signature(package):
             kind = e.get(W+"fldCharType")
             if kind == "begin":
                 if not depth:
-                    bibliography = top.get(e) == "BIBLIOGRAPHY"
+                    bibliography = e in top and top[e].kind == "BIBLIOGRAPHY"
                 depth += 1
             elif kind == "separate" and depth == 1:
                 result = bibliography
@@ -135,7 +136,9 @@ def signature(package):
     keep.add("{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath")
     anchors = {b.get(W+"name", "") for b in root.iter(W+"bookmarkStart") if not b.get(W+"name", "").startswith("_")}
     counts = Counter(n.tag for n in root.iter() if n.tag in keep and n not in generated)
-    return "".join(tokens), counts, anchors, Counter(top.values()), chart_layout(package)
+    # Ignore whitespace between switches, preserve quoted text, order and field arguments.
+    codes = tuple(tuple(re.findall(r'"(?:[^"\\]|\\.)*"|\S+', f.code)) for f in top.values())
+    return "".join(tokens), counts, anchors, codes, chart_layout(package)
 
 
 @contextmanager

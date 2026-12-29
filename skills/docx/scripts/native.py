@@ -1,5 +1,6 @@
 """Insert Word notes, content controls, captions, references and editable charts."""
 import argparse
+from copy import deepcopy
 import json
 from pathlib import Path
 import posixpath
@@ -10,7 +11,7 @@ from zipfile import BadZipFile, ZipFile
 from lxml import etree as ET
 
 from package_io import CT, REL, RID, TYPES, relpath, save, target, xml
-from review import MAIN, SPACE, W, slice_run, span, text
+from review import EDITS, MAIN, SPACE, W, slice_run, span, stories, text
 from formatting import ALIGN, field_paragraphs, put, related, units
 import tables
 import table_style
@@ -111,6 +112,33 @@ def splice(root, args, build):
     if last[3] < len(last[1]):
         nodes.append(slice_run(last[0], last[1][last[3]:]))
     p[start:end] = nodes
+
+
+def insert_after_text(root, args, block):
+    """Split plain body prose around a new block without copying ranges or section breaks."""
+    p = paragraph(root, args.paragraph)
+    _, affected = span(root, args.paragraph, args.match)
+    last, value, _, stop = affected[-1]
+    if (any(n.tag not in {W+"pPr", W+"r"} for n in p) or
+            any(n.tag not in {W+"rPr", W+"t"} for r in p.findall(W+"r") for n in r) or
+            next(p.iter(*(W+k for k in ("sectPr", "pPrChange", "rPrChange", "numPr", "framePr"))), None) is not None):
+        raise ValueError("insert after ordinary body text without numbering, section breaks or anchors")
+    suffix = list(p)[p.index(last)+1:]
+    if stop < len(value):
+        suffix.insert(0, slice_run(last, value[stop:]))
+        p.replace(last, slice_run(last, value[:stop]))
+    p.addnext(block)
+    if suffix:
+        tail = ET.Element(W+"p")
+        props = p.find(W+"pPr")
+        if props is not None:
+            copied = deepcopy(props)
+            for n in copied.findall(W+"pageBreakBefore"):
+                copied.remove(n)
+            tail.append(copied)
+        tail.extend(suffix)
+        block.addnext(tail)
+    return dict(after=args.match, split=bool(suffix))
 
 
 class Parts:
@@ -345,17 +373,37 @@ def controls(doc):
             yield name.get(W+"val"), control
 
 
-def control_id(doc):
-    taken = {int(e.get(W+"val", "")) for e in doc.iterfind(".//"+W+"sdtPr/"+W+"id")}
-    return next(i for i in range(1, len(taken)+2) if i not in taken)
+def control_ids(parts):
+    """Allocate a group of inline controls without reusing IDs from running text."""
+    taken = {int(n.get(W+"val", "")) for n in parts.doc.iterfind(".//"+W+"sdtPr/"+W+"id")}
+    for path in parts.package.namelist():
+        if re.fullmatch(r"word/(header|footer|footnotes|endnotes)\d*\.xml", path):
+            taken.update(int(n.get(W+"val", "")) for n in xml(parts.package, path).iterfind(".//"+W+"sdtPr/"+W+"id"))
+    return (n for n in range(1, 2**31) if n not in taken)
+
+
+def text_slot(p, key, value, placeholder=None):
+    control = element(p, "sdt")
+    pr = element(control, "sdtPr")
+    element(pr, "id", val=key)
+    if placeholder is not None:
+        element(element(pr, "placeholder"), "docPart", val=placeholder)
+        element(pr, "showingPlcHdr")
+    element(pr, "text")
+    content = element(control, "sdtContent")
+    words(content, value)
+    return content[0]
 
 
 def placeholder_name(parts, prompt):
     """Store the prompt in the document's glossary without replacing template entries."""
     kind = "glossaryDocument"
-    if any(r.get("Type", "").endswith("/"+kind) for r in parts.rels):
-        path = related(parts.package, kind)
-        doc = xml(parts.package, path)
+    bindings = [r for r in parts.rels if r.get("Type", "").endswith("/"+kind)]
+    if bindings:
+        if len(bindings) != 1 or bindings[0].get("TargetMode", "Internal") != "Internal":
+            raise ValueError("expected one local glossary")
+        path = target(MAIN, bindings[0].get("Target", ""))
+        doc = parts.changes[path] if path in parts.changes else xml(parts.package, path)
         if doc.tag != W+kind or len(doc.findall(W+"docParts")) > 1:
             raise ValueError("unexpected glossary")
         parts.changes[path] = doc
@@ -387,7 +435,7 @@ def control(parts, args):
     props = element(node, "sdtPr")
     element(props, "alias", val=args.tag)
     element(props, "tag", val=args.tag)
-    element(props, "id", val=control_id(parts.doc))
+    element(props, "id", val=next(control_ids(parts)))
     element(props, "text")
     def wrap(runs):
         element(node, "sdtContent").extend(runs)
@@ -396,43 +444,71 @@ def control(parts, args):
     return {"tag": args.tag}
 
 
+def control_parts(parts, include_running):
+    yield MAIN, parts.doc
+    if include_running:
+        for name in stories(parts.package, ("header", "footer")):
+            if name != MAIN:
+                yield name, xml(parts.package, name)
+
+
 def fill(parts, args):
+    from sections import require_untracked, settings
+    require_untracked(settings(parts)[1])
     data = json.loads(args.values.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict) or not data:
         raise ValueError("expected a nonempty tag-to-text object")
     by_tag = {}
-    for tag, node in controls(parts.doc):
-        by_tag.setdefault(tag, []).append(node)
+    for name, root in control_parts(parts, args.running):
+        depth = 0
+        protected = set()
+        for obj in root.iter(W+"sdt", W+"fldChar"):
+            if obj.tag == W+"fldChar":
+                depth += {"begin": 1, "end": -1}.get(obj.get(W+"fldCharType"), 0)
+            elif depth or next(obj.iterancestors(W+"fldSimple"), None) is not None:
+                protected.add(obj)
+        for tag, node in controls(root):
+            if tag in data and node in protected:
+                raise ValueError(f"{tag}: refusing to fill a field result")
+            by_tag.setdefault(tag, []).append((name, root, node))
+    count = 0
+    parts.changes = {}
     for tag, value in data.items():
-        if len(by_tag.get(tag, [])) != 1:
+        if tag not in by_tag or (not args.all_matches and len(by_tag[tag]) != 1):
             raise ValueError(f"{tag}: missing or ambiguous control")
         if not isinstance(value, str) or any(c in value for c in "\n\r\t"):
             raise ValueError(f"{tag}: expected single-line text")
-        node = by_tag[tag][0]
-        props, body = node.find(W+"sdtPr"), node.find(W+"sdtContent")
-        allowed = {W+n for n in ("alias", "tag", "id", "text", "richText", "rPr", "placeholder",
-                                 "showingPlcHdr", "lock")}
-        lock = props.find(W+"lock")
-        if (body is None or any(c.tag not in allowed for c in props) or
-                lock is not None and lock.get(W+"val") not in ("unlocked", "sdtLocked") or
-                next(node.iterancestors(W+"ins", W+"del", W+"sdt", W+"moveFrom", W+"moveTo"), None) is not None):
-            raise ValueError(f"{tag}: locked, bound or unsupported control")
-        parent = body[0] if len(body) == 1 and body[0].tag == W+"p" else body
-        if any(c.tag not in (W+"r", W+"pPr") for c in parent) or any(
-                c.tag not in (W+"rPr", W+"t") for r in parent.findall(W+"r") for c in r):
-            raise ValueError(f"{tag}: control contains structured content")
-        texts = parent.findall(W+"r/"+W+"t")
-        if texts:
-            for i, t in enumerate(texts):
-                t.text = "" if i else value
-                t.set(SPACE, "preserve")
-        else:
-            words(parent, value)
-        for flag in props.findall(W+"showingPlcHdr"):
-            props.remove(flag)
-        if text(body) != value:
-            raise ValueError(f"{tag}: content differs after fill")
-    return {"filled": list(data)}
+        for name, root, node in by_tag[tag]:
+            fill_control(node, tag, value)
+            parts.changes[name] = root
+            count += 1
+    return {"filled": list(data), "count": count}
+
+
+def fill_control(node, tag, value):
+    props, body = node.find(W+"sdtPr"), node.find(W+"sdtContent")
+    allowed = {W+n for n in ("alias", "tag", "id", "text", "richText", "rPr", "placeholder",
+                             "showingPlcHdr", "lock")}
+    lock = props.find(W+"lock")
+    if (body is None or any(c.tag not in allowed for c in props) or
+            lock is not None and lock.get(W+"val") not in ("unlocked", "sdtLocked") or
+            next(node.iterancestors(W+"ins", W+"del", W+"sdt", W+"moveFrom", W+"moveTo"), None) is not None):
+        raise ValueError(f"{tag}: locked, bound or unsupported control")
+    parent = body[0] if len(body) == 1 and body[0].tag == W+"p" else body
+    if any(c.tag not in (W+"r", W+"pPr") for c in parent) or any(
+            c.tag not in (W+"rPr", W+"t") for r in parent.findall(W+"r") for c in r):
+        raise ValueError(f"{tag}: control contains structured content")
+    texts = parent.findall(W+"r/"+W+"t")
+    if texts:
+        for i, t in enumerate(texts):
+            t.text = "" if i else value
+            t.set(SPACE, "preserve")
+    else:
+        words(parent, value)
+    for flag in props.findall(W+"showingPlcHdr"):
+        props.remove(flag)
+    if text(body) != value:
+        raise ValueError(f"{tag}: content differs after fill")
 
 
 def field(instruction, value):
@@ -449,6 +525,8 @@ def check_name(doc, name):
 
 
 def bookmark(parts, args):
+    from sections import require_untracked, settings
+    require_untracked(settings(parts)[1])
     check_name(parts.doc, args.bookmark)
     key = str(unique(parts.doc, "bookmarkStart"))
     start = ET.Element(W+"bookmarkStart", {W+"id": key, W+"name": args.bookmark})
@@ -457,23 +535,60 @@ def bookmark(parts, args):
     return {"bookmark": args.bookmark}
 
 
+def roman(value):
+    """Cached display for a Word SEQ field with the uppercase ROMAN switch."""
+    if not 1 <= value <= 3999:
+        raise ValueError("Roman caption numbers must be between 1 and 3999")
+    result = []
+    for n, digits in ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
+                      (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+                      (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")):
+        count, value = divmod(value, n)
+        result.append(digits*count)
+    return "".join(result)
+
+
 def caption(parts, args):
+    from format_checks import fields
+    from sections import require_untracked, settings
+    from sequences import fixed_captions, renumber
+    require_untracked(settings(parts)[1])
     check_name(parts.doc, args.bookmark)
-    if not re.fullmatch(r"[^\W\d_]\w*", args.label):
-        raise ValueError("use a label starting with a letter, without spaces")
+    label = args.label if args.label is not None else ("表" if args.above_table else "图")
+    if not re.fullmatch(r"[^\W\d_]\w*\.?", label):
+        raise ValueError("use a label starting with a letter, without spaces, optionally ending in a period")
+    sequence = label.removesuffix(".")
     if not args.title.strip() or any(c in args.title+args.separator for c in "\r\n\t"):
         raise ValueError("use a single-line caption with a title")
     anchor = tables.top_table(parts.doc, args.paragraph) if args.above_table else paragraph(parts.doc, args.paragraph)
-    pattern = re.compile(r'\s*SEQ\s+"?'+re.escape(args.label)+r'(?=["\s]|$)', re.I)
-    if any(pattern.match(e.text or "") for e in parts.doc.iter(W+"instrText")):
-        raise ValueError("complex sequence fields require native renumbering")
-    n = 1
-    for f in parts.doc.iter(W+"fldSimple"):
-        instr = f.get(W+"instr", "")
+    pattern = re.compile(r'\s*SEQ\s+"?'+re.escape(sequence)+r'(?=["\s]|$)', re.I)
+    preceding = set(anchor.itersiblings(preceding=True))
+    if not args.above_table:
+        preceding.add(anchor)
+    n = args.fixed_number if args.fixed_number is not None else 1
+    fixed = set(fixed_captions(parts.doc, sequence))
+    if args.fixed_number is not None:
+        if args.renumber or n < 1 or (roman(n) if args.number == "upperRoman" else str(n)) in fixed:
+            raise ValueError("choose a unique positive static number without --renumber")
+    elif fixed:
+        raise ValueError("do not mix fixed and automatic caption numbers")
+    adjacent = anchor.getprevious() if args.above_table else anchor.getnext()
+    if (adjacent is not None and adjacent.find(W+"pPr/"+W+"pStyle[@"+W+"val='Caption']") is not None
+            and any(pattern.match(item.code) for item in fields(adjacent))):
+        raise ValueError("a matching caption already occupies this position")
+    for existing in fields(parts.doc):
+        f, instr = existing.start, existing.code
         if pattern.match(instr):
-            if (anchor in f.iterpreceding(anchor.tag) or args.above_table and anchor in f.iterancestors()
+            if args.fixed_number is not None:
+                raise ValueError("do not mix fixed numbers with an existing SEQ series")
+            if args.renumber:
+                n += int(any(parent in preceding for parent in f.iterancestors()))
+                continue
+            if existing.depth or f.tag != W+"fldSimple":
+                raise ValueError("complex sequence fields require native renumbering")
+            if (not any(parent in preceding for parent in f.iterancestors())
                     or re.search(r"\\[rcs]\b", instr, re.I)):
-                raise ValueError("insert after existing sequence fields without resets")
+                raise ValueError("insert at the end or use --renumber for ordinary bookmarked captions")
             n += 1
     p = ET.Element(W+"p")
     if args.above_table:
@@ -484,41 +599,127 @@ def caption(parts, args):
     element(props, "pStyle", val="Caption")
     if args.above_table:
         element(props, "keepNext")
+    if args.title_below:
+        element(props, "keepLines")
+    if args.align:
+        element(props, "jc", val=ALIGN[args.align])
     key = unique(parts.doc, "bookmarkStart")
+    if args.number_only:
+        words(p, label+" ")
     element(p, "bookmarkStart", id=key, name=args.bookmark)
-    words(p, args.label+" ")
-    p.append(field("SEQ "+args.label+r" \* ARABIC", str(n)))
+    if not args.number_only:
+        words(p, label+" ")
+    switch, display = ("ROMAN", roman(n)) if args.number == "upperRoman" else ("ARABIC", str(n))
+    if args.fixed_number is None:
+        p.append(field("SEQ "+sequence+r" \* "+switch, display))
+    else:
+        words(p, display)
     element(p, "bookmarkEnd", id=key)
-    words(p, args.separator+args.title)
+    if args.title_below:
+        element(element(p, "r"), "br")
+    words(p, args.title if args.title_below else args.separator+args.title)
+    if args.renumber:
+        renumber(parts.doc, label=label)
     return {"bookmark": args.bookmark, "sequence": n}
 
 
-def reference(parts, args):
-    matches = [b for b in parts.doc.iter(W+"bookmarkStart") if b.get(W+"name") == args.bookmark]
-    if len(matches) != 1 or not re.fullmatch(r"\w+", args.bookmark):
+def renumber_captions(parts, args):
+    from sections import require_untracked, settings
+    from sequences import renumber
+    require_untracked(settings(parts)[1])
+    if len({s.removesuffix(".").casefold() for s in args.label}) != len(args.label):
+        raise ValueError("choose each caption sequence once")
+    return {label: renumber(parts.doc, label=label, require_order=args.require_order, freeze=args.freeze)
+            for label in args.label}
+
+
+def bookmark_pair(doc, name):
+    matches = [b for b in doc.iter(W+"bookmarkStart") if b.get(W+"name", "").casefold() == name.casefold()]
+    if len(matches) != 1 or not re.fullmatch(r"\w+", name):
         raise ValueError("unknown or ambiguous bookmark")
     start = matches[0]
-    pair = [b for b in parts.doc.iter(W+"bookmarkStart", W+"bookmarkEnd") if b.get(W+"id") == start.get(W+"id")]
+    pair = [b for b in doc.iter(W+"bookmarkStart", W+"bookmarkEnd") if b.get(W+"id") == start.get(W+"id")]
     if len(pair) != 2 or pair[0] is not start or pair[1].tag != W+"bookmarkEnd" or start.get(W+"id") is None:
         raise ValueError("unpaired bookmark")
-    _, runs = span(parts.doc, args.paragraph, args.match)
-    order = {n: i for i, n in enumerate(parts.doc.iter(W+"r", W+"bookmarkStart", W+"bookmarkEnd"))}
-    if order[start] < order[runs[0][0]] < order[pair[1]]:
-        raise ValueError("do not insert a reference inside its target")
+    if any(next(b.iterancestors(*EDITS), None) is not None for b in pair):
+        raise ValueError("resolve revisions around the bookmark first")
+    return pair
+
+
+def label_guard(package):
+    """Do not make revised or hidden source text visible in a generated label."""
+    from sections import enabled
+    hidden = (W+"vanish", W+"webHidden", W+"specVanish")
+    styles = xml(package, related(package, "styles"))
+    blocked = {s.get(W+"styleId") for s in styles.findall(W+"style") if any(enabled(n) for n in s.iter(*hidden))}
+    while blocked:
+        children = {s.get(W+"styleId") for s in styles.findall(W+"style")
+                    if any(b.get(W+"val") in blocked for b in s.findall(W+"basedOn"))}
+        if children <= blocked:
+            break
+        blocked.update(children)
+    default = any(enabled(t) for s in styles.findall(W+"docDefaults") for t in s.iter(*hidden))
+
+    def check(node):
+        if (default or next(node.iter(*EDITS, W+"delText", W+"rPrChange", W+"pPrChange"), None) is not None
+                or any(enabled(n) for n in node.iter(*hidden))
+                or any(n.get(W+"val") in blocked for n in node.iter(W+"pStyle", W+"rStyle"))):
+            raise ValueError("resolve hidden text or revisions before copying a label")
+    return check
+
+
+def reference(parts, args):
+    from sections import require_untracked, sections, settings, story_uses
+    require_untracked(settings(parts)[1])
+    start, end = bookmark_pair(parts.doc, args.bookmark)
+    name = start.get(W+"name")
+    root = parts.doc
+    path = getattr(args, "part", MAIN)
+    if path != MAIN:
+        if path not in stories(parts.package, ("header", "footer")):
+            raise ValueError("select a header or footer used by this document")
+        uses = story_uses(parts, sections(parts.doc))[path]
+        if not uses:
+            raise ValueError("selected header or footer is not referenced by a section")
+        if uses > 1 and not args.all_linked:
+            raise ValueError("shared story: use --all-linked to edit every occurrence")
+        root = xml(parts.package, path)
+        parts.changes = {path: root}
+    else:
+        _, runs = span(root, args.paragraph, args.match)
+        order = {n: i for i, n in enumerate(root.iter(W+"r", W+"bookmarkStart", W+"bookmarkEnd"))}
+        if order[start] < order[runs[-1][0]] and order[runs[0][0]] < order[end]:
+            raise ValueError("do not insert a reference inside its target")
+    if getattr(args, "link", False):
+        def internal(runs):
+            node = ET.Element(W+"hyperlink", {W+"anchor": name, W+"history": "1"})
+            node.extend(runs)
+            return [node]
+        splice(root, args, internal)
+        return {"link": args.bookmark}
     if args.page:
-        splice(parts.doc, args, lambda _: [field("PAGEREF "+args.bookmark+r" \h", "")])
+        splice(root, args, lambda _: [field("PAGEREF "+name+r" \h", "")])
         return {"page_reference": args.bookmark}
     result = []
+    check = label_guard(parts.package)
+    for props in start.getparent().findall(W+"pPr"):
+        check(props)
     for node in start.itersiblings():
-        if node.tag == W+"bookmarkEnd" and node.get(W+"id") == start.get(W+"id"):
+        if node is end:
             break
+        check(node)
+        if args.plain and (node.tag != W+"r" or any(c.tag not in (W+"rPr", W+"t") for c in node)):
+            raise ValueError("plain references require a plain-text bookmark")
         result.append(text(node))
     else:
         raise ValueError("expected a single-paragraph bookmark")
     value = "".join(result)
     if not value:
         raise ValueError("empty bookmark")
-    splice(parts.doc, args, lambda runs: [field("REF "+args.bookmark+r" \h", value)])
+    if args.plain:
+        splice(root, args, lambda runs: [slice_run(runs[0], value)])
+    else:
+        splice(root, args, lambda runs: [field("REF "+name+r" \h", value)])
     return {"reference": args.bookmark}
 
 
@@ -527,7 +728,7 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("note", "note-format", "control", "controls", "fill", "caption", "reference", "bookmark",
                    "chart", "merge", "unmerge", "layout", "cells", "table", "grid", "sort", "table-styles",
-                   "drop-cap", "list"):
+                   "table-note", "drop-cap", "list", "renumber"):
         cmd = commands.add_parser(action)
         cmd.add_argument("source", type=Path)
         if action not in ("controls", "table-styles"):
@@ -538,17 +739,15 @@ def main():
         if action == "merge":
             cmd.add_argument("last", type=int)
             cmd.add_argument("--through-row", type=int)
+        if action in ("table", "layout"):
+            table_style.options(cmd, inserting=action == "table")
         if action == "layout":
             cmd.add_argument("table", type=int)
             cmd.add_argument("--outside", choices=tables.BORDERS)
-            style = cmd.add_mutually_exclusive_group()
-            style.add_argument("--clear-style", action="store_true")
-            style.add_argument("--style", help="existing table style ID")
-            style.add_argument("--preset", choices=table_style.PRESETS)
-            cmd.add_argument("--accent", type=int, choices=range(1, 7))
             mode = cmd.add_mutually_exclusive_group()
             mode.add_argument("--distribute", choices=("rows", "columns"))
             mode.add_argument("--fit", choices=("window", "contents"))
+            mode.add_argument("--width-mm", help="scale a rectangular table to a fixed width in this column")
         if action == "cells":
             for attr in ("table", "top", "left", "bottom", "right"):
                 cmd.add_argument(attr, type=int)
@@ -568,17 +767,30 @@ def main():
             cmd.add_argument("--expect-header")
             cmd.add_argument("--numeric", action="store_true")
             cmd.add_argument("--descending", action="store_true")
+        if action == "table-note":
+            cmd.add_argument("table", type=int)
+            cmd.add_argument("message")
+            cmd.add_argument("--cell", type=int, nargs=2, metavar=("ROW", "COLUMN"))
+            cmd.add_argument("--expect", help="complete, unchanged cell text")
+            cmd.add_argument("--mark", help="superscript letter, asterisks or dagger")
         if action not in ("controls", "fill", "merge", "unmerge", "layout", "cells", "note-format", "grid", "sort",
-                          "table-styles"):
+                          "table-styles", "table-note", "renumber"):
             cmd.add_argument("paragraph", type=int)
         if action == "table":
             cmd.add_argument("rows", type=int)
             cmd.add_argument("columns", type=int)
             cmd.add_argument("--data", type=Path, help="JSON array of rows of plain text")
+            cmd.add_argument("--width-mm", help="fixed width in mm within the current column")
         if action == "list":
-            cmd.add_argument("preset", choices=list_format.PRESETS)
+            cmd.add_argument("preset", nargs="?", choices=list_format.PRESETS)
+            source = cmd.add_mutually_exclusive_group()
+            source.add_argument("--like", type=int, help="start an independent copy of this paragraph's list")
+            source.add_argument("--continue-from", type=int, help="join this earlier paragraph's numbering instance")
+            cmd.add_argument("--start", type=int, help="new sequence's initial value at its first selected level")
             cmd.add_argument("--through", type=int, help="last paragraph (inclusive)")
-            cmd.add_argument("--levels", help="one comma-separated level per paragraph, starting at 1")
+            levels = cmd.add_mutually_exclusive_group()
+            levels.add_argument("--levels", help="one comma-separated level per paragraph, starting at 1")
+            levels.add_argument("--from-indents", action="store_true", help="infer levels from direct left indents")
         if action == "drop-cap":
             cmd.add_argument("position", choices=("drop", "margin"))
             cmd.add_argument("--expect", required=True, help="unchanged beginning of the paragraph")
@@ -603,16 +815,40 @@ def main():
             cmd.add_argument("--kind", choices=("footnote", "endnote"), default="footnote")
         if action in ("chart", "fill"):
             cmd.add_argument("values", type=Path)
+        if action in ("fill", "controls"):
+            cmd.add_argument("--running", action="store_true", help="include headers and footers")
+        if action == "fill":
+            cmd.add_argument("--all-matches", action="store_true", help="fill repeated tags in the selected stories")
+        if action == "chart":
+            cmd.add_argument("--width-mm", help="chart width, up to the available column width")
+            cmd.add_argument("--height-mm", help="chart height, up to the available page height")
+            cmd.add_argument("--align", choices=("left", "center", "right"))
         if action == "caption":
             cmd.add_argument("title")
-            cmd.add_argument("--label", default="图")
+            cmd.add_argument("--label", help="defaults to 表 above a table, 图 otherwise")
             cmd.add_argument("--bookmark", required=True)
-            cmd.add_argument("--separator", default="  ")
+            cmd.add_argument("--number", choices=("decimal", "upperRoman"), default="decimal")
+            cmd.add_argument("--fixed-number", type=int, help="write this number as plain text, without a SEQ field")
+            cmd.add_argument("--renumber", action="store_true", help="also refresh existing numbers and REF fields")
+            cmd.add_argument("--number-only", action="store_true", help="bookmark only the sequence number")
+            cmd.add_argument("--align", choices=ALIGN)
+            separator = cmd.add_mutually_exclusive_group()
+            separator.add_argument("--separator", default="  ")
+            separator.add_argument("--title-below", action="store_true", help="title on the next line")
             cmd.add_argument("--above-table", action="store_true", help="use a one-based table number instead")
+        if action == "renumber":
+            cmd.add_argument("--label", required=True, action="append", help="caption sequence to update, repeatable")
+            cmd.add_argument("--require-order", action="store_true", help="require a first REF for each caption in order")
+            cmd.add_argument("--freeze", action="store_true", help="write selected numbers and references as plain text")
         if action in ("reference", "bookmark"):
             cmd.add_argument("bookmark")
         if action == "reference":
-            cmd.add_argument("--page", action="store_true")
+            cmd.add_argument("--part", default=MAIN)
+            cmd.add_argument("--all-linked", action="store_true")
+            mode = cmd.add_mutually_exclusive_group()
+            mode.add_argument("--link", action="store_true", help="keep the selected label as a bookmark link")
+            mode.add_argument("--page", action="store_true")
+            mode.add_argument("--plain", action="store_true", help="copy a plain bookmark without a REF field")
     args = parser.parse_args()
     with ZipFile(args.source) as package:
         parts = Parts(package)
@@ -622,19 +858,25 @@ def main():
                     print(json.dumps(dict(id=key, name=table_style.name(style)), ensure_ascii=False))
             return
         if args.action == "controls":
-            for tag, node in controls(parts.doc):
-                print(json.dumps({"tag": tag, "text": text(node)}, ensure_ascii=False))
+            for name, root in control_parts(parts, args.running):
+                for tag, node in controls(root):
+                    row = {"tag": tag, "text": text(node)}
+                    if args.running:
+                        row["part"] = name
+                    print(json.dumps(row, ensure_ascii=False))
             return
         if args.action == "chart":
             from word_chart import chart
-            result = chart(parts, paragraph(parts.doc, args.paragraph), args.values)
+            result = chart(parts, paragraph(parts.doc, args.paragraph), args.values,
+                           width_mm=args.width_mm, height_mm=args.height_mm, align=args.align)
         elif args.action == "table":
-            result = tables.insert(paragraph(parts.doc, args.paragraph), args)
+            result = tables.insert(parts, paragraph(parts.doc, args.paragraph), args)
         else:
             result = {"note": note, "note-format": note_format, "control": control, "fill": fill, "drop-cap": drop_cap,
                       "caption": caption, "merge": tables.merge, "unmerge": tables.unmerge, "layout": tables.layout,
-                      "reference": reference, "bookmark": bookmark, "cells": tables.cells,
-                      "grid": tables.structure, "sort": tables.sort_rows, "list": list_format.apply}[args.action](parts, args)
+                      "reference": reference, "bookmark": bookmark, "cells": tables.cells, "renumber": renumber_captions,
+                      "grid": tables.structure, "sort": tables.sort_rows, "table-note": tables.table_note,
+                      "list": list_format.apply}[args.action](parts, args)
         save(package, args.output, parts.changes)
     print(json.dumps(result, ensure_ascii=False))
 

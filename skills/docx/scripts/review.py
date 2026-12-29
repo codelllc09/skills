@@ -3,26 +3,44 @@ import argparse
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
-from package_io import xml, save
-from formatting import MC, W14, format_run, options, paragraphs, put, related, uses_effects
+from package_io import RID, relpath, target, xml, save as save_package
+from formatting import MC, W14, format_run, has_format, options, paragraphs, put, related, uses_effects
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 MAIN = "word/document.xml"
 STORY = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml")
-TEXT = (W+"t", W+"delText", W+"tab", W+"br", W+"cr")
+TEXT = (W+"t", W+"delText", W+"tab", W+"ptab", W+"br", W+"cr")
 EDITS = (W+"ins", W+"del", W+"moveFrom", W+"moveTo")
 
 
+def save(package, output, changes, *, keep=None, verify=None):
+    """Read back the closed Word copy in this process. Never clean up a failed exclusive create."""
+    save_package(package, output, changes, keep=keep)
+    if verify is None:
+        return
+    path = Path(output)
+    written = path.lstat()
+    try:
+        with ZipFile(path) as saved:
+            verify(saved)
+    except BaseException:
+        if path.exists() and os.path.samestat(written, path.lstat()):
+            path.unlink(missing_ok=True)
+        raise
+
+
 def text(node):
-    tokens = {W+"tab": "\t", W+"br": "\n", W+"cr": "\n"}
+    tokens = {W+"tab": "\t", W+"ptab": "\t", W+"br": "\n", W+"cr": "\n"}
     return "".join(c.text or "" if c.tag in (W+"t", W+"delText") else tokens.get(c.tag, "")
-                   for c in node.iter())
+                   for c in node.iter() if c.tag != W+"tab" or
+                   (c.getparent() is not None and c.getparent().tag == W+"r"))
 
 
 def properties(node):
@@ -37,7 +55,7 @@ def properties(node):
 def describe(p, detail):
     pieces = []
     for node in p.iter(*TEXT):
-        if next(node.iterancestors(W+"p")) is not p:
+        if next(node.iterancestors(W+"p")) is not p or node.tag == W+"tab" and node.getparent().tag != W+"r":
             continue
         rev = next(node.iterancestors(*EDITS), None)
         piece = {"text": text(node)}
@@ -52,8 +70,28 @@ def describe(p, detail):
     return pieces
 
 
+def stories(package, roles=("header", "footer", "footnotes", "endnotes")):
+    """Resolve story targets from the Word relationships, including non-default part names."""
+    names = {MAIN: "document"}
+    path = relpath(MAIN)
+    if path in package.namelist():
+        for link in xml(package, path):
+            role = link.get("Type", "").removeprefix(RID[1:-1]+"/")
+            if role not in roles:
+                continue
+            if link.get("TargetMode") == "External":
+                raise ValueError("external Word story")
+            dest = target(MAIN, link.get("Target", ""))
+            if dest not in package.namelist() or names.get(dest, role) != role:
+                raise ValueError("missing or ambiguous Word story")
+            names[dest] = role
+    return names
+
+
 def selected(package, part):
-    names = [p for p in package.namelist() if STORY.fullmatch(p)]
+    if part == MAIN:
+        return [MAIN]
+    names = list(stories(package))
     if part == "all":
         return names
     if part not in names:
@@ -61,9 +99,46 @@ def selected(package, part):
     return [part]
 
 
+def local_window(root, number):
+    """Use story-local neighbours. Text boxes and individual notes have their own text flow."""
+    previous = {}
+    center = None
+    neighbors = {}
+    for i, p in enumerate(root.iter(W+"p"), 1):
+        scope = next(p.iterancestors(W+"txbxContent", W+"footnote", W+"endnote"), root)
+        if i < number:
+            previous[scope] = (i, p)
+        elif i == number:
+            owner, center = scope, p
+            if scope in previous:
+                k, earlier = previous[scope]
+                neighbors[k] = earlier
+        elif center is not None and scope is owner:
+            neighbors[i] = p
+            break
+    if center is None:
+        raise ValueError("paragraph out of range")
+    return center, {i: ET.tostring(p, method="c14n", exclusive=True) for i, p in neighbors.items()}
+
+
+def check_local(root, path, args):
+    from local_check import compare
+    with ZipFile(args.original) as original:
+        return compare(xml(original, path), root, args)
+
+
 def inspect(package, args):
     found = False
     part = args.part or (MAIN if args.paragraph is not None else "all")
+    if args.original and (args.paragraph is None or part == "all"):
+        raise ValueError("local checks require --paragraph and a single part")
+    if args.original and args.original.samefile(args.source):
+        raise ValueError("choose the separate unedited original")
+    if args.expect_text is not None and not args.original:
+        raise ValueError("--expect-text requires --original")
+    if (bool(args.match) != has_format(args) or args.match is not None and
+            (not args.match or not args.original or args.expect_text is not None)):
+        raise ValueError("verify a format with --original, --match and the requested character options")
     for path in selected(package, part):
         root = xml(package, path)
         for i, p in enumerate(root.iter(W+"p"), 1):
@@ -71,6 +146,8 @@ def inspect(package, args):
                 continue
             found = True
             row = dict(part=path, paragraph=i, pieces=describe(p, args.paragraph is not None))
+            if args.original:
+                row["checked_neighbors"] = check_local(root, path, args)
             branch = next(p.iterancestors(MC+"Choice", MC+"Fallback"), None)
             if branch is not None:
                 row["branch"] = ET.QName(branch).localname
@@ -100,6 +177,57 @@ def slice_run(run, value, deleted=False):
     return result
 
 
+def fragments(run):
+    """Split only the touched text run. Non-text children remain individual boundaries."""
+    content = [n for n in run if n.tag != W+"rPr"]
+    if len(content) == 1:
+        return [run]
+    props = run.find(W+"rPr")
+    pieces = []
+    for child in content:
+        if child.tag == W+"t" and not child.text:
+            continue
+        piece = ET.Element(W+"r", run.attrib)
+        if props is not None:
+            piece.append(deepcopy(props))
+        piece.append(deepcopy(child))
+        pieces.append(piece)
+    return pieces
+
+
+def replacement_indices(old, new):
+    """Map characters to source formatting, keeping a common suffix after an insertion/deletion."""
+    suffix = 0
+    if len(old) != len(new):
+        limit = min(len(old), len(new))
+        prefix = 0
+        while prefix < limit and old[prefix] == new[prefix]:
+            prefix += 1
+        while suffix < limit-prefix and old[-suffix-1] == new[-suffix-1]:
+            suffix += 1
+    for i in range(len(new)-suffix):
+        yield min(i, max(0, len(old)-suffix-1))
+    yield from range(len(old)-suffix, len(old))
+
+
+def replacement_runs(affected, new):
+    if not new:
+        return []
+    if len(affected) == 1:
+        return [slice_run(affected[0][0], new)]
+    old = "".join(value[a:b] for _, value, a, b in affected)
+    sources = [r for r, _, a, b in affected for _ in range(b-a)]
+    result, start, last = [], 0, None
+    for i, index in enumerate(replacement_indices(old, new)):
+        run = sources[index]
+        if last is not None and last is not run:
+            result.append(slice_run(last, new[start:i]))
+            start = i
+        last = run
+    result.append(slice_run(last, new[start:]))
+    return result
+
+
 def span(root, paragraph, old, *, paired=False):
     if not old or paragraph < 1:
         raise ValueError("expected nonempty text and a positive paragraph number")
@@ -125,8 +253,9 @@ def span(root, paragraph, old, *, paired=False):
         value = "".join(text(t) for t in item.iter(*TEXT)
                         if next(t.iterancestors(W+"p")) is p
                         and next(t.iterancestors(W+"del", W+"moveFrom"), None) is None)
-        plain = (not depth and item.tag == W+"r" and len(item.findall(W+"t")) == 1
-                 and all(c.tag in (W+"rPr", W+"t") for c in item)
+        plain = (not depth and item.tag == W+"r" and item.find(W+"t") is not None
+                 and all(c.tag in (W+"rPr", W+"t", W+"br", W+"cr", W+"tab", W+"ptab",
+                                   W+"lastRenderedPageBreak") for c in item)
                  and item.find(W+"rPr/"+W+"rPrChange") is None)
         spans.append((item, value, plain))
         for field in item.iter(W+"fldChar"):
@@ -138,13 +267,26 @@ def span(root, paragraph, old, *, paired=False):
         raise ValueError("search text must occur exactly once in the selected paragraph")
     end = start + len(old)
     offset = 0
-    affected = []
+    affected, splits = [], []
     for run, value, plain in spans:
         if start < offset + len(value) and offset < end:
             if not plain:
                 raise ValueError("selection touches a field, link, revision or anchor")
-            affected.append((run, value, max(0, start-offset), min(len(value), end-offset)))
+            pieces = fragments(run)
+            if len(pieces) != 1 or pieces[0] is not run:
+                splits.append((run, pieces))
+            pos = offset
+            for piece in pieces:
+                s = text(piece)
+                if start < pos+len(s) and pos < end:
+                    if piece.find(W+"t") is None:
+                        raise ValueError("selection crosses a break or tab")
+                    affected.append((piece, s, max(0, start-pos), min(len(s), end-pos)))
+                pos += len(s)
         offset += len(value)
+    for run, pieces in splits:
+        where = p.index(run)
+        p[where:where+1] = pieces
     return p, affected
 
 
@@ -212,14 +354,14 @@ def apply_span(p, affected, args, comment_id):
         next_id = 1 + max((int(x) for node in root.iter() if (x := node.get(W+"id", "")).isdigit()), default=0)
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         for tag, values in (("del", [slice_run(r, v[a:b], True) for r, v, a, b in affected]),
-                            ("ins", [slice_run(first[0], args.new)] if args.new else [])):
+                            ("ins", replacement_runs(affected, args.new))):
             if values:
                 change = ET.Element(W+tag, {W+"id": str(next_id), W+"author": args.author, W+"date": stamp})
                 change.extend(values)
                 changes.append(change)
                 next_id += 1
     elif args.new:
-        changes.append(slice_run(first[0], args.new))
+        changes.extend(replacement_runs(affected, args.new))
     if last[3] < len(last[1]):
         changes.append(slice_run(last[0], last[1][last[3]:]))
     index = p.index(first[0])
@@ -229,20 +371,8 @@ def apply_span(p, affected, args, comment_id):
 
 
 def resolve(root, keep, author):
-    revisions = [node for node in root.iter(W+"del", W+"ins")
-                 if author is None or node.get(W+"author") == author]
-    for rev in revisions:
-        tag = W + ("delText" if rev.tag == W+"del" else "t")
-        if (rev.getparent().tag != W+"p" or not len(rev) or
-                any(r.tag != W+"r" or any(c.tag not in (W+"rPr", tag) for c in r) for r in rev)):
-            raise ValueError("unsupported structural or nested revision")
-        if rev.tag == W+keep:
-            for t in rev.iter(W+"delText"):
-                t.tag = W+"t"
-            for r in list(rev):
-                rev.addprevious(r)
-        rev.getparent().remove(rev)
-    return len(revisions)
+    from revisions import resolve as resolve_text
+    return resolve_text(root, keep, author)
 
 
 def tracking(package, changes, enable):
@@ -268,7 +398,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("inspect", "replace", "insert", "format", "paragraph", "comment", "reply", "remove-comments",
-                   "thread", "accept", "reject", "check"):
+                   "thread", "accept", "reject", "check", "edit-comment", "delete-paragraph",
+                   "revise-insertion", "merge-runs"):
         cmd = commands.add_parser(action)
         cmd.add_argument("source", type=Path)
         if action not in ("inspect", "check"):
@@ -277,6 +408,10 @@ def main():
             cmd.add_argument("--part", default=None if action == "inspect" else MAIN)
         if action == "inspect":
             cmd.add_argument("--paragraph", type=int, help="one-based paragraph, including direct formatting")
+            cmd.add_argument("--original", type=Path, help="verify final text and unchanged adjacent paragraphs")
+            cmd.add_argument("--expect-text", help="expected full paragraph after edits (default: unchanged)")
+            cmd.add_argument("--match", help="verify the requested direct formatting on this unique string")
+            options(cmd, "format")
         if action in ("accept", "reject"):
             cmd.add_argument("--author", help="resolve only this reviewer's revisions")
             cmd.add_argument("--stop-tracking", action="store_true")
@@ -286,6 +421,8 @@ def main():
                 cmd.add_argument("old")
         if action in ("replace", "insert", "format", "paragraph"):
             cmd.add_argument("--all-linked", action="store_true", help="edit every use of a shared header/footer")
+            cmd.add_argument("--verify", action=argparse.BooleanOptionalAction,
+                             help="check the saved selection and neighbors (default for ordinary single edits)")
         if action in ("replace", "insert"):
             cmd.add_argument("--enable-tracking", action="store_true")
             cmd.add_argument("new")
@@ -296,6 +433,19 @@ def main():
             options(cmd, action)
         if action == "reply":
             cmd.add_argument("parent", help="existing comment id")
+        if action in ("edit-comment", "revise-insertion", "delete-paragraph"):
+            if action == "delete-paragraph":
+                cmd.add_argument("paragraph", type=int)
+            else:
+                cmd.add_argument("id")
+            cmd.add_argument("--expect", required=True)
+            if action == "edit-comment":
+                cmd.add_argument("message")
+                cmd.add_argument("--append", action="store_true")
+            else:
+                cmd.add_argument("--author", required=True)
+                if action == "revise-insertion":
+                    cmd.add_argument("new")
         if action == "thread":
             cmd.add_argument("root", help="existing root comment id")
             cmd.add_argument("state", choices=("resolve", "reopen"))
@@ -308,6 +458,7 @@ def main():
             cmd.add_argument("message")
             cmd.add_argument("--author", required=True)
         if action == "check":
+            cmd.add_argument("--require-footnotes", action="store_true")
             cmd.add_argument("--original", type=Path, help="require reversible text edits against this file")
             cmd.add_argument("--author", help="only this author may introduce new revisions")
             cmd.add_argument("--clean", action="store_true", help="fail on remaining revisions and comments")
@@ -332,7 +483,19 @@ def main():
             save(package, args.output, changes, keep=keep)
             return
         changes = {}
-        if args.action in ("comment", "reply"):
+        if args.action == "edit-comment":
+            from comments import edit_message
+            changes = edit_message(package, args)
+        elif args.action in ("delete-paragraph", "revise-insertion", "merge-runs"):
+            from revisions import delete_paragraph, revise_insertion, coalesce
+            root = changes[MAIN] = xml(package, MAIN)
+            if args.action == "merge-runs":
+                coalesce(root)
+            elif args.action == "delete-paragraph":
+                delete_paragraph(root, args)
+            else:
+                revise_insertion(root, args)
+        elif args.action in ("comment", "reply"):
             from comments import add, anchor_reply
             identifier = add(package, changes, args)
             changes[MAIN] = xml(package, MAIN)
@@ -345,11 +508,14 @@ def main():
                 raise ValueError("target exactly one part")
             path, = selected(package, args.part)
             changes[path] = xml(package, path)
-            if changes[path].tag in {W+"hdr", W+"ftr"} and not args.all_linked:
+            if changes[path].tag in {W+"hdr", W+"ftr"}:
                 from native import Parts
                 from sections import sections, story_uses
                 parts = Parts(package)
-                if story_uses(parts, sections(parts.doc))[path] > 1:
+                uses = story_uses(parts, sections(parts.doc))[path]
+                if not uses:
+                    raise ValueError("selected header or footer is not referenced by a section")
+                if uses > 1 and not args.all_linked:
                     raise ValueError("shared part: detach one section or choose --all-linked")
             if args.action == "paragraph":
                 updated = paragraphs(package, changes[path], args)
@@ -368,7 +534,16 @@ def main():
             tracking(package, changes, True)
         elif getattr(args, "stop_tracking", False):
             tracking(package, changes, False)
-        save(package, args.output, changes)
+        verification = None
+        if getattr(args, "verify", False) is not False:
+            from local_check import compare, supported_paragraph
+            single = args.action != "paragraph" or (updated == [args.paragraph] and supported_paragraph(args))
+            if args.verify and not single:
+                raise ValueError("--verify requires a single ordinary paragraph or inline edit")
+            if single:
+                def verification(saved):
+                    compare(xml(package, path), xml(saved, path), args)
+        save(package, args.output, changes, verify=verification)
         if args.action == "paragraph":
             print(json.dumps(dict(part=path, count=len(updated), first=updated[0], last=updated[-1])))
 
@@ -376,5 +551,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (BadZipFile, KeyError, OSError, ValueError, ET.XMLSyntaxError) as exc:
+    except (BadZipFile, KeyError, OSError, ValueError, ET.LxmlError) as exc:
         raise SystemExit(str(exc)) from None

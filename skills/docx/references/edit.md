@@ -1,15 +1,15 @@
 # 局部编辑
 
-优先用 `review.py` 定位和修改。复杂对象用 `"${py[@]}" "$T/edit.py"` 运行自定义脚本。
+局部修改用 `review.py`，保存时自动回读。已知段号和唯一原文可直接改。复杂对象才用 `"${py[@]}" "$T/edit.py"` 运行自定义脚本。
 
-```python
-from docx import Document
-doc = Document("input.docx")
-p = doc.paragraphs[1]  # 先确认段落与 run
-matches = [r for r in p.runs if "预计" in r.text]
-assert len(matches) == 1
-matches[0].bold = True
-doc.save("styled.docx")
+```bash
+"${review[@]}" format input.docx styled.docx 2 '预计' --bold
+```
+
+若用其他程序另存，可独立核对预期。普通命令成功后无需重复执行。
+
+```bash
+"${review[@]}" inspect styled.docx --original input.docx --paragraph 2 --match '预计' --bold
 ```
 
 - `paragraph.text` 整体赋值会丢行内格式和批注锚点。勿覆盖含图、域、分页符的 run。表格、文本框和修订内容不全在 `doc.paragraphs` 中。含链接、控件或修订的单元格勿直接用 `cell.merge`，见[保留内容的合并](native.md#表格)。
@@ -41,8 +41,26 @@ Word 2010 文字效果也用 `format`。`--outline-color 0070C0 --outline-pt 1 -
 
 - 用 `inspect` 查批注 ID、父项和已解决状态。`reply` 沿用父项锚点。`thread` 对根批注用 `resolve` 或 `reopen`，保留回复。`remove-comments --thread 0` 删除指定根批注及全部回复，`--resolved` 只删已解决的讨论。省略范围会删除全部批注。接受修订会保留批注。
 - `insert` 在匹配文字后插入。`--author` 记录本次修订。仅明确要求改变后续跟踪状态时，增改文字加 `--enable-tracking`，接受或拒绝时加 `--stop-tracking`。
-- `accept` 和 `reject` 默认处理正文所有简单文字增删。`--author` 限定作者，`--part all` 扩展至页眉、页脚、脚注和尾注。遇移动、格式修订或段落删除，改用原生审阅功能。
-- `check --original` 检查原有修订、超链接目标及撤销新修订后的逐段文本。`--author` 限制新增修订作者。改了非修订内容时单独核对。`check --clean` 遇残留修订或批注返回 1。
+- `edit-comment in.docx out.docx 0 '新意见' --expect '原意见'` 改单段批注，`--append` 追加。仅在明确要求时修改原批注，通常用回复。
+- `accept` 和 `reject` 默认处理正文简单增删、成对移动和段落标记。`--author` 限定作者，`--part all` 含页眉、页脚、脚注和尾注。格式或复杂结构修订用原生审阅。
+- `delete-paragraph in.docx out.docx 2 --expect '完整段落' --author 编辑` 标记删除含段落符的正文段。`revise-insertion in.docx out.docx 5 '新文' --expect '已有插入' --author 编辑` 先采纳指定插入，再记录本次替换。仅在明确要求采纳时使用。
+- `check --original` 核对原有修订、链接及撤销后逐段文字。`--author` 限制新增修订作者。`--require-footnotes` 要求有正文脚注并检查空注、重复与失效引用。`check --clean` 拒绝残留修订或批注。`merge-runs in.docx out.docx` 仅在需要整理碎片时合并同格式普通文字，日常改字无需预处理。
+
+## 盲审检查
+
+先核对目标期刊要求。姓名、单位、邮箱等按原文写入临时 JSON 字符串数组 `terms.json`，用全名减少误报。报告只列区域、序号和计数。
+
+```bash
+blind=("${py[@]}" "$S/scripts/blind.py")
+"${blind[@]}" audit draft.docx --terms "$T/terms.json"
+"${blind[@]}" prepare draft.docx anonymous.docx --terms "$T/terms.json"
+"${blind[@]}" audit anonymous.docx --terms "$T/terms.json" --strict
+```
+
+- `prepare` 仅在新副本清除 Word 和内嵌 XLSX 的作者、最后修改者、公司与经理。已明确要求遮盖整稿指定词才加 `--mask`，仅遮普通文字，保留跨 run 格式。局部删署名用 `review.py`。勿误改自引和书目。
+- 默认保留自定义文档属性与编辑会话标识。明确要求清理时分别加 `--drop-custom`（删除全部 Word 自定义属性）和 `--remove-rsids`。保留书目等自定义 XML。
+- 命中指定词、身份域、绑定控件、批注或修订等会阻止写出。`audit --strict` 同样返回失败。先处理对应内容，不擅自接受修订。清理元数据可省略 `--terms`，此时不查指定词。
+- 另查 `manual_review`、图像像素、缩略图、致谢、附件和文件名。重存后再验，Word 可能写回身份信息。检查通过不能保证匿名。
 
 ## 结构检查
 

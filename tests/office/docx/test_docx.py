@@ -82,6 +82,26 @@ def defaults(document):
     return document
 
 
+def rule_runs(pdf, page, min_width):
+    """Contiguous horizontal rules, in pixels at 144 dpi."""
+    pgm = subprocess.check_output(["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile",
+                                   "-gray", "-r", "144", pdf], timeout=15)
+    magic, dimensions, maximum, pixels = pgm.split(b"\n", 3)
+    width, height = map(int, dimensions.split())
+    if (magic, maximum, len(pixels)) != (b"P5", b"255", width*height):
+        raise AssertionError("invalid grayscale raster")
+    runs, last = [], -2
+    for y in range(height):
+        row = pixels[y*width:(y+1)*width]
+        length = row.count(0)
+        if length >= min_width:
+            if y > last+1:
+                runs.append([])
+            runs[-1].append(length)
+            last = y
+    return runs
+
+
 def modern(src, dest):
     """Extend an existing root and reply with Word's durable ID mappings."""
     ids, props = ET.Element(CID+"commentsIds"), ET.Element(CEX+"commentsExtensible")
@@ -165,6 +185,30 @@ class WordTests(unittest.TestCase):
         review("paragraph", "in.docx", "fail.docx", 1, "--style", "不存在", fail=True)
         review("format", "in.docx", "in.docx", 2, "研究", "--italic", fail=True)
 
+    def test_local_readback(self):
+        flags = ("--paragraph", 2, "--original", "in.docx")
+        expected = (*flags, "--expect-text", "研究对象为乙组。")
+        review("replace", "in.docx", "edit.docx", 2, "甲组", "乙组", "--plain")
+        row, = review("inspect", "edit.docx", *expected)
+        self.assertEqual(row["checked_neighbors"], [1, 3])
+        self.assertIn("b", row["pieces"][1]["format"])
+        self.assertIn("text differs", review("inspect", "edit.docx", *flags, fail=True))
+        review("replace", "in.docx", "track.docx", 2, "甲", "乙", "--author", "审阅者")
+        review("inspect", "track.docx", *expected)
+        review("format", "edit.docx", "leak.docx", 3, "替换", "--italic")
+        self.assertIn("neighbor paragraph 3", review("inspect", "leak.docx", *expected, fail=True))
+        review("paragraph", "edit.docx", "leak1.docx", 1, "--before", 12)
+        self.assertIn("neighbor paragraph 1", review("inspect", "leak1.docx", *expected, fail=True))
+        review("format", "in.docx", "start.docx", 1, "研究", "--bold")
+        first, = review("inspect", "start.docx", "--original", "in.docx", "--paragraph", 1)
+        self.assertEqual(first["checked_neighbors"], [2])
+        last, = review("inspect", "start.docx", "--original", "in.docx", "--paragraph", 14)
+        self.assertEqual(last["checked_neighbors"], [13])
+        review("inspect", "edit.docx", "--expect-text", "", fail=True)
+        review("inspect", "edit.docx", "--original", "in.docx", fail=True)
+        review("inspect", "edit.docx", "--part", "all", *expected, fail=True)
+        review("inspect", "in.docx", *flags, fail=True)
+
     def test_protected_fields_and_tracking(self):
         def field(root):
             ps = list(root.iter(W+"p"))
@@ -240,6 +284,21 @@ class WordTests(unittest.TestCase):
         self.assertFalse(any(e.get("Type", "").endswith("/hyperlink") for e in tree("zero.docx", REL)))
         self.valid("zero.docx")
 
+    def test_clear_table_style_preserves_direct_formatting(self):
+        def style(root):
+            table = next(root.iter(W+"tbl"))
+            props = table.find(W+"tblPr")
+            props.insert(0, ET.Element(W+"tblStyle", {W+"val": "TableGrid"}))
+            cell = next(table.iter(W+"tcPr"))
+            ET.SubElement(cell, W+"shd", {W+"fill": "F0F0F0", W+"val": "clear"})
+        change("in.docx", "grid.docx", style)
+        native("layout", "grid.docx", "clear.docx", 1, "--clear-style")
+        verify("grid.docx", "clear.docx", "layout", "clear", [])
+        self.valid("clear.docx", "grid.docx")
+        native("layout", "grid.docx", "lost.docx", 1, "--clear-style", "--clear-shading")
+        with self.assertRaisesRegex(ValueError, "direct formatting"):
+            verify("grid.docx", "lost.docx", "layout", "clear", [])
+
     def test_native_lists_and_tables(self):
         original = tree("in.docx", "word/numbering.xml")
         native("list", "in.docx", "list.docx", 2, "outline", "--through", 4, "--levels", "1,2,3")
@@ -273,6 +332,37 @@ class WordTests(unittest.TestCase):
         self.valid("insert.docx")
         native("table", "in.docx", "fail.docx", 1, 3, 2, "--data", "rows.json", fail=True)
         native("table", "in.docx", "fail.docx", 1, 1, 64, fail=True)
+
+    def test_lists_from_direct_indents(self):
+        def save_outline(indents):
+            doc = defaults(Document())
+            for i, left in enumerate(indents):
+                p = doc.add_paragraph(f"Topic {i+1}")
+                if left:
+                    p.paragraph_format.left_indent = Pt(left)
+            doc.save("outline.docx")
+        save_outline([0, 36, 36, 72, 72, 36, 0, 36])
+        native("list", "outline.docx", "article.docx", 1, "article", "--through", 8, "--from-indents")
+        root = tree("article.docx")
+        self.assertEqual([e.get(W+"val") for e in root.iter(W+"ilvl")], list("01122101"))
+        self.assertEqual(plain(root), plain(tree("outline.docx")))
+        self.valid("article.docx", "outline.docx")
+        if os.environ.get("OFFICE_RENDER") == "1":
+            office = shutil.which("libreoffice") or shutil.which("soffice")
+            subprocess.run([office, "-env:UserInstallation="+(Path.cwd()/"profile").as_uri(),
+                            "--headless", "--convert-to", "pdf", "article.docx"],
+                           capture_output=True, check=True, timeout=60)
+            data = subprocess.check_output(["pdftotext", "-layout", "article.pdf", "-"], encoding="utf-8", timeout=15)
+            labels = ["Article I.", "Section 1.01", "Section 1.02", "(a)", "(b)", "Section 1.03",
+                      "Article II.", "Section 2.01"]
+            self.assertEqual(" ".join(data.split()), " ".join(f"{s} Topic {i}" for i, s in enumerate(labels, 1)))
+        native("list", "article.docx", "fail.docx", 1, "article", "--through", 8, "--from-indents", fail=True)
+        native("list", "outline.docx", "fail.docx", 1, "decimal", "--through", 3, "--from-indents", fail=True)
+        native("list", "in.docx", "fail.docx", 1, "article", "--through", 3, "--from-indents", fail=True)
+        for example in ([10, 30, 20], [0, 10, 20, 30], [20, 0, 20], [0, -10]):
+            save_outline(example)
+            native("list", "outline.docx", "fail.docx", 1, "article", "--through", len(example),
+                   "--from-indents", fail=True)
 
     def test_stable_table_sort(self):
         doc = defaults(Document())
@@ -359,6 +449,231 @@ class WordTests(unittest.TestCase):
         self.assertEqual([n.find(W+"isLgl") is not None for n in levels], [False, True, False])
         self.assertEqual(levels[1].find(W+"numFmt").get(W+"val"), "decimalZero")
         self.valid("legal.docx", "text.docx")
+
+    def assert_three_line(self, table, headers=1, outer=12, inner=6):
+        props = table.find(W+"tblPr")
+        self.assertIsNone(props.find(W+"tblStyle"))
+        borders, = props.findall(W+"tblBorders")
+        self.assertEqual(len(borders), 6)
+        for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            edge, = borders.findall(W+side)
+            if side in ("top", "bottom"):
+                self.assertEqual((edge.get(W+"val"), edge.get(W+"sz"), edge.get(W+"color")),
+                                 ("single", str(outer), "000000"))
+            else:
+                self.assertEqual(edge.get(W+"val"), "nil")
+        for i, row in enumerate(table.findall(W+"tr"), 1):
+            header = row.find(W+"trPr/"+W+"tblHeader")
+            self.assertEqual(header is not None and header.get(W+"val", "1") in ("true", "on", "1"), i <= headers)
+            self.assertIsNone(row.find(W+"tblPrEx/"+W+"tblBorders"))
+            for cell in row.findall(W+"tc"):
+                rules = cell.find(W+"tcPr/"+W+"tcBorders")
+                if i != headers:
+                    self.assertIsNone(rules)
+                else:
+                    edge, = rules
+                    self.assertEqual((edge.tag, edge.get(W+"val"), edge.get(W+"sz"), edge.get(W+"color")),
+                                     (W+"bottom", "single", str(inner), "000000"))
+
+    def test_three_line_insertion_and_overrides(self):
+        data = [["方法", "样本量"], ["甲", "12"], ["乙", "16"]]
+        Path("data.json").write_text(json.dumps(data), encoding="utf-8")
+        native("table", "in.docx", "new.docx", 2, 3, 2, "--data", "data.json")
+        doc = tree("new.docx")
+        added, _ = doc.findall(W+"body/"+W+"tbl")
+        self.assert_three_line(added)
+        self.assertEqual([[plain(c) for c in r.findall(W+"tc")] for r in added.findall(W+"tr")], data)
+        self.assertFalse(list(added.iter(W+"shd")))
+        added.getparent().remove(added)
+        self.assertEqual(ET.tostring(doc), ET.tostring(tree("in.docx")))
+        with ZipFile("in.docx") as src, ZipFile("new.docx") as saved:
+            self.assertEqual([k for k in src.namelist() if src.read(k) != saved.read(k)], [DOC])
+        self.valid("new.docx")
+        native("table", "in.docx", "one.docx", 1, 1, 2)
+        self.assert_three_line(next(tree("one.docx").iter(W+"tbl")), 0)
+        native("table", "in.docx", "noheader.docx", 1, 3, 2, "--header-rows", 0)
+        self.assert_three_line(next(tree("noheader.docx").iter(W+"tbl")), 0)
+        for flag, value in (("--style", "TableGrid"), ("--preset", "inherit"), ("--preset", "grid")):
+            dest = value+".docx"
+            native("table", "in.docx", dest, 1, 2, 2, flag, value)
+            table = next(tree(dest).iter(W+"tbl"))
+            self.assertFalse(list(table.iter(W+"tblBorders", W+"tcBorders", W+"tblHeader")))
+            style = table.find(W+"tblPr/"+W+"tblStyle")
+            self.assertEqual(style.get(W+"val") if style is not None else None,
+                             None if value == "inherit" else "TableGrid")
+        for flags in (("--header-rows", 2), ("--header-rows", -1), ("--outer-pt", "0.3"), ("--inner-pt", 0),
+                      ("--inner-pt", "12.5"), ("--accent", 3), ("--style", "TableGrid", "--outer-pt", 2)):
+            native("table", "in.docx", "fail.docx", 1, 2, 2, *flags, fail=True)
+
+    def test_three_line_conversion_and_merged_headers(self):
+        native("layout", "in.docx", "grid.docx", 1, "--style", "TableGrid", "--outside", "double")
+        native("merge", "grid.docx", "wide.docx", 1, 1, 1, 2)
+        native("layout", "wide.docx", "multi.docx", 1, "--preset", "three-line", "--header-rows", 2,
+               "--outer-pt", "1", "--inner-pt", "0.5")
+        table = next(tree("multi.docx").iter(W+"tbl"))
+        self.assert_three_line(table, 2, 8, 4)
+        self.assertEqual(plain(table), plain(next(tree("wide.docx").iter(W+"tbl"))))
+        self.assertEqual(next(table.iter(W+"gridSpan")).get(W+"val"), "2")
+        self.valid("multi.docx")
+        native("layout", "multi.docx", "again.docx", 1, "--preset", "three-line")
+        self.assert_three_line(next(tree("again.docx").iter(W+"tbl")), 2)
+        native("layout", "again.docx", "single.docx", 1, "--preset", "three-line", "--header-rows", 1)
+        self.assert_three_line(next(tree("single.docx").iter(W+"tbl")))
+        native("layout", "again.docx", "restyled.docx", 1, "--style", "TableGrid", "--reset-borders")
+        self.assertFalse(list(tree("restyled.docx").iter(W+"tblBorders", W+"tcBorders")))
+        self.assertEqual(Document("restyled.docx").tables[0].style.style_id, "TableGrid")
+        native("merge", "in.docx", "tall.docx", 1, 1, 1, 1, "--through-row", 2)
+        native("layout", "tall.docx", "fail.docx", 1, "--preset", "three-line", fail=True)
+        native("layout", "tall.docx", "merged.docx", 1, "--preset", "three-line", "--header-rows", 2)
+        self.assert_three_line(next(tree("merged.docx").iter(W+"tbl")), 2)
+        self.valid("merged.docx")
+        native("layout", "in.docx", "fail.docx", 1, "--preset", "three-line", "--outside", "double", fail=True)
+
+    def test_three_line_survives_followup_edits(self):
+        native("table", "in.docx", "insert.docx", 2, 3, 2)
+        native("grid", "insert.docx", "larger.docx", 1, "insert-row", "--at", 1, "--after")
+        self.assert_three_line(next(tree("larger.docx").iter(W+"tbl")))
+        native("grid", "larger.docx", "wide.docx", 1, "insert-column", "--at", 2)
+        self.assert_three_line(next(tree("wide.docx").iter(W+"tbl")))
+        native("grid", "wide.docx", "headers.docx", 1, "insert-row", "--at", 1)
+        self.assert_three_line(next(tree("headers.docx").iter(W+"tbl")), 2)
+        native("merge", "insert.docx", "fail.docx", 1, 1, 1, 2, "--through-row", 2, fail=True)
+        native("layout", "insert.docx", "outline.docx", 1, "--outside", "double")
+        self.assertEqual([ET.tostring(n) for n in tree("outline.docx").iter(W+"tcBorders")],
+                         [ET.tostring(n) for n in tree("insert.docx").iter(W+"tcBorders")])
+        self.valid("outline.docx")
+        self.valid("headers.docx")
+
+    def test_three_line_pagination(self):
+        from table_style import three_line
+        doc = defaults(Document())
+        doc.styles["Normal"].paragraph_format.space_after = Pt(0)
+        table = doc.add_table(rows=46, cols=3)
+        table.cell(0, 0).merge(table.cell(1, 0)).text = "Run"
+        table.cell(0, 1).merge(table.cell(0, 2)).text = "Timing"
+        table.cell(1, 1).text, table.cell(1, 2).text = "Mean", "Median"
+        for i, row in enumerate(table.rows):
+            row.height = Pt(20)
+            if i >= 2:
+                for j, cell in enumerate(row.cells):
+                    cell.text = f"R{i:02d}C{j}"
+        three_line(table._tbl, header_rows=2)
+        doc.save("long.docx")
+        self.assert_three_line(next(tree("long.docx").iter(W+"tbl")), 2)
+        self.valid("long.docx")
+        if os.environ.get("OFFICE_RENDER") != "1":
+            return
+        office = shutil.which("libreoffice") or shutil.which("soffice")
+        subprocess.run([office, "-env:UserInstallation="+(Path.cwd()/"profile").as_uri(),
+                        "--headless", "--convert-to", "pdf", "long.docx"], check=True, capture_output=True, timeout=60)
+        data = subprocess.check_output(["pdftotext", "-layout", "long.pdf", "-"], timeout=15, encoding="utf-8")
+        pages = [page for page in data.split("\f") if page.strip()]
+        self.assertEqual(len(pages), 2)
+        for i, page in enumerate(pages, 1):
+            for header in ("Run", "Timing", "Mean", "Median"):
+                self.assertEqual(page.count(header), 1)
+            # A six-inch table at 144 dpi. Broken rules over merged cells fall below this threshold.
+            runs = rule_runs("long.pdf", i, 850)
+            self.assertEqual(len(runs), 3, runs)
+            self.assertGreater(min(len(runs[0]), len(runs[2])), len(runs[1]))
+        for i in range(2, 46):
+            for j in range(3):
+                self.assertEqual(data.count(f"R{i:02d}C{j}"), 1)
+
+    def test_scale_existing_table_and_keep_width_across_edits(self):
+        def uneven(root):
+            table = next(root.iter(W+"tbl"))
+            for j, width in enumerate(("1440", "2880", "4320")):
+                list(table.iter(W+"gridCol"))[j].set(W+"w", width)
+                for row in table.findall(W+"tr"):
+                    list(row.iter(W+"tcW"))[j].set(W+"w", width)
+        change("in.docx", "source.docx", uneven)
+        native("layout", "source.docx", "a.docx", 1, "--width-mm", "89", "--preset", "three-line")
+        native("grid", "a.docx", "b.docx", 1, "insert-column", "--at", 2, "--after")
+        native("grid", "b.docx", "c.docx", 1, "delete-column", "--at", 3)
+        for file, count in (("a.docx", 3), ("b.docx", 4), ("c.docx", 3)):
+            table = next(tree(file).iter(W+"tbl"))
+            self.assert_three_line(table)
+            self.assertEqual(plain(table), plain(next(tree("source.docx").iter(W+"tbl"))))
+            self.assertEqual(next(table.iter(W+"tblLayout")).get(W+"type"), "fixed")
+            self.assertEqual(next(table.iter(W+"tblW")).get(W+"w"), "5046")
+            grid = [int(n.get(W+"w")) for n in table.iter(W+"gridCol")]
+            self.assertEqual((len(grid), sum(grid)), (count, 5046))
+            if count == 3:
+                self.assertEqual(grid, [841, 1682, 2523])
+            for row in table.findall(W+"tr"):
+                self.assertEqual([int(n.get(W+"w")) for n in row.iter(W+"tcW")], grid)
+            self.valid(file)
+        native("layout", "a.docx", "fail.docx", 1, "--width-mm", "180", fail=True)
+        native("layout", "a.docx", "fail.docx", 1, "--width-mm", "89", "--fit", "contents", fail=True)
+
+    def test_table_shading_is_opt_in(self):
+        def shaded(root):
+            props = next(root.iter(W+"tcPr"))
+            ET.SubElement(props, W+"shd", {W+"val": "clear", W+"fill": "B3FFFD"})
+            run = next(root.iter(W+"r"))
+            run.insert(0, ET.Element(W+"rPr"))
+            ET.SubElement(run[0], W+"shd", {W+"val": "clear", W+"fill": "FFFF00"})
+        change("in.docx", "filled.docx", shaded)
+        native("layout", "filled.docx", "lines.docx", 1, "--preset", "three-line")
+        self.assertEqual([n.get(W+"fill") for n in tree("lines.docx").iter(W+"shd")], ["FFFF00", "B3FFFD"])
+        native("layout", "lines.docx", "clean.docx", 1, "--clear-shading")
+        self.assertEqual([n.get(W+"fill") for n in tree("clean.docx").iter(W+"shd")], ["FFFF00"])
+        self.assert_three_line(next(tree("clean.docx").iter(W+"tbl")))
+        self.valid("clean.docx", "filled.docx")
+
+    def test_column_width_and_note_guards(self):
+        cols = lambda root: root.find(W+"body/"+W+"sectPr/"+W+"cols")
+        def columns(root):
+            cols(root).set(W+"num", "2")
+            cols(root).set(W+"space", "720")
+        change("in.docx", "two.docx", columns)
+        native("table", "two.docx", "narrow.docx", 1, 3, 2)
+        table = next(tree("narrow.docx").iter(W+"tbl"))
+        self.assertEqual(sum(int(n.get(W+"w")) for n in table.iter(W+"gridCol")), (8640-720)//2)
+        self.assertEqual(ET.tostring(cols(tree("two.docx"))), ET.tostring(cols(tree("narrow.docx"))))
+        self.valid("narrow.docx", "two.docx")
+        for size in ("100", "-1", "1", "NaN", "wide"):
+            native("table", "two.docx", "fail.docx", 1, 3, 2, "--width-mm", size, fail=True)
+        for opts in (("--mark", "a"), ("--cell", 2, 2), ("--cell", 2, 2, "--mark", "a", "--expect", "错格"),
+                     ("--cell", 2, 2, "--mark", "xX", "--expect", "数据11")):
+            native("table-note", "in.docx", "fail.docx", 1, "限于本组", *opts, fail=True)
+        flags = ["--cell", 2, 2, "--mark", "**", "--expect", "数据11"]
+        native("table-note", "in.docx", "stats.docx", 1, "统计说明", *flags)
+        self.valid("stats.docx")
+        native("table-note", "stats.docx", "fail.docx", 1, "重复", "--cell", 1, 2, "--mark", "**",
+               "--expect", "数据01", fail=True)
+
+    def test_caption_roman_and_number_reference(self):
+        from native import roman
+        from review import text
+        self.assertEqual([roman(i) for i in (1, 4, 9, 19, 42, 1994)], ["I", "IV", "IX", "XIX", "XLII", "MCMXCIV"])
+        opts = ["--above-table", "--number", "upperRoman", "--label", "TABLE", "--title-below",
+                "--align", "center", "--number-only"]
+        native("table", "in.docx", "two.docx", 2, 3, 2)
+        native("caption", "two.docx", "one.docx", 1, "Measurements", "--bookmark", "tab_a", *opts)
+        native("caption", "one.docx", "both.docx", 2, "Outcomes", "--bookmark", "tab_b", *opts)
+        native("reference", "both.docx", "ref.docx", 2, "研究对象", "tab_b")
+        saved = tree("ref.docx")
+        for table, numeral, title in zip(saved.iter(W+"tbl"), ("I", "II"), ("Measurements", "Outcomes"), strict=True):
+            p = table.getprevious()
+            self.assertEqual(text(p), "TABLE "+numeral+"\n"+title)
+            self.assertEqual(p.find(W+"fldSimple").get(W+"instr").strip(), r"SEQ TABLE \* ROMAN")
+            self.assertEqual(p.find(W+"pPr/"+W+"jc").get(W+"val"), "center")
+            for tag in ("keepLines", "keepNext"):
+                self.assertIsNotNone(p.find(W+"pPr/"+W+tag))
+        ref = next(saved.iter(W+"fldSimple"))
+        self.assertEqual((ref.get(W+"instr").strip(), text(ref)), (r"REF tab_b \h", "II"))
+        self.valid("ref.docx")
+        native("caption", "in.docx", "default.docx", 1, "结果", "--above-table", "--bookmark", "tab")
+        self.assertEqual(text(next(tree("default.docx").iter(W+"tbl")).getprevious()), "表 1  结果")
+        native("caption", "in.docx", "fail.docx", 1, "结果", "--bookmark", "tab", "--title-below",
+               "--separator", ": ", fail=True)
+        native("caption", "both.docx", "fail.docx", 1, "Earlier", "--bookmark", "before", *opts, fail=True)
+        native("caption", "both.docx", "fail.docx", 2, "Mixed", "--bookmark", "mixed", *opts,
+               "--fixed-number", 5, fail=True)
+        native("reference", "both.docx", "fail.docx", 2, "研究对象", "tab_a", "--plain", fail=True)
+        native("caption", "in.docx", "fail.docx", 1, "结果", "--bookmark", "tab", "--fixed-number", 0, fail=True)
 
     def test_table_style_and_cell_direction(self):
         styles = "word/styles.xml"
@@ -470,6 +785,13 @@ class WordTests(unittest.TestCase):
             sheet = xml(book, "xl/worksheets/sheet1.xml")
             self.assertEqual([cell.findtext("{*}v") for cell in sheet.iter("{*}c") if cell.get("t") != "s"], ["2","3"])
         self.valid("pie.docx")
+        sec("set", "in.docx", "narrow.docx", 1, "--columns", 2, "--gap-pt", 18)
+        native("chart", "narrow.docx", "small.docx", 1, path)
+        box, = tree("small.docx").iter("{*}extent")
+        self.assertEqual((int(box.get("cx")), int(box.get("cy"))), (4140*635, round(4140*635*0.55)))
+        self.valid("small.docx")
+        for flags in (["--width-mm", "80"], ["--height-mm", "300"], ["--height-mm", "NaN"], ["--width-mm", 0]):
+            native("chart", "narrow.docx", "fail.docx", 1, path, *flags, fail=True)
         path.write_text(json.dumps({**data, "type": "line", "linear_trend": "份数", "minor_horizontal": True}),
                         encoding="utf-8")
         native("chart", "in.docx", "line.docx", 1, path)
@@ -527,6 +849,36 @@ class WordTests(unittest.TestCase):
                       ("--series", "甲", "--trend", "moving-average", "--period", 3), ("--high-low-lines",)):
             apply_chart("chart.docx", "fail.docx", *flags, fail=True)
         apply_chart("result.docx", "fail.docx", "--series", "甲", "--trend", "linear", fail=True)
+
+    def test_print_lines_theme_colors_and_point_guards(self):
+        from chart_format import A, C
+        name = "word/charts/chart1.xml"
+        path = Path("graph.json")
+        path.write_text(json.dumps(dict(type="line", title="Model", categories=["A", "B"],
+                                        series={"Signal": [12, 15], "Limit": [14, 14]})))
+        native("chart", "in.docx", "chart.docx", 1, path)
+        def apply(src, dest, *args, fail=False):
+            return cli("chart_format", "edit", src, dest, name, *args, fail=fail)
+        apply("chart.docx", "gray.docx", "--monochrome", "dk1", "--series", "Limit", "--dash", "dash",
+              "--line-pt", "1.5", "--grid", "major-horizontal", "--grid-color", "B6CBCE")
+        doc = tree("gray.docx", name)
+        strokes = [s.find(C+"spPr/"+A+"ln") for s in doc.iter(C+"ser")]
+        fills = [s.find(A+"solidFill/"+A+"schemeClr") for s in strokes]
+        self.assertEqual([s.get("val") for s in fills], ["dk1", "dk1"])
+        self.assertLess(int(fills[0].find(A+"lumOff").get("val")), int(fills[1].find(A+"lumOff").get("val")))
+        self.assertEqual((strokes[1].find(A+"prstDash").get("val"), strokes[1].get("w")), ("dash", "19050"))
+        self.assertIsNone(strokes[0].find(A+"prstDash"))
+        self.assertEqual(doc.find(".//"+C+"majorGridlines//"+A+"srgbClr").get("val"), "B6CBCE")
+        apply("gray.docx", "tinted.docx", "--series", "Limit", "--outline", "334455", "--dash", "dot")
+        with ZipFile("chart.docx") as before, ZipFile("tinted.docx") as after:
+            self.assertEqual([k for k in before.namelist() if before.read(k) != after.read(k)], [name])
+        self.valid("gray.docx")
+        self.valid("tinted.docx")
+        for args in [["--line-pt", "1.5"], ["--series", "Limit", "--line-pt", "0"], ["--grid-color", "ABACAD"],
+                     ["--reset-series", "--monochrome", "dk1"], ["--monochrome", "accent7"]]:
+            apply("chart.docx", "fail.docx", *args, fail=True)
+        change("chart.docx", "point.docx", lambda r: ET.SubElement(next(r.iter(C+"ser")), C+"dPt"), name)
+        apply("point.docx", "fail.docx", "--monochrome", "accent5", fail=True)
 
     def test_switch_chart_rows_columns_and_change_value(self):
         path = Path("quarterly.json")
@@ -640,6 +992,59 @@ class WordTests(unittest.TestCase):
             self.valid("done.docx")
             eq("replace", "locked.docx", "fail.docx", 1, "--expect", "输入公式", "--tex", "x", fail=True)
 
+    def test_sections_three_zones_and_placeholder_safety(self):
+        native("control", "in.docx", "tagged.docx", 2, "研究对象", "subject")
+        flags = ["--blank-three", "待填"]
+        sec("story", "tagged.docx", "prompt.docx", 1, "header", *flags)
+        sec("story", "prompt.docx", "both.docx", 1, "footer", *flags)
+        self.valid("both.docx")
+        identifiers = []
+        for key in (DOC, "word/header1.xml", "word/footer1.xml"):
+            root = tree("both.docx", key)
+            identifiers.extend(n.get(W+"val") for n in root.iterfind(".//"+W+"sdtPr/"+W+"id"))
+        self.assertEqual((len(identifiers), len(set(identifiers))), (7, 7))
+        glossary = tree("both.docx", "word/glossary/document.xml")
+        self.assertEqual([plain(n) for n in glossary.iter(W+"docPart")], ["待填"]*2)
+        sec("story", "both.docx", "fail.docx", 1, "header", *flags, fail=True)
+        sec("story", "both.docx", "filled.docx", 1, "header", "--zones", "左", "", "{PAGE}", "--replace")
+        current, = sec("list", "filled.docx")
+        self.assertEqual(current["stories"]["header.default"]["text"], "左\t\t1")
+        self.assertEqual(current["stories"]["footer.default"]["text"], "待填\t待填\t待填")
+        self.valid("filled.docx")
+        for options in (["--zones", "", "", ""], ["--zones", "Left", "A\tB", "Right"],
+                        ["--blank-three", " "], [*flags, "--align", "center"]):
+            sec("story", "in.docx", "fail.docx", 1, "footer", *options, fail=True)
+
+    def test_sections_rule_and_header_across_columns(self):
+        sec("set", "in.docx", "narrow.docx", 1, "--columns", 2, "--gap-pt", "18")
+        sec("story", "narrow.docx", "top.docx", 1, "header", "--zones", "Left", "Middle", "Right")
+        sec("rule", "top.docx", "line.docx", 2, "研究对", "--color", "000000", "--thickness-pt", "1")
+        self.valid("line.docx")
+        part = tree("line.docx", "word/header1.xml")
+        self.assertEqual([(t.get(W+"val"), t.get(W+"pos")) for t in part.iter(W+"tab")],
+                         [("center", "4320"), ("right", "8640")])
+        self.assertEqual([t.get(W+"alignment") for t in part.iter(W+"ptab")], ["center", "right"])
+        root = tree("line.docx")
+        a, b, c = root.findall(W+"body/"+W+"p")[1:4]
+        self.assertEqual([plain(n) for n in [a, b, c]], ["研究对", "", "象为甲组。"])
+        self.assertEqual(plain(root), plain(tree("in.docx")))
+        self.assertIsNotNone(c.find(W+"r/"+W+"rPr/"+W+"b"))
+        rect, = b.iter("{urn:schemas-microsoft-com:vml}rect")
+        self.assertEqual(rect.get("style"), "width:207pt;height:1pt")
+        self.assertEqual(rect.get("{urn:schemas-microsoft-com:office:office}hr"), "t")
+        for opts in (["--color", "bad"], ["--thickness-pt", 0], ["--thickness-pt", 50]):
+            sec("rule", "in.docx", "fail.docx", 2, "研究", *opts, fail=True)
+        if os.environ.get("OFFICE_RENDER") == "1":
+            office = shutil.which("libreoffice") or shutil.which("soffice")
+            subprocess.run([office, "-env:UserInstallation="+(Path.cwd()/"running").as_uri(), "--headless",
+                            "--convert-to", "pdf", "line.docx"], check=True, capture_output=True, timeout=60)
+            bbox = subprocess.check_output(["pdftotext", "-bbox", "-f", "1", "-l", "1", "line.pdf", "-"], timeout=15)
+            labels = {w.text: (float(w.get("xMin")), float(w.get("xMax"))) for w in ET.fromstring(bbox).iter("{*}word")}
+            self.assertAlmostEqual(labels["Left"][0], 90, delta=1)
+            self.assertAlmostEqual(sum(labels["Middle"])/2, 306, delta=1)
+            self.assertAlmostEqual(labels["Right"][1], 522, delta=1)
+            self.assertTrue(any(abs(max(run)-414) < 3 for run in rule_runs("line.pdf", 1, 400)))
+
     def test_sections_linked_text_and_numbering(self):
         sec("story", "in.docx", "common.docx", 1, "header", "--text", "起始章")
         sec("set", "common.docx", "front.docx", 1, "--number", "lowerRoman", "--start", 3)
@@ -716,6 +1121,56 @@ class WordTests(unittest.TestCase):
         self.assertEqual([br.get(W+"type") for br in tree("blank.docx").iter(W+"br")], ["page", "page"])
         self.assertEqual(plain(tree("blank.docx")), plain(tree("in.docx")))
         self.valid("blank.docx")
+
+    def test_section_columns_and_line_number_scope(self):
+        sec("split", "in.docx", "two.docx", 1)
+        opts = ("--columns", 2, "--gap-pt", "18.5", "--line-numbers", "continuous")
+        sec("set", "two.docx", "journal.docx", 2, *opts)
+        one, two = sec("list", "journal.docx")
+        self.assertEqual((one["columns"], one["line_numbers"]), (1, None))
+        self.assertEqual((two["columns"], two["line_numbers"]), (2, "continuous"))
+        cols = list(tree("journal.docx").iter(W+"cols"))[-1]
+        self.assertEqual(cols.get(W+"space"), "370")
+        sec("set", "journal.docx", "unlined.docx", 2, "--line-numbers", "off")
+        self.assertFalse(list(tree("unlined.docx").iter(W+"lnNumType")))
+        self.assertEqual(sec("list", "unlined.docx")[1]["columns"], 2)
+        self.valid("journal.docx", "two.docx")
+        for flags in (("--columns", 0), ("--columns", 2, "--gap-pt", 490),
+                      ("--gap-pt", 12), ("--columns", 1, "--gap-pt", 12)):
+            sec("set", "two.docx", "fail.docx", 2, *flags, fail=True)
+
+    def test_manual_contents_and_guarded_removal(self):
+        from review import text
+        sec("story", "in.docx", "head.docx", 1, "header", "--blank-three", "待填")
+        cli("contents", "manual", "head.docx", "manual.docx", 1)
+        self.valid("manual.docx")
+        info, = cli("contents", "list", "manual.docx")
+        self.assertEqual(info, dict(index=1, start=1, end=2, code="MANUAL"))
+        block = next(tree("manual.docx").iter(W+"sdtContent"))
+        self.assertEqual([text(p) for p in block], ["目录", "第 1 级标题\t…"])
+        self.assertEqual(len(list(tree("manual.docx", "word/glossary/document.xml").iter(W+"docPart"))), 3)
+        ids = [e.get(W+"val") for name in (DOC, "word/header1.xml")
+               for e in tree("manual.docx", name).iterfind(".//"+W+"sdtPr/"+W+"id")]
+        self.assertEqual((len(ids), len(set(ids))), (6, 6))
+        self.assertFalse(list(block.iter(W+"fldSimple", W+"fldChar", W+"hyperlink")))
+        cli("contents", "add", "manual.docx", "fail.docx", 8, fail=True)
+        def extra(root):
+            p = next(root.iter(W+"sdtContent"))[-1]
+            ET.SubElement(ET.SubElement(p, W+"r"), W+"t").text = "Keep"
+        change("manual.docx", "extra.docx", extra)
+        cli("contents", "remove", "extra.docx", "fail.docx", fail=True)
+        cli("contents", "remove", "manual.docx", "removed.docx")
+        self.assertEqual(ET.tostring(tree("removed.docx")), ET.tostring(tree("head.docx")))
+        data = Path("entries.json")
+        data.write_text(json.dumps([[1, "前言", "iv"], [2, "仪器说明", 7]]), encoding="utf-8")
+        cli("contents", "manual", "in.docx", "custom.docx", 1, "--entries", data, "--title", "说明")
+        rows = next(tree("custom.docx").iter(W+"sdtContent"))
+        self.assertEqual([text(p) for p in rows], ["说明", "前言\tiv", "仪器说明\t7"])
+        self.assertFalse(list(rows.iter(W+"showingPlcHdr")))
+        self.valid("custom.docx")
+        for bad in ([], [[0, "Title", 1]], [[1, "Title", ""]], [[2, "First\nSecond", "i"]]):
+            data.write_text(json.dumps(bad), encoding="utf-8")
+            cli("contents", "manual", "in.docx", "fail.docx", 1, "--entries", data, fail=True)
 
     def test_contents_bookmarks_and_page_references(self):
         native("bookmark", "in.docx", "book.docx", 2, "研究对象", "design")
@@ -928,6 +1383,10 @@ class WordTests(unittest.TestCase):
         self.assertEqual([primary["branch"], fallback["branch"]], ["Choice", "Fallback"])
         index = primary["paragraph"]
         review("replace", "box.docx", "both.docx", index, "123", "456", "--plain")
+        for pos in (index, fallback["paragraph"]):
+            row, = review("inspect", "both.docx", "--paragraph", pos, "--original", "box.docx",
+                          "--expect-text", "测试 456")
+            self.assertEqual(row["checked_neighbors"], [pos+1])
         self.assertEqual([plain(p) for p in tree("both.docx").iter(W+"txbxContent")], ["测试 456第二行"]*2)
         review("format", "both.docx", "ink.docx", index, "456", "--bold")
         self.assertEqual([plain(k.getparent().getparent()) for k in tree("ink.docx").iter(W+"b")
@@ -1163,6 +1622,59 @@ class WordTests(unittest.TestCase):
             batch(run, out, ids, digests, states, 1)
         self.assertEqual(first.read_bytes(), self.baseline)
 
+    def test_history_guides_only_unscored_identical_predictions(self):
+        from native_results import history_matches, queue
+        ids = {key: ("atomic", i) for i, key in enumerate("abcdef", 1)}
+        hashed = {k: "0"*64 for k in "abcde"}
+        states = {k: "missing" for k in ids}
+        states["e"] = "failed"
+        old = [dict(id=k, key="a"+str(i), official=i == 2, s=s, sha256=("1" if i == 2 else "0")*64)
+               for i, (k, s) in enumerate(zip("abcd", ("passed", "passed", "failed", "error")), 1)]
+        path = Path("prior.jsonl")
+        path.write_text("".join(json.dumps(r)+"\n" for r in old), encoding="utf-8")
+        history = history_matches(path, ids, hashed)
+        self.assertEqual(history, {"c": "failed", "d": "error"})
+        self.assertEqual(queue(ids, hashed, states, history, ["A001"]), ["a", "c", "d", "b"])
+        history = history_matches(path, ids, hashed, incremental=True)
+        self.assertEqual(history, {"a": "passed", "c": "failed", "d": "error"})
+        self.assertEqual(queue(ids, hashed, states, history, []), ["c", "d", "b"])
+        self.assertEqual(queue(ids, hashed, states, history, ["A001", "A002", "A005"]), ["b", "c", "d"])
+        self.assertEqual(states["a"], "missing")
+        with self.assertRaises(ValueError):
+            queue(ids, hashed, states, history, ["A007"])
+        for data in ([*old, old[0]], [{**old[0], "key": "a2"}], [{**old[0], "s": "skipped"}]):
+            path.write_text("".join(json.dumps(r)+"\n" for r in data), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                history_matches(path, ids, hashed)
+
+    def test_refresh_reuse_rejects_changed_or_unverified_files(self):
+        from field_probes import previous_refreshes, refresh_or_reuse
+        from hashlib import sha256
+        from types import SimpleNamespace
+        key, case = ("atomic", 109), "test"
+        path = Path("history")
+        dest = path/"atomic"/case
+        dest.mkdir(parents=True)
+        args = SimpleNamespace(reuse_refresh=path)
+        digest = sha256(self.baseline).hexdigest()
+        receipt = dict(id=case, word="16.0.1000", action="--index", input_sha256=digest, result_sha256=digest)
+        rows = [dict(case_id=case, track="atomic", line=109)]
+        log = path/"refreshed.jsonl"
+        log.write_text(json.dumps(receipt), encoding="utf-8")
+        prior = previous_refreshes(path, rows)[case]
+        query = (args, key, case, Path("in.docx"), Path("."))
+        self.assertEqual(refresh_or_reuse(*query, {**prior, "input_sha256": "1"*64}), (None, None))
+        (dest/"pred.docx").write_bytes(b"wrong")
+        with self.assertRaisesRegex(ValueError, "changed desktop"):
+            refresh_or_reuse(*query, prior)
+        (dest/"pred.docx").write_bytes(self.baseline)
+        with self.assertRaisesRegex(KeyError, "INDEX"):
+            refresh_or_reuse(*query, prior)
+        for bad in ([prior, prior], [{**prior, "action": "--toc"}], [{**prior, "word": ""}]):
+            log.write_text("".join(json.dumps(r)+"\n" for r in bad), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                previous_refreshes(path, rows)
+
     def test_native_score_preserves_denominator_and_drops_paths(self):
         from native_results import METHOD, TRACKS, combine, compact, summary
         fingerprints = {k: "a"*64 for k in ("wordeval", "evaluation", "evaluate_wordeval.py")}
@@ -1209,13 +1721,15 @@ class WordTests(unittest.TestCase):
                 dict(case_id="combo", track="compositional", line=999, keys=["a", "b"], steps=[10,20]),
                 dict(case_id="other", track="atomic", line=248, keys=["picture"], steps=[248])]
         result = list(inventory(rows, examples, {}))
-        self.assertEqual([r["能力"] for r in result], ["待实测","部分支持","缺少入口"])
+        self.assertEqual([r["编排"] for r in result], ["已编排", "仅有单项编排", "未编排"])
+        self.assertEqual([r["实测"] for r in result], ["未运行"]*3)
         self.assertEqual(result[1]["待补"], "缺组合验证")
         index = dict(case_id="index", track="atomic", line=109, keys=["update"], steps=[109])
         pending = next(inventory([index], examples, {("atomic", 109): "待桌面刷新"}))
-        self.assertEqual(pending["能力"], "待桌面刷新")
-        for status, state in [("本地通过", "直接支持"), ("本地失败", "存在缺陷"), ("缺少命令", "缺少入口")]:
-            self.assertEqual(next(inventory(rows, examples, {("atomic",10): status}))["能力"], state)
+        self.assertEqual(pending["实测"], "待桌面刷新")
+        for status in ("本地通过", "本地失败", "缺少命令"):
+            item = next(inventory(rows, examples, {("atomic", 10): status}))
+            self.assertEqual((item["编排"], item["实测"]), ("已编排", status))
         doc = defaults(Document())
         doc.add_paragraph("Alpha Target Omega.")
         doc.save("target.docx")

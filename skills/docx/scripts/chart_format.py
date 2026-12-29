@@ -1,18 +1,20 @@
 """Edit a Word chart's visible elements or switch its series without changing the workbook."""
 import argparse
+from copy import deepcopy
 from decimal import Decimal
 import json
 from pathlib import Path
-import re
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 from chart_edit import C, inspect, unique_links
-from package_io import save, xml
+from formatting import rgb, units
+from package_io import relpath, save, target, xml
 from native import Parts
 from sections import require_untracked, settings
 
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+CS = "{http://schemas.microsoft.com/office/drawing/2012/chartStyle}"
 LINE = C+"lineChart"
 BAR = C+"barChart"
 POSITIONS = {"left": "l", "right": "r", "bottom": "b", "top": "t"}
@@ -78,7 +80,7 @@ def labels(group, where):
     child(label, "showVal", "numFmt spPr txPr dLblPos showLegendKey", 1)
 
 
-def gridlines(plot, group, requests):
+def gridlines(plot, group, requests, color):
     # A right-hand value axis belongs to another group. Follow the first group's axis references.
     ids = {node.get("val") for node in group.findall(C+"axId")}
     axes = [e for e in plot if e.tag in (C+"catAx", C+"dateAx", C+"valAx")
@@ -92,6 +94,8 @@ def gridlines(plot, group, requests):
         rule = child(axis, size+"Gridlines", "axId scaling delete axPos"+(" majorGridlines" if size == "minor" else ""))
         if rule.find(C+"spPr/"+A+"ln/"+A+"noFill") is not None:
             raise ValueError("a hidden gridline style requires an explicit override")
+        if color:
+            solid(line_style(child(rule, "spPr")), ET.Element(A+"srgbClr", val=rgb(color)))
 
 
 def axis_visibility(plot, hide, show):
@@ -134,23 +138,87 @@ def line_elements(groups, args):
                 ET.SubElement(ET.SubElement(line, A+"solidFill"), A+"srgbClr", val="475569")
 
 
-def outline(series, rgb):
-    if not re.fullmatch("[a-fA-F0-9]{6}", rgb):
-        raise ValueError("expected a six-digit RGB color")
-    if series.find(C+"dPt") is not None:
-        raise ValueError("point formatting may override the outline")
-    props = child(series, "spPr", "idx order tx")
+def line_style(props):
     line = props.find(A+"ln")
     if line is None:
         line = ET.Element(A+"ln")
         after = {A+k for k in "xfrm prstGeom custGeom noFill solidFill gradFill blipFill pattFill grpFill".split()}
         props.insert(max((i+1 for i, e in enumerate(props) if e.tag in after), default=0), line)
-    for e in list(line):
+    return line
+
+
+def solid(parent, color):
+    if next(parent.iterchildren(A+"blipFill", A+"grpFill"), None) is not None:
+        raise ValueError("a picture or group fill requires separate review")
+    for e in list(parent):
         if e.tag in (A+"solidFill", A+"noFill", A+"pattFill", A+"gradFill"):
-            line.remove(e)
+            parent.remove(e)
     fill = ET.Element(A+"solidFill")
-    ET.SubElement(fill, A+"srgbClr", val=rgb.upper())
-    line.insert(0, fill)
+    fill.append(color)
+    after = {A+k for k in ("xfrm", "prstGeom", "custGeom")}
+    parent.insert(max((i+1 for i, e in enumerate(parent) if e.tag in after), default=0), fill)
+
+
+def outline(series, args):
+    if series.find(C+"dPt") is not None:
+        raise ValueError("point formatting may override the outline")
+    line = line_style(child(series, "spPr", "idx order tx"))
+    if args.outline is not None:
+        solid(line, ET.Element(A+"srgbClr", val=rgb(args.outline)))
+    if args.line_pt is not None:
+        line.set("w", str(units(args.line_pt, 12700, 1584, positive=True)))
+    if args.dash:
+        for node in list(line.iterchildren(A+"prstDash", A+"custDash")):
+            line.remove(node)
+        fills = {A+k for k in ("solidFill", "noFill", "pattFill", "gradFill")}
+        index = max((i+1 for i, e in enumerate(line) if e.tag in fills), default=0)
+        line.insert(index, ET.Element(A+"prstDash", val=args.dash))
+
+
+def monochrome(package, path, root, palette):
+    """Use the chart's theme slots for both the series and its private Office color style."""
+    plot = root.find(C+"chart/"+C+"plotArea")
+    series = list(plot.iter(C+"ser"))
+    indexes = [int(s.find(C+"idx").get("val")) for s in series]
+    if (sorted(indexes) != list(range(len(series))) or
+            any(n.get("val", "1") not in ("0", "false", "off") for n in plot.iter(C+"varyColors"))):
+        raise ValueError("choose continuous, distinct series indices without per-point coloring")
+    colors = []
+    for i in range(len(series)):
+        color = ET.Element(A+"schemeClr", val=palette)
+        # Distinct shades of the same theme color, darkest first. No dependency on a gallery ID.
+        if palette == "dk1":
+            shift = 12000+round(50000*i/max(1, len(series)-1))
+        else:
+            shift = round(65000*i/(len(series)-1))-25000 if len(series) > 1 else 0
+        if shift:
+            ET.SubElement(color, A+"lumMod", val=str(100000-abs(shift)))
+            if shift > 0:
+                ET.SubElement(color, A+"lumOff", val=str(shift))
+        colors.append(color)
+    for s, i in zip(series, indexes):
+        if (s.find(C+"dPt") is not None or s.find(C+"pictureOptions") is not None
+                or s.find(C+"marker/"+C+"spPr") is not None):
+            raise ValueError("resolve custom points, pictures or markers before recoloring")
+        props = child(s, "spPr", "idx order tx")
+        solid(line_style(props) if s.getparent().tag == LINE else props, deepcopy(colors[i]))
+    name = relpath(path)
+    if name not in package.namelist():
+        return {}
+    links = [r for r in xml(package, name) if r.get("Type", "").endswith("/chartColorStyle")]
+    if not links:
+        return {}
+    if len(links) != 1 or links[0].get("TargetMode", "Internal") != "Internal":
+        raise ValueError("expected a single local chart color style")
+    color_path = target(path, links[0].get("Target", ""))
+    unique_links(package, [color_path])
+    style = xml(package, color_path)
+    if style.tag != CS+"colorStyle" or any(e.tag not in {A+"schemeClr", A+"srgbClr", CS+"variation"} for e in style):
+        raise ValueError("unsupported chart color style")
+    style.attrib.pop("id", None)
+    style.set("meth", "cycle")
+    style[:] = colors
+    return {color_path: style}
 
 
 def trend(series, kind, period):
@@ -201,12 +269,17 @@ def edit(root, args):
         for key in ("showHorzBorder", "showVertBorder", "showOutline", "showKeys"):
             child(table, key, prior, 1 if key != "showKeys" else int(args.table == "keys"))
             prior += " "+key
+    if args.grid_color is not None and not args.grid:
+        raise ValueError("--grid-color requires --grid")
     if args.grid:
-        gridlines(plot, groups[0], args.grid)
+        gridlines(plot, groups[0], args.grid, args.grid_color)
     axis_visibility(plot, args.hide_axis, args.show_axis)
     line_elements(groups, args)
-    if bool(args.series) != bool(args.outline is not None or args.trend):
-        raise ValueError("choose --series with --outline or --trend")
+    stroke = args.outline is not None or args.line_pt is not None or args.dash
+    if bool(args.series) != bool(stroke or args.trend):
+        raise ValueError("choose --series with a line or trend option")
+    if args.monochrome and (args.reset_series or args.outline is not None):
+        raise ValueError("use one color operation at a time")
     if args.reset_series:
         if args.series:
             raise ValueError("choose reset or a specific series edit")
@@ -219,8 +292,8 @@ def edit(root, args):
         matches = [e for e in plot.iter(C+"ser") if series_name(e) == args.series]
         if len(matches) != 1:
             raise ValueError("select exactly one series by its current name")
-        if args.outline is not None:
-            outline(matches[0], args.outline)
+        if stroke:
+            outline(matches[0], args)
         if args.trend:
             trend(matches[0], args.trend, args.period)
 
@@ -248,6 +321,10 @@ def main():
         fmt.add_argument("--"+name, action="store_true")
     fmt.add_argument("--series")
     fmt.add_argument("--outline")
+    fmt.add_argument("--line-pt", help="line width in points")
+    fmt.add_argument("--dash", choices=("solid", "dot", "dash", "dashDot", "lgDash"))
+    fmt.add_argument("--grid-color", type=rgb)
+    fmt.add_argument("--monochrome", choices=["dk1", *(f"accent{i}" for i in range(1, 7))])
     fmt.add_argument("--trend", choices=TREND)
     fmt.add_argument("--period", type=int)
     args = p.parse_args()
@@ -267,6 +344,7 @@ def main():
         unique_links(package, [args.chart])
         root = xml(package, args.chart)
         before = ET.tostring(root)
+        changes = {}
         if args.mode == "switch":
             from chart_series import switch
             book = info["workbook"]
@@ -275,9 +353,12 @@ def main():
             switch(root, package.read(book))
         else:
             edit(root, args)
-        if ET.tostring(root) == before:
+            if args.monochrome:
+                changes.update(monochrome(package, args.chart, root, args.monochrome))
+        if ET.tostring(root) == before and not any(ET.tostring(xml(package, k)) != ET.tostring(v)
+                                                  for k, v in changes.items()):
             raise ValueError("choose an option that changes the chart")
-        save(package, args.output, {args.chart: root})
+        save(package, args.output, {args.chart: root, **changes})
         print(json.dumps({"chart": args.chart, "owners": info["owners"]}))
 
 

@@ -19,8 +19,9 @@ test("docx native edits, preservation checks and benchmark accounting", t => {
 		return;
 	}
 	assert.equal(check.status, 0, check.stderr);
-	const result = run("uv", [...cli, path.join(root, "tests/office/docx/test_docx.py"), "-v"],
-		{cwd, env, timeout: 150000});
+	const result = run("uv", [...cli, "-m", "unittest", "discover", "-s", path.join(root, "tests/office/docx"),
+		"-p", "test_*.py", "-v"],
+		{cwd, env, timeout: 240000});
 	assert.equal(result.status, 0, result.stdout + result.stderr);
 	if (result.stderr.includes("skipped")) t.diagnostic(result.stderr);
 });

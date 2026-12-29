@@ -148,10 +148,14 @@ def uses_effects(args):
                ("ligatures", "outline_color", "outline_pt", "outline_dash", "gradient", "reflection", "reflection_gap"))
 
 
+def has_format(args):
+    keys = "bold italic strike script font east_asia size color highlight underline underline_color border fill pattern"
+    return args.clear or uses_effects(args) or any(getattr(args, k) is not None for k in keys.split())
+
+
 def format_run(run, args):
     props = put(run, "rPr")
-    if not (args.clear or uses_effects(args) or any(getattr(args, k) is not None for k in
-            "bold italic strike script font east_asia size color highlight underline underline_color border fill pattern".split())):
+    if not has_format(args):
         raise ValueError("provide at least one format option")
     if args.clear:
         # Keep language, visibility, proofing and named character styles.
@@ -227,15 +231,36 @@ def resolve_style(styles, name):
     return matches[0]
 
 
+def list_definition(numbering, number):
+    instances = [n for n in numbering.findall(W+"num") if n.get(W+"numId") == number]
+    if len(instances) != 1 or len(instances[0].findall(W+"abstractNumId")) != 1:
+        raise ValueError("missing or ambiguous list")
+    key = instances[0].find(W+"abstractNumId").get(W+"val")
+    layouts = [n for n in numbering.findall(W+"abstractNum") if n.get(W+"abstractNumId") == key]
+    if len(layouts) != 1 or layouts[0].find(W+"numStyleLink") is not None:
+        raise ValueError("missing, ambiguous or indirectly linked list definition")
+    levels = {int(n.get(W+"ilvl"))+1: n for n in layouts[0].findall(W+"lvl")}
+    if len(levels) != len(layouts[0].findall(W+"lvl")) or not set(levels) <= set(range(1, 10)):
+        raise ValueError("invalid list level definitions")
+    overrides = set()
+    for sub in instances[0].findall(W+"lvlOverride"):
+        index = int(sub.get(W+"ilvl"))+1
+        replacement = sub.findall(W+"lvl")
+        if index in overrides or index not in levels or len(replacement) > 1:
+            raise ValueError("invalid list override")
+        overrides.add(index)
+        if replacement:
+            if replacement[0].get(W+"ilvl") != str(index-1):
+                raise ValueError("inconsistent list override")
+            levels[index] = replacement[0]
+    return instances[0], levels
+
+
 def set_level(props, numbering, level):
     number = props.find(W+"numPr/"+W+"numId")
     if number is None or number.get(W+"val") in (None, "0"):
         raise ValueError("expected a directly numbered paragraph")
-    ids = [n.find(W+"abstractNumId") for n in numbering.findall(W+"num") if n.get(W+"numId") == number.get(W+"val")]
-    if len(ids) != 1 or ids[0] is None:
-        raise ValueError("missing or ambiguous list")
-    layouts = [n for n in numbering.findall(W+"abstractNum") if n.get(W+"abstractNumId") == ids[0].get(W+"val")]
-    if len(layouts) != 1 or not any(n.get(W+"ilvl") == str(level-1) for n in layouts[0].findall(W+"lvl")):
+    if level not in list_definition(numbering, number.get(W+"val"))[1]:
         raise ValueError("requested level does not exist in this list definition")
     put(put(props, "numPr"), "ilvl", val=level-1)
 

@@ -1,6 +1,6 @@
 ---
 name: docx
-description: 读写 Word 文档（.docx、.dotx），套用模板、局部改字、论文排版、批注与修订。处理分节页码、页眉页脚、目录、引文、参考文献、脚注尾注、交叉引用、列表、表格样式、链接、内容控件、原生公式和图表、文字效果、文本框、图片与形状。
+description: 读写 Word 文档（.docx、.dotx），套用模板、局部改字、论文排版、盲审匿名检查、批注与修订。处理分节页码、页眉页脚、目录、引文和参考文献（BibTeX、CSL）、脚注尾注、题注与交叉引用、列表、三线表、链接、内容控件、原生公式和图表、文字效果、文本框、图片与形状。
 license: MIT
 ---
 
@@ -23,23 +23,27 @@ py=(uv run --isolated --frozen --no-build --no-python-downloads --project "$S" p
 review=("${py[@]}" "$S/scripts/review.py")
 "${review[@]}" inspect input.docx --part word/document.xml --paragraph 2
 "${review[@]}" replace input.docx revised.docx 2 '原文' '新文' --plain
-"${review[@]}" inspect revised.docx --part word/document.xml --paragraph 2
 "${review[@]}" format input.docx styled.docx 2 '原文' --bold --size 13.5 --color 164152
 "${review[@]}" paragraph input.docx body.docx 2 --through 18 --body-only --only-style Normal --first-line-chars 2 --line 1.5
 ```
 
 - `inspect` 省略筛选可读各部件，含表格、脚注、尾注和批注。每个 XML 部件内段号从 1 起。看最终稿略过 `del` 和 `moveFrom`。格式、图片和域的修改见[局部编辑](references/edit.md)。
-- `replace` 替换段内唯一命中的普通文字，可跨 run，沿用首个 run 的格式。选区不能跨链接、域、已有修订或锚点。`--part word/header1.xml` 可指定实际存在的页眉等部件。
+- 单段换字、插字、字符格式及常用缩进、间距默认在保存时回读选区、标记和邻段。通过即可交付小改。`--verify` 强制要求支持这项检查。多段、样式、编号、大纲和段落边框另查。需要独立复核时，用 `inspect out.docx --paragraph 2 --original input.docx`，加 `--expect-text '修改后的完整段落'` 或 `--match '选区' --bold`。省略要求只核对文字不变、标记及邻段，格式供阅读。
+- `replace` 替换段内唯一命中的普通文字，可跨 run。等长保留各位置格式，变长时保留相同前后缀及相邻格式。只改有变化的最小片段。选区不能跨链接、域、已有修订、换行或锚点。`--part word/header1.xml` 可指定实际存在的页眉等部件。
 - `format` 改选中文字。`paragraph` 改段落，范围含两端和表格内段落，`--body-only` 只选顶层正文。先看实际样式，用 `--only-style` 排除标题、题注等。指定段号回读直接格式，`sz` 以半磅计，继承样式另查。
 - 修订用 `--author '审阅者'` 取代 `--plain`。优先用指定身份，未指定用中立角色名并告知。批注、回复及接受或拒绝修订见[审阅](references/edit.md#审阅)。
+- 仅在要求匿名或清理元数据时做[盲审检查](references/edit.md#盲审检查)。区分投稿副本、署名原稿和参考文献作者。
 - DOTX 用 `"${py[@]}" "$S/scripts/package_io.py" input.dotx input.docx` 转副本。签名或宏文档先明确保留要求。
-- [原生对象](references/native.md)涵盖注释、列表、表格、模板、超链接、图表与交叉引用。[公式](references/native.md#公式)保留 Word 数学对象，仅从 TeX 写入时需 Pandoc。
-- [长文档](references/pagination.md)处理分节、页眉页脚、页码、目录、引文、参考文献和索引。先查继承范围。页码与域结果须在排版后回读。
+- [原生对象](references/native.md)涵盖注释、列表、表格、模板、超链接、图表与交叉引用。[公式](references/native.md#公式)保留 Word 数学对象，从 TeX 写入时需 Pandoc。图表或公式重排后，复核编号和正文引用。
+- [长文档](references/pagination.md)处理分节、页眉页脚、页码、目录和索引。先查继承范围。排版后回读页码和域结果。[引文与文献](references/pagination.md#引文与文献)可保留动态域或另存为排好格式的静态副本。
 - [图片与形状](references/drawings.md)处理文本框、形状、无损裁切、替代文字、定位、旋转、环绕、对齐和层叠。先按名称确认对象，再核对所在页。
+- [文档整理](references/workflows.md)处理旧版 DOC、表格交换、样式迁移、合稿、无障碍检查、文字遮蔽、编辑限制、水印和版本比较。按需选用。
 
 ## 新建
 
-简单文档用 python-docx。需要控制表格、页眉页脚和域时，可将 Node 22 [示例](scripts/create.cjs)复制到空目录，替换数据、字体和元信息。
+新表默认用可编辑的[三线表](references/native.md#表格)。指定格式、目标期刊或学校模板优先。局部修改保留原表样式。投稿先核对具体期刊和稿件阶段，学位论文另查校规。
+
+简单文档用 python-docx。也可将 Node 22 [示例](scripts/create.cjs)复制到空目录，替换数据、字体和元信息。
 
 ```bash
 cp "$S"/package*.json "$S/scripts/create.cjs" "$T/"
