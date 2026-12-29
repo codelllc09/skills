@@ -23,7 +23,7 @@ from package_io import check_conversion, relpath, save, xml
 from spills import check_ids, metadata, spill_cells
 from spill_edit import refresh
 from spill_values import inspect_spills
-from table_columns import plan_headers, rename_headers
+from table_columns import TableInputs, plan_headers, rename_headers
 from table_refs import sheet_tables
 from text_runs import edit_run, encode_text, shared_item
 
@@ -150,6 +150,23 @@ def simple_parts(book, sheets, extras):
     return charts
 
 
+def note_parts(book):
+    """Allow legacy cell comments but keep controls out of the local path."""
+    notes = set()
+    for path in book.namelist():
+        if re.fullmatch(r"xl/comments\d+\.xml", path):
+            notes.add(path)
+        elif re.fullmatch(r"xl/drawings/vmlDrawing\d+\.vml", path):
+            root = xml(book, path)
+            shapes = set(root.iter("{urn:schemas-microsoft-com:vml}shape"))
+            clients = list(root.iter("{urn:schemas-microsoft-com:office:excel}ClientData"))
+            if (shapes and len(shapes) == len(clients) and {c.getparent() for c in clients} == shapes
+                    and all(c.get("ObjectType") == "Note" for c in clients)
+                    and root.find(".//{*}FmlaLink") is None):
+                notes.add(path)
+    return notes
+
+
 def local_validation(book, name, root, sheets, values, tables, anchors):
     # Direct chart references still need fresh points even if no formula changes.
     point = None
@@ -159,12 +176,14 @@ def local_validation(book, name, root, sheets, values, tables, anchors):
             point = (name, *bounds(key)[:2])
     if (len(sheets) > 1 or anchors) and not point:
         return None, 0
-    extras = set()
-    for table in tables:
-        if (table.root.get("tableType", "worksheet") != "worksheet"
-                or any(True for _ in table.root.iter(X+"calculatedColumnFormula", X+"totalsRowFormula"))):
+    scope = None
+    extras = note_parts(book) if point else set()
+    if tables or (point and len(sheets) > 1):
+        try:
+            scope = TableInputs(book, sheets, name, tables)
+        except ValueError:
             return None, 0
-        extras.add(table.path)
+        extras.update(scope.parts)
     ids = set()
     if point and (anchors or len(sheets) > 1):
         path, ids = metadata(book)
@@ -174,7 +193,7 @@ def local_validation(book, name, root, sheets, values, tables, anchors):
     charts = simple_parts(book, sheets, extras)
     if charts is None:
         return None, 0
-    count = reusable_formula_count(root.iter(X+"f"), sheets, name, point, anchors)
+    count = reusable_formula_count(root.iter(X+"f"), sheets, name, point, anchors, scope)
     if count is None:
         return None, 0
     for owner, (part, _) in sheets.items():
@@ -183,11 +202,11 @@ def local_validation(book, name, root, sheets, values, tables, anchors):
                 sheet = xml(book, part)
                 groups, _ = spill_cells(sheet)
                 check_ids(groups, ids)
-                if reusable_formula_count(sheet.iter(X+"f"), sheets, owner, point, groups) is None:
+                if reusable_formula_count(sheet.iter(X+"f"), sheets, owner, point, groups, scope) is None:
                     return None, 0
                 continue
             with book.open(part) as stream:
-                if reusable_formula_count(other_formulas(stream), sheets, owner, point) is None:
+                if reusable_formula_count(other_formulas(stream), sheets, owner, point, tables=scope) is None:
                     return None, 0
     check_conversion(book)
     return ("charts" if charts else "local"), count

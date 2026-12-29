@@ -17,7 +17,7 @@ from workbook import copy_book
 TABLE = "xl/tables/table1.xml"
 
 
-def fixture(path, calculated=True):
+def fixture(path, calculated=True, *, spill=False):
     with xlsxwriter.Workbook(path) as book:
         book.set_properties({"created": datetime(2026, 1, 1)})
         sheet = book.add_worksheet("收样")
@@ -44,6 +44,11 @@ def fixture(path, calculated=True):
         summary.write_formula("B5", '="Lines[数量]"', None, "Lines[数量]")
         summary.add_table("E2:F4", {"name": "Plan", "columns": [{"header": "种类"}, {"header": "数量"}],
                                    "data": [["甲", 6], ["乙", 9]]})
+        if spill:
+            summary.write("G1", "复验名录")
+            summary.write_dynamic_array_formula("H2:H4", '=FILTER(Lines[批次],Lines[数量]>0,"")', None, rows[0][0])
+            summary.write_column("H3", [rows[1][0], rows[2][0]])
+            summary.write_formula("I2", "=ROWS(_xlfn.ANCHORARRAY(H2))", None, 3)
 
 
 def alter(src, dst, path, modify):
@@ -235,6 +240,37 @@ def linked(folder):
     assert compare(result, {"核算!C3": 32, "核算!C4": 40, "核算!C5": 8}, 0)["passed"]
 
 
+def labels(folder):
+    src, data = folder/"combined.xlsx", folder/"labels.json"
+    fixture(src, spill=True)
+    for i, (target, part) in enumerate((("收样!A1", PART), ("汇总!G1", "xl/worksheets/sheet2.xml"))):
+        data.write_text(json.dumps({target: "收样记录"}))
+        dst = folder/f"combined-{i}.xlsx"
+        (result,), = cli("workbook.py", "edit", src, data, dst, local=True)
+        assert result["validation"] == "local"
+        with ZipFile(src) as before, ZipFile(dst) as after:
+            assert before.namelist() == after.namelist()
+            assert {p for p in before.namelist() if before.read(p) != after.read(p)} == {part}
+            old, new = [ET.fromstring(z.read(part)) for z in (before, after)]
+            path = f".//{{*}}c[@r='{target.split('!')[1]}']"
+            replacement = ET.fromstring(ET.tostring(old.find(path)))
+            node = new.find(path)
+            assert node.findtext("{*}is/{*}t") == "收样记录"
+            node.getparent().replace(node, replacement)
+            assert ET.tostring(new) == ET.tostring(old)
+    data.write_text(json.dumps({"收样!A4": "0055555555555555555"}))
+    rejected("dynamic", "workbook.py", "edit", src, data, folder/"dependent.xlsx")
+    data.write_text(json.dumps({"收样!A1": "核对表"}))
+    for i, formula in enumerate(("LEN('收样'!A1)", "SUM(Unknown[批次])", 'INDIRECT("收样!A1")')):
+        other = folder/f"unknown-{i}.xlsx"
+        change_cell(src, other, 2, "B4", lambda c: setattr(c.find("{*}f"), "text", formula))
+        rejected("dynamic", "workbook.py", "edit", other, data, folder/"bad.xlsx")
+    control = folder/"control.xlsx"
+    alter(src, control, "xl/drawings/vmlDrawing1.vml",
+          lambda t: t.find(".//{*}ClientData").set("ObjectType", "Checkbox"))
+    rejected("dynamic", "workbook.py", "edit", control, data, folder/"unsafe.xlsx")
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as temp:
-        {"guards": guards, "prepare": preparation, "recalc": recalc, "rename": rename, "linked": linked}[sys.argv[1]](Path(temp))
+        {"guards": guards, "prepare": preparation, "recalc": recalc, "rename": rename, "linked": linked, "labels": labels}[sys.argv[1]](Path(temp))

@@ -39,6 +39,7 @@ SPILL_INPUTS = {
     "_XLFN.SEQUENCE": (1, 4), "_XLFN.UNIQUE": (1, 3), "_XLFN.ANCHORARRAY": (1, 1),
     "ROWS": (1, 1), "COLUMNS": (1, 1), "TRANSPOSE": (1, 1),
 }
+PROOF_INPUTS = {**SPILL_INPUTS, "SUBTOTAL": (2, 255)}
 
 
 def expression(value, sheets, *, owner=None, exclude=None, delta=None, spill=False):
@@ -79,7 +80,7 @@ def expression(value, sheets, *, owner=None, exclude=None, delta=None, spill=Fal
             operand = False
         elif kind in ("FUNC", "PAREN") and token.subtype == "OPEN" and operand:
             name = text[:-1].upper()
-            explicit = spill and exclude is not None and name in SPILL_INPUTS
+            explicit = exclude is not None and (name == "SUBTOTAL" or spill and name in SPILL_INPUTS)
             if kind == "FUNC" and name not in ARITY and not explicit:
                 raise ValueError("unsupported formula function: "+name)
             if exclude and kind == "FUNC" and name not in EXPLICIT_INPUTS and not explicit:
@@ -92,7 +93,7 @@ def expression(value, sheets, *, owner=None, exclude=None, delta=None, spill=Fal
             if operand and (last != "OPEN" or not name):
                 raise ValueError("missing formula operand")
             if name:
-                low, high = ARITY[name] if name in ARITY else SPILL_INPUTS[name]
+                low, high = ARITY[name] if name in ARITY else PROOF_INPUTS[name]
                 count = 0 if operand else count
                 if not low <= count <= high or name in ("COUNTIFS", "SUMIFS", "AVERAGEIFS") and (count-low) % 2:
                     raise ValueError("invalid argument count for "+name)
@@ -111,7 +112,7 @@ def expression(value, sheets, *, owner=None, exclude=None, delta=None, spill=Fal
     return value[1:]
 
 
-def reusable_formula_count(nodes, sheets, owner, exclude, anchors=()):
+def reusable_formula_count(nodes, sheets, owner, exclude, anchors=(), tables=None):
     """Return None if a cached formula might depend on the edited cell."""
     groups = {}
     count = 0
@@ -149,7 +150,12 @@ def reusable_formula_count(nodes, sheets, owner, exclude, anchors=()):
         elif node.get("t", "normal") != "normal" or set(node.attrib)-{"t"}:
             return None
         try:
-            expression("="+(node.text or ""), sheets, owner=owner, exclude=exclude, delta=delta, spill=spill)
+            text = node.text or ""
+            if tables and "[" in text:
+                if delta is not None:
+                    return None
+                text = tables.inputs(text, owner, cell.get("r", ""))
+            expression("="+text, sheets, owner=owner, exclude=exclude, delta=delta, spill=spill)
         except (ValueError, TranslatorError):
             return None
     return count

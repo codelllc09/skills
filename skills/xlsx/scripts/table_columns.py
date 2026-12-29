@@ -1,6 +1,8 @@
 """Recognize Excel column selectors without matching strings or unrelated tables."""
 import re
 
+from openpyxl.utils.cell import absolute_coordinate, quote_sheetname
+
 from format_checks import X
 from package_io import xml
 from table_refs import containing, map_references, related_tables
@@ -66,6 +68,37 @@ def check_definitions(sheet, columns):
         for node in table.root.iter(X+"calculatedColumnFormula", X+"totalsRowFormula"):
             label = node.getparent().get("name", "")
             check_references(node.text, columns, (), f"{table.name}[{label}]", table=table)
+
+
+class TableInputs:
+    """Bound structured inputs for a proof only. Never emit these A1 ranges."""
+    def __init__(self, book, sheets, current, tables):
+        self.local, self.by_name, self.parts = {}, {}, set()
+        for name, (part, _) in sheets.items():
+            items = tables if name == current else list(related_tables(book, part).values())
+            self.local[name] = items
+            for table in items:
+                key = table.name.casefold()
+                if (key in self.by_name or table.root.get("tableType", "worksheet") != "worksheet"
+                        or table.root.get("connectionId")):
+                    raise ValueError("ambiguous or connected table")
+                self.parts.add(table.path)
+                self.by_name[key] = name, table
+
+    def inputs(self, text, sheet, address):
+        def expand(ref):
+            owner = containing(self.local[sheet], address) if ref.startswith("[") else None
+            key, body = split_reference(ref, owner)
+            if key not in self.by_name:
+                raise ValueError("unknown table")
+            name, table = self.by_name[key]
+            names = {label.casefold() for label in table.names}
+            if any(body[a:b].casefold() not in names for a, b in selectors(body)):
+                raise ValueError("unknown table column")
+            # The full rectangle conservatively includes headers, totals and
+            # all current-row references, regardless of filter visibility.
+            return quote_sheetname(name)+"!"+absolute_coordinate(table.root.get("ref"))
+        return map_references(text, expand)
 
 
 def plan_headers(tables, values, formulas, changes):
