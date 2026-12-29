@@ -1,6 +1,39 @@
 # 模板与图表
 
-`deck.py` 先定位页码和形状 ID。`compose.py input.potx output.pptx` 保留原尺寸和模板内容。`--slides 2,1,2` 重排并复制，清理失去引用的部件。普通分节随页移动，副本留在原节，整节删页时移除该节。拆散同一节、空节重排、自定义放映、批注、签名或指向删页的链接交给原生编辑器。
+`deck.py` 先定位页码和形状 ID。有示例页的模板用 `compose.py input.potx output.pptx` 保留原尺寸和内容。`--slides 2,1,2` 重排并复制，清理失去引用的部件。普通分节随页移动，副本留在原节，整节删页时移除该节。拆散同一节、空节重排、自定义放映、批注、签名或指向删页的链接交给原生编辑器。
+
+## 沿用模板或借鉴风格
+
+- 沿用原稿。用 `deck.py input.pptx --template` 按母版和版式部件 `part` 找示例页，勿只看同名版式。`slides: []` 表示该版式没有示例页。按内容选页、复制、填入新材料，保留原有标识和版心。确认旧日期、署名、数据和备注是否应当保留。
+- 删页会保留模板。`compose.py` 的 `review_unused_layouts` 列出本次失去全部示例页但仍保留的版式。对外发布前复查整稿 `--template`、备注和嵌入材料。需隔离旧内容时只借风格另建新稿。
+- 加 `--slide N` 查该页固定文字和图片 `fixed`、背景图 `background_images`、版式占位符 `slots`。按 `idx` 对应页内 `slide_ids`，`xywh` 是版式位置。`slide_only` 是未匹配版式的页内占位符。遇到 `ambiguous` 不猜对应关系。用普通 `--slide N` 核对位置与内容。母版和版式的 ID 不能直接交给 `spot.py`。仅改一页时不要改共享部件。
+- 仅借风格。用 `--style` 查主题和母版一级字样 `defaults`，不带文案和备注。可加 `--slide N`，默认略过隐藏页。`direct` 按声明统计字体、字号及纯色 RGB，每层只计一次，每类最多八项。版式占位符和原生图表内部样式另核。
+- 查询与预览、检查分开用。单页按隐藏标记过滤固定对象。`partial`、占位提示、图片里的字、最终配色和遮挡需看实际页面。
+
+没有示例页时，把所选版式的 `part` 赋给 shell 变量 `part`。查背景和占位符，再从 POTX 建副本。PPTX 可直接用原稿作输入。
+
+```bash
+"${deck[@]}" input.potx --template --layout "$part" > "$T/layout.json"
+"${py[@]}" "$S/scripts/package_io.py" input.potx "$T/base.pptx"
+```
+
+下例另存为 `"$T/build.py"`，用 `(cd "$T" && PYTHONPATH="$S/scripts" "${py[@]}" build.py)` 运行。新页追加到末节，填入唯一标题。无标题版式可按实际占位符填入内容。
+
+```python
+import json
+from pathlib import Path
+from pptx import Presentation
+from compose import append_slide
+
+deck = Presentation("base.pptx")
+info = json.loads(Path("layout.json").read_text(encoding="utf-8"))
+row, = info["masters"][0]["layouts"]
+title, = (s for s in row["slots"] if s["type"] in ("title", "ctrTitle") and not s.get("ambiguous"))
+page = append_slide(deck, row["part"])
+page.placeholders[title["idx"]].text = "研究计划"
+with open("draft.pptx", "xb") as output:
+    deck.save(output)
+```
 
 ## 文字与链接
 
@@ -59,7 +92,7 @@ deck.save("revised.pptx")
 - 图表数值变更时同步标题、替代文字、旁注及备注。`--check` 核对内嵌表的单行或单列区域与缓存，含类别、系列名、散点坐标和气泡大小。兼容分支中的标准图表按关系 ID 报错，仍需复核 `partial`。外链、组合或多层类别另核。
 - 散点图用 `XyChartData`，气泡图用 `BubbleChartData`。轴 ID 用 1–2147483647。负值不符合基础标记，超上限可能导致 PowerPoint 拒绝打开。用 `compose.py revised.pptx fixed.pptx --repair-axes` 同步修复轴和交叉引用。单独修轴只写涉及的图表。
 - 修改文字只改命中 run，整体覆盖 `shape.text` 会丢失格式。组内沿 `shape.shapes` 递归。修改共享媒体前检查全部引用。
-- 先判断 `slide.has_notes_slide` 再读 `slide.notes_slide.notes_text_frame`，以免新增备注页。新增页用 `deck.slides.add_slide(slide.slide_layout)`，按 `placeholder_format.idx` 填充。
+- 先判断 `slide.has_notes_slide` 再读 `slide.notes_slide.notes_text_frame`，以免新增备注页。新增页按[模板示例](#沿用模板或借鉴风格)调用 `append_slide`，按 `placeholder_format.idx` 填充。
 
 ## 表格验算
 
@@ -70,6 +103,8 @@ deck.save("revised.pptx")
 ```
 
 ## 结构检查
+
+整稿 `deck.py --check` 另查 JPEG 类型。遇到 `unsupported plot data` 时只确认了图表类型，核对原图和数据源。不要把未读出的数值当零。
 
 非默认起始页码另查 `firstSlideNum` 与幻灯片、备注的动态字段。LibreOffice 预览可能从 1 起算，最终显示以 PowerPoint 为准。
 
@@ -89,7 +124,7 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 
 要实测拖动可加 `-CheckConnectors`。在重开的只读副本里逐端移动，检查线条跟随及原节点绑定，丢弃移动。核对 `unbound` 中两端自由的线是否为分隔线等。仅一端绑定或没有可测连线会报错。不测试组内拖动，独立标注另看位置。
 
-回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 核对文字、表格及显式边线、备注、图片、母版与版式归属、链接、图表引用区域及内嵌工作簿。`connectors` 比对两端对象、连接点、线型和箭头。另比对页内动画和换页标记，播放效果仍需放映确认。
+回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 核对文字、表格及显式边线、备注和缩图占位符、图片、母版与版式归属、链接、图表标题、引用区域及内嵌工作簿。`inherited` 核对沿用的固定文字、链接和图片内容，含背景图，不比位置与配色。外链图片和缺图需复查。`connectors` 比对两端对象、连接点、线型和箭头。另比对页内动画和换页标记，播放效果仍需放映确认。
 
 差异或未覆盖对象返回非零。工作簿字节变化需复查，不能直接判作数据丢失。再对重存稿做结构检查。
 

@@ -20,6 +20,22 @@ MAIN = "ppt/presentation.xml"
 SLIDE = RID[1:-1]+"/slide"
 
 
+def append_slide(deck, layout_part):
+    """Append a python-pptx slide to the last section, using the exact layout part."""
+    layout, = (l for m in deck.slide_masters for l in m.slide_layouts
+               if str(l.part.partname).lstrip("/") == layout_part)
+    listing, _ = sections(deck._element)
+    if listing is not None:
+        members = listing.findall(P14+"section")[-1].find(P14+"sldIdLst")
+        if any(node.tag != P14+"sldId" for node in members):
+            raise ValueError("extended section membership requires the native editor")
+    page = deck.slides.add_slide(layout)
+    if listing is not None:
+        ET.SubElement(members, P14+"sldId", id=str(page.slide_id))
+        sections(deck._element)
+    return page
+
+
 def selection(spec, count):
     if not spec:
         return list(range(1, count+1))
@@ -55,6 +71,7 @@ class Deck:
         self.reserved = set(self.names)
         self.counter = {}
         self.slide_paths = set()
+        self.omitted_layouts = set()
 
     def read(self, path):
         if path in self.changes:
@@ -136,6 +153,14 @@ class Deck:
         original = listing.findall(P+"sldId")
         slides = {r.get("Id"): r for r in self.links if r.get("Type") == SLIDE}
         wanted = selection(spec, len(original))
+        # Removing a slide does not remove its layout from the master. Report only
+        # layouts that lose their last example, not the template's original blanks.
+        for i in set(range(1, len(original)+1)).difference(wanted):
+            path = target(MAIN, slides[original[i-1].get(RID+"id")].get("Target"))
+            if relpath(path) in self.names:
+                for rel in self.read(relpath(path)).findall(REL+"Relationship"):
+                    if rel.get("TargetMode") != "External" and rel.get("Type", "").endswith("/slideLayout"):
+                        self.omitted_layouts.add(target(path, rel.get("Target")))
         section_list, owners = sections(self.main)
         reserved_ids = {slide_id(e) for e in original}
         if len(reserved_ids) != len(original) or None in reserved_ids:
@@ -231,6 +256,8 @@ class Deck:
                 if rel.get("TargetMode") == "External":
                     continue
                 dest = target(part, rel.get("Target"))
+                if part in self.slide_paths and rel.get("Type", "").endswith("/slideLayout"):
+                    self.omitted_layouts.discard(dest)
                 if dest not in self.changes and dest not in self.names:
                     raise ValueError("missing dependency: "+dest)
                 if dest.startswith("ppt/slides/") and dest not in self.slide_paths:
@@ -355,9 +382,11 @@ def main():
         fixed = deck.repair_axes(keep) if args.repair_axes else 0
         removed = deck.repair_label_extensions(keep) if args.repair_label_extensions else 0
         save(source, args.output, deck.changes, keep=keep)
-        print(json.dumps(dict(slides=numbers, axes_fixed=fixed, themes_split=split, label_extensions_removed=removed,
-                              dropped_parts=sum(n not in keep and not n.endswith("/")
-                                                               for n in deck.names))))
+        result = dict(slides=numbers, axes_fixed=fixed, themes_split=split, label_extensions_removed=removed,
+                      dropped_parts=sum(n not in keep and not n.endswith("/") for n in deck.names))
+        if retained := sorted(deck.omitted_layouts & keep):
+            result["review_unused_layouts"] = retained
+        print(json.dumps(result))
 
 
 if __name__ == "__main__":

@@ -29,7 +29,9 @@ deck=("${py[@]}" "$S/scripts/deck.py")
 
 `spot.py` 修改后回读直接格式，不传修改参数和 `-o` 则只读。用 `--title` 或 `--notes` 代替 `--shape` 选择标题或已有备注，表格加 `--cell 2,3`。用 `--text '原文'` 限定唯一短语，可跨 run，加 `--replace '新文'` 或 `--color 585858`。多处修改见[文字与链接](references/edit.md#文字与链接)。确需看单页时用 `"${deck[@]}" revised.pptx --slide 2 --preview "$T/page"`。
 
-选页、换序、复制用 `"${py[@]}" "$S/scripts/compose.py" input.pptx revised.pptx --slides 3,1-2,3`。支持 POTX 输入。复制页的图表、内嵌数据与备注各自独立，母版与媒体共享。带分节的稿件须保持每节连续。
+按[现有模板组稿](references/edit.md#沿用模板或借鉴风格)，用 `"${deck[@]}" input.pptx --template` 查母版和版式，加 `--slide N` 看继承的固定内容和占位符。只借风格用 `--style`，事实取自新材料。
+
+选页、换序、复制用 `"${py[@]}" "$S/scripts/compose.py" input.pptx revised.pptx --slides 3,1-2,3`。支持 POTX 输入。副本图表、内嵌数据和备注独立，母版与媒体共享。保持分节连续。
 
 查压线用 `"${deck[@]}" input.pptx --slide 2 --check --preview "$T/before"`。预览目录由命令新建。有提示时退出码为 1，读 `review` 中的连线和对象 ID，看改动页，用 `connector` 核对去向。
 
@@ -43,7 +45,7 @@ deck=("${py[@]}" "$S/scripts/deck.py")
 
 ## 新建
 
-用 Node 22 和 PptxGenJS 建可编辑对象。将[示例](scripts/create.cjs)复制到空目录，替换数据、标题、注脚和备注。默认稿用[默认版式](references/design.md#默认版式)的 `save.report()`，指定风格可自行建稿。两者都用 `await save(deck, "deck.pptx")` 保存。
+用 Node 22 和 PptxGenJS 建可编辑对象。按内容自由构图，[示例](scripts/create.cjs)只演示用法。默认稿可用[默认版式](references/design.md#默认版式)的 `save.report()`，指定风格可自行建稿。两者都用 `await save(deck, "deck.pptx")` 保存。
 
 ```bash
 cp "$S"/package*.json "$S/scripts/create.cjs" "$T/"

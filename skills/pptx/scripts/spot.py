@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
+from format_checks import unsigned
 from package_io import REL, RID, TYPES, relpath, save, target, template_main, xml
 
 MAIN = "ppt/presentation.xml"
@@ -58,7 +59,7 @@ class Parts:
             raise ValueError("missing shape tree")
         if args.shape is not None:
             matches = [p.getparent().getparent() for p in tree.iter(P+"cNvPr")
-                       if p.get("id") == str(args.shape)]
+                       if unsigned(p.get("id")) == args.shape]
         else:
             kinds = {"body"} if args.notes else {"title", "ctrTitle"}
             matches = [s for s in tree.findall(P+"sp")

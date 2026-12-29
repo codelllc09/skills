@@ -37,3 +37,7 @@ test("pptx native drawing appends free coordinates and connects existing shapes 
 	t => suite(t, "drawing.py"));
 test("pptx traces connector paths, checks line order and moves only independent labels",
 	t => suite(t, "routes.py"));
+test("pptx resolves template layers and samples reference styles without old copy",
+	t => suite(t, "templates.py"));
+test("pptx checks inherited links, notes, image content, plot types and numeric IDs",
+	t => suite(t, "integrity.py"));

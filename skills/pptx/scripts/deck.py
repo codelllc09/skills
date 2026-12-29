@@ -127,17 +127,31 @@ def picture_geometry(shape):
 
 
 def data_view(chart):
-    """python-pptx 1.0.2 exposes no 3-D bar plot. Read its standard bar data on a copy."""
+    """Read equivalent category series on a copy, keeping native 3-D markup intact."""
     root = chart.part._element
-    if root.find(".//"+C+"bar3DChart") is None:
+    types = {C+kind+"3DChart": C+kind+"Chart" for kind in ("area", "bar", "line", "pie")}
+    if next(root.iter(*types), None) is None:
         return chart
     from copy import deepcopy
     from pptx.chart.chart import Chart
     from pptx.oxml import parse_xml
     view = deepcopy(root)
-    for plot in view.iter(C+"bar3DChart"):
-        plot.tag = C+"barChart"
+    for plot in view.iter(*types):
+        plot.tag = types[plot.tag]
     return Chart(parse_xml(ET.tostring(view)), chart.part)
+
+
+def chart_values(chart):
+    view = data_view(chart)
+    rows = []
+    for series in view.series:
+        item = {"name": series.name, "values": list(series.values)}
+        for key in ("xVal", "bubbleSize"):
+            vector = series._element.find(C+key)
+            if vector is not None:
+                item[key] = [p.findtext(C+"v") for p in vector.iter(C+"pt")]
+        rows.append(item)
+    return rows, [str(k) for k in view.plots[0].categories]
 
 
 def describe(shape, check=False, *, connectors=True):
@@ -145,6 +159,8 @@ def describe(shape, check=False, *, connectors=True):
     props = shape.element.find("./*/{*}cNvPr")
     if props is not None and props.get("descr"):
         obj["alt"] = props.get("descr")
+    if props is not None and props.get("hidden") in ("1", "true", "on"):
+        obj["hidden"] = True
     dims = (shape.left, shape.top, shape.width, shape.height)
     if None not in dims:
         obj["xywh"] = [round(v / Inches(1), 4) for v in dims]
@@ -162,18 +178,13 @@ def describe(shape, check=False, *, connectors=True):
         chart = shape.chart
         obj["plots"] = [ET.QName(p).localname for p in chart.part._element.find(".//"+C+"plotArea")
                         if isinstance(p.tag, str) and p.tag.endswith("Chart")]
-        view = data_view(chart)
-        obj["series"] = []
-        for series in view.series:
-            item = {"name": series.name, "values": list(series.values)}
-            for key in ("xVal", "bubbleSize"):
-                axis = series._element.find(C+key)
-                if axis is not None:
-                    item[key] = [p.findtext(C+"v") for p in axis.iter(C+"pt")]
-            obj["series"].append(item)
-        obj["categories"] = [str(k) for k in view.plots[0].categories]
+        try:
+            obj["series"], obj["categories"] = chart_values(chart)
+        except (AttributeError, IndexError, KeyError, NotImplementedError, TypeError, ValueError):
+            # Some standard plots (e.g. stock) have no python-pptx series class.
+            obj["data_issues"] = ["unsupported plot data"]
         if check:
-            obj["data_issues"] = check_chart(chart)
+            obj.setdefault("data_issues", []).extend(check_chart(chart))
     elif shape.has_text_frame:
         obj["text"] = shape.text
     if shape.is_placeholder:
@@ -186,26 +197,29 @@ def describe(shape, check=False, *, connectors=True):
     return obj
 
 
-def issues(objects, width, height):
+def issues(objects, width, height, *, parent_hidden=False):
     boxes = []
     for obj in objects:
         for error in obj.get("data_issues", []):
             yield ["chart", obj["id"], error]
-        if re.search(r"\b(?:TODO|Lorem ipsum|XXX)\b|\[insert\b", obj.get("text", ""), re.I):
-            yield ["placeholder", obj["id"]]
+        hidden = parent_hidden or obj.get("hidden", False)
         if "children" in obj:
-            # Compare siblings in their common coordinate system, never against page units.
-            yield from issues(obj["children"], None, None)
+            # Visibility affects the layout, never the integrity of nested data.
+            yield from issues(obj["children"], None, None, parent_hidden=hidden)
         if obj.get("picture_geometry") is False or (
                 (obj["type"] == "PICTURE" or "picture_geometry" in obj)
                 and ("xywh" not in obj or min(obj["xywh"][2:]) <= 0)):
             yield ["missing picture geometry", obj["id"]]
+        if hidden:
+            continue
+        if re.search(r"\b(?:TODO|Lorem ipsum|XXX)\b|\[insert\b", obj.get("text", ""), re.I):
+            yield ["placeholder", obj["id"]]
         if "xywh" not in obj:
             continue
         x, y, w, h = obj["xywh"]
         if width is not None and min(x, y, width-x-w, height-y-h) < -0.01:
             yield ["outside", obj["id"]]
-        if obj.get("text", "").strip() or "rows" in obj or "series" in obj:
+        if obj.get("text", "").strip() or "rows" in obj or "plots" in obj:
             boxes.append(obj)
     for a, b in combinations(boxes, 2):
         x, y, w, h = a["xywh"]
@@ -273,7 +287,15 @@ def main():
     parser.add_argument("--slide", type=int, help="limit inspection and preview to this one-based slide")
     parser.add_argument("--check", action="store_true", help="flag geometry, placeholders and chart data issues")
     parser.add_argument("--totals", type=Path, help="JSON list of native table totals to verify")
+    inspect = parser.add_mutually_exclusive_group()
+    inspect.add_argument("--template", action="store_true", help="inspect master/layout bindings, fixed content and slots")
+    inspect.add_argument("--style", action="store_true", help="sample fonts and colors without slide text or notes")
+    parser.add_argument("--layout", metavar="PART", help="inspect a layout by part even without a sample slide")
     args = parser.parse_args()
+    if args.layout is not None and (not args.template or args.slide is not None):
+        parser.error("use --layout with --template and without --slide")
+    if (args.template or args.style) and (args.check or args.preview or args.totals):
+        parser.error("inspect the template or style separately from checks and previews")
     if args.source.suffix.lower() == ".potx":
         # Presentation() excludes templates, but the package reader supports them.
         part = Package.open(args.source).main_document_part
@@ -285,11 +307,23 @@ def main():
     if args.slide is not None and not 1 <= args.slide <= len(deck.slides):
         parser.error("slide out of range")
     width, height = (round(v / Inches(1), 4) for v in (deck.slide_width, deck.slide_height))
+    if args.template or args.style:
+        from template_info import style, template
+        pages = [(args.slide, deck.slides[args.slide-1])] if args.slide else list(enumerate(deck.slides, 1))
+        single = args.slide is not None
+        details = template(deck, pages, single, args.layout) if args.template else style(deck, pages, single)
+        print(json.dumps(dict(inches=[width, height], slides=len(deck.slides), **details),
+                         ensure_ascii=False, separators=(",", ":")))
+        return
     layouts = [[layout.name for layout in master.slide_layouts] for master in deck.slide_masters]
     structural = []
     if args.check and args.slide is None:
         from validate import audit
         structural = audit(args.source)[0]
+        for part in deck.part.package.iter_parts():
+            if (part.content_type.lower() != "image/jpeg" and part.partname.lower().endswith((".jpeg", ".jpg"))
+                    and part.blob.startswith(b"\xff\xd8\xff")):
+                structural.append((part.partname.lstrip("/"), "wrong JPEG content type", part.content_type))
     if args.totals:
         from table_totals import load_rules, table_issues
         rules = load_rules(args.totals, len(deck.slides), args.slide)
