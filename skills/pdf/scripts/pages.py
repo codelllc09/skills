@@ -10,7 +10,7 @@ import re
 
 from forms import (
     check_signatures, fit_line, get, has_form, index, readback_pages, reconnect, shared_appearances,
-    snapshot, states, verify, visibility_issue,
+    snapshot, states, verify, visibility_issue, write_native,
 )
 
 
@@ -46,8 +46,7 @@ def fields(reader, selected=None):
 
 
 def xfa(reader):
-    form = reader.root_object.get("/AcroForm")
-    return bool(form and "/XFA" in form.get_object())
+    return get(get(reader.root_object, "/AcroForm", {}), "/XFA") is not None
 
 
 def encode(writer, expected_pages):
@@ -126,17 +125,16 @@ def fill(args):
         verify(doc, values, untouched, final=final, pages=selected)
 
     writer = PdfWriter(clone_from=reader)
-    if fixed or shared or any(not original[k].linked for k in values):
-        items = index(writer, selected=selected)
-        reconnect(writer, items, values)
-        for name, i in shared:
-            widget = items[name].widgets[i][1]
-            ap = DictionaryObject(widget["/AP"])
-            ap[NameObject("/N")] = ap["/N"].clone(writer, force_duplicate=True).indirect_reference
-            widget[NameObject("/AP")] = ap
-        for name, i, style in sizes:
-            widget = items[name].widgets[i][1]
-            widget[NameObject("/DA")] = TextStringObject(style)
+    items = index(writer, selected=selected)
+    reconnect(writer, items, values)
+    for name, i in shared:
+        widget = items[name].widgets[i][1]
+        ap = DictionaryObject(widget["/AP"])
+        ap[NameObject("/N")] = ap["/N"].clone(writer, force_duplicate=True).indirect_reference
+        widget[NameObject("/AP")] = ap
+    for name, i, style in sizes:
+        widget = items[name].widgets[i][1]
+        widget[NameObject("/DA")] = TextStringObject(style)
 
     # A font warning can include private text and still yield a valid /V with a broken appearance.
     class FormWarnings(logging.Handler):
@@ -148,8 +146,7 @@ def fill(args):
     logger.addHandler(guard)
     try:
         if ordinary:
-            for n in sorted({page for k in ordinary for page in available[k]["pages"]}):
-                writer.update_page_form_field_values(writer.pages[n-1], ordinary, auto_regenerate=False if final else None)
+            write_native(writer, items, ordinary, final)
         if custom:
             from typeset import custom_fields
             custom_fields(writer, items, custom, args.font)

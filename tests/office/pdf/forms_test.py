@@ -14,7 +14,7 @@ import pypdfium2 as pdfium
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (
     ArrayObject, BooleanObject, ContentStream, DecodedStreamObject, DictionaryObject, NameObject as Key,
-    NumberObject, RectangleObject, TextStringObject,
+    NullObject, NumberObject, RectangleObject, TextStringObject,
 )
 
 import samples
@@ -434,6 +434,39 @@ class Applications(unittest.TestCase):
         marks, = pages("preview", "turned.pdf", "turned-marks", "--pages", "2")
         self.assertEqual(marks["boxes"][0]["box"], [148, 30, 173, 250])
         pages("rotate", "ticket.pdf", "--pages", "3", "--degrees", "90", "-o", "bad-turn.pdf", error="range")
+
+    def test_fill_after_rotation(self):
+        plan = write("turn-code.json", {"ticket": "Workshop-0012"})
+        turn = ("--pages", "1", "--degrees", "90", "-o")
+        pages("rotate", "ticket.pdf", *turn, "turn-first.pdf")
+        pages("fill", "turn-first.pdf", plan, "turn-then-fill.pdf")
+        pages("fill", "ticket.pdf", plan, "fill-first.pdf")
+        pages("rotate", "fill-first.pdf", *turn, "fill-then-turn.pdf")
+        edited = PdfReader("turn-then-fill.pdf")
+        self.assertEqual(edited.pages[0].rotation, 90)
+        self.assertEqual(edited.get_fields()["ticket"]["/V"], "Workshop-0012")
+        for i in (0, 1):
+            lhs, rhs = render("turn-then-fill.pdf", i), render("fill-then-turn.pdf", i)
+            self.assertIsNone(ImageChops.difference(lhs, rhs).getbbox())
+
+    def test_null_nodes(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        writer.root_object["/AcroForm"]["/Fields"].insert(0, NullObject())
+        writer.pages[0]["/Annots"].append(NullObject())
+        writer.write("null-nodes.pdf")
+        info, = pages("inspect", "null-nodes.pdf", "--pages", "1")
+        self.assertEqual(list(info["fields"]), ["ticket"])
+        pages("fill", "null-nodes.pdf", write("null.json", {"ticket": "OK"}), "null-filled.pdf")
+        obj = PdfReader("null-filled.pdf").pages[0]["/Annots"][0].get_object()
+        self.assertEqual(obj["/V"], "OK")
+        pages("fill", "null-nodes.pdf", "null.json", "null-print.pdf", "--flatten")
+        self.assertIn("OK", PdfReader("null-print.pdf").pages[0].extract_text())
+        writer = PdfWriter(clone_from="application.pdf")
+        writer.root_object[Key("/AcroForm")] = NullObject()
+        writer.pages[1][Key("/Annots")] = NullObject()
+        writer.write("null-keys.pdf")
+        info, = pages("inspect", "null-keys.pdf")
+        self.assertEqual(info, {"pages": 2, "xfa": False, "fields": {}})
 
     def test_visible_suffix(self):
         for mode in ("editable", "print"):

@@ -6,8 +6,21 @@ from placement import bounds, visible
 
 
 def get(obj, name, default=None):
-    item = obj.get(name)
-    return item.get_object() if item is not None else default
+    from pypdf.generic import NullObject
+    item = obj.get(name) if obj is not None else None
+    value = item.get_object() if item is not None else None
+    return default if value is None or isinstance(value, NullObject) else value
+
+
+def dictionaries(refs):
+    from pypdf.generic import NullObject
+    for ref in refs:
+        item = ref.get_object()
+        if item is None or isinstance(item, NullObject):
+            continue
+        if not isinstance(item, dict):
+            raise ValueError("invalid field or annotation")
+        yield item
 
 
 def identity(obj):
@@ -32,15 +45,15 @@ def widgets(doc, selected=None):
     numbers = range(1, len(doc.pages)+1) if selected is None else sorted(selected)
     for n in numbers:
         page = doc.pages[n-1]
-        for ref in get(page, "/Annots", []):
-            widget = ref.get_object()
+        for widget in dictionaries(get(page, "/Annots", [])):
             if widget.get("/Subtype") == "/Widget":
                 yield n, page, widget
 
 
 def has_form(doc):
     form = get(doc.root_object, "/AcroForm", {})
-    return bool(get(form, "/Fields", []) or "/XFA" in form or next(widgets(doc), None))
+    return bool(next(dictionaries(get(form, "/Fields", [])), None) is not None
+                or get(form, "/XFA") is not None or next(widgets(doc), None))
 
 
 def check_signatures(doc):
@@ -140,7 +153,7 @@ def index(doc, *, selected=None):
             raise ValueError("ambiguous or cyclic field tree")
         seen.add(key)
         name = ".".join(s for s in [prefix, str(get(obj, "/T", ""))] if s)
-        children = [item.get_object() for item in get(obj, "/Kids", [])]
+        children = list(dictionaries(get(obj, "/Kids", [])))
         inner = [kid for kid in children if kid.get("/Subtype") != "/Widget" or "/T" in kid]
         if inner:
             if len(children) != len(inner):
@@ -165,8 +178,8 @@ def index(doc, *, selected=None):
         annotations = list(annotations)
         local = {identity(w) for _, _, w in annotations}
         roots = [ref for ref in roots if identity(ref) in local]
-    for ref in roots:
-        visit(ref.get_object())
+    for root in dictionaries(roots):
+        visit(root)
     attached = set()
     for n, page, widget in annotations:
         key = identity(widget)
@@ -194,10 +207,10 @@ def reconnect(writer, fields, selected):
     if not orphans:
         return
     root = writer.root_object
-    if "/AcroForm" not in root:
+    if get(root, "/AcroForm") is None:
         root[Key("/AcroForm")] = writer._add_object(DictionaryObject())
     form = root["/AcroForm"]
-    if "/Fields" not in form:
+    if get(form, "/Fields") is None:
         form[Key("/Fields")] = ArrayObject()
     for row in orphans:
         form["/Fields"].append(row.raw.indirect_reference)
@@ -219,6 +232,30 @@ def shared_appearances(fields, ordinary):
     return [(k, i) for group in refs.values() if len(group) > 1 for k, i in group if k in ordinary]
 
 
+def widget_angle(widget):
+    angle = int(get(get(widget, "/MK", {}), "/R", 0)) % 360
+    if angle % 90:
+        raise ValueError("widget rotation must be a multiple of 90")
+    return angle
+
+
+def write_native(writer, fields, values, final):
+    """Let the viewer rotate the page. Only the widget rotates its own text."""
+    from copy import copy
+    from pypdf.generic import ArrayObject, NameObject
+    groups = {}
+    for name in values:
+        for number, widget in fields[name].widgets:
+            groups.setdefault((number, widget_angle(widget)), []).append((name, widget))
+    for (number, angle), group in groups.items():
+        # The temporary page shares the actual widgets, never the page's rotation.
+        page = copy(writer.pages[number-1])
+        page.rotation = angle
+        page[NameObject("/Annots")] = ArrayObject(w for _, w in group)
+        updates = {name: values[name] for name, _ in group}
+        writer.update_page_form_field_values(page, updates, auto_regenerate=False if final else None)
+
+
 def fit_line(doc, record, value):
     """Yield only the single-line widgets that need a smaller fixed size."""
     if not value or record.kind != "/Tx" or record.flags & (4096 | 8192 | 1048576 | 33554432):
@@ -226,14 +263,14 @@ def fit_line(doc, record, value):
     if any(ord(c) < 32 for c in value):
         raise ValueError("expected single-line text")
     form = get(doc.root_object, "/AcroForm", {})
-    for i, (number, widget) in enumerate(record.widgets):
+    for i, (_, widget) in enumerate(record.widgets):
         style = str(inherited(widget, "/DA", get(form, "/DA", "")))
         match = re.search(r"(/\S+)\s+(\d+(?:\.\d*)?|\.\d+)\s+Tf\b", style)
         if not match or not (size := float(match[2])):
             continue  # Native autosizing, checked on readback.
         left, bottom, right, top = bounds(widget["/Rect"])
         width, height = right-left, top-bottom
-        if doc.pages[number-1].rotation % 180:
+        if widget_angle(widget) % 180:
             width, height = height, width
         border = max(1, float(get(get(widget, "/BS", {}), "/W", 1)))
         room = width - 4*border

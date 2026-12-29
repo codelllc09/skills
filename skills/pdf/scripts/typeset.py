@@ -9,7 +9,7 @@ from pypdf.generic import (
     ArrayObject, DecodedStreamObject, DictionaryObject, NameObject as Key, NumberObject, RectangleObject,
     TextStringObject,
 )
-from forms import get, inherited, states, visibility_issue
+from forms import dictionaries, get, inherited, states, visibility_issue
 from placement import entries_by_page, sheet
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont, TTFError
@@ -185,8 +185,7 @@ def flatten(writer):
     """Paint each widget's selected appearance at its rectangle, then remove only widgets."""
     for page in writer.pages:
         layers = []
-        for ref in get(page, "/Annots", []):
-            widget = ref.get_object()
+        for widget in dictionaries(get(page, "/Annots", [])):
             if widget.get("/Subtype") != "/Widget":
                 continue
             if issue := visibility_issue(page, widget):
