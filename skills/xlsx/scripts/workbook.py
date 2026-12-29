@@ -16,6 +16,7 @@ from calc_text import CalcText, escaped_results, excel_result
 from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
 from format_checks import array_cells, qualified_shared
+from spills import check_ids, dynamic, metadata, spill_cells
 from table_columns import check_definitions, check_references
 from table_refs import SheetTables, prepare_tables
 from text_runs import decode_text
@@ -52,6 +53,7 @@ def audit(book):
     for path, name, state in sheets:
         stats = dict(sheet=name, state=state, cells=0, formulas=0, missing=0, errors=0, examples=[])
         tables, parts = managed.get(path), None
+        has_spills = False
         if path in problems:
             stats["invalid_tables"] = problems[path]
         with book.open(path) as stream:
@@ -69,6 +71,8 @@ def audit(book):
                 error = None
                 if formula is not None:
                     stats["formulas"] += 1
+                    if dynamic(formula):
+                        has_spills = True
                     if columns and tables and "[" in (formula.text or "") and "invalid_tables" not in stats:
                         try:
                             check_references(formula.text, columns, tables.tables.values(), cell.get("r", ""))
@@ -95,6 +99,13 @@ def audit(book):
                 check_definitions(tables, columns)
             except ValueError as exc:
                 stats["invalid_tables"] = str(exc)
+        if has_spills:
+            try:
+                anchors, _ = spill_cells(xml(book, path))
+                check_ids(anchors, metadata(book)[1])
+                stats["spills"] = len(anchors)
+            except ValueError as exc:
+                stats["invalid_spills"] = str(exc)
         summary.append(stats)
     if not summary:
         raise ValueError("no supported worksheets")
@@ -268,7 +279,8 @@ def main():
         issues = audit_charts(args.source)
         if issues:
             print(json.dumps(dict(charts=issues), ensure_ascii=False))
-        if issues or any(s["errors"] or s["missing"] or s.get("incompatible_shared") or s.get("invalid_tables") for s in stats):
+        faults = ("errors", "missing", "incompatible_shared", "invalid_tables", "invalid_spills")
+        if issues or any(row.get(key) for row in stats for key in faults):
             raise SystemExit(1)
 
 

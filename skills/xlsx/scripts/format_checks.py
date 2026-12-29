@@ -54,8 +54,8 @@ def formula_groups(sheet, *, allow_qualified=False):
     return groups
 
 
-def array_cells(sheet):
-    """Map every fixed result cell to its anchor. Never infer dynamic spill sizes."""
+def array_cells(sheet, *, spills=()):
+    """Map declared result cells. Only inspection can opt into saved spill ranges."""
     formula_groups(sheet)
     owners = {}
     for formula in sheet.iter(X+"f"):
@@ -66,7 +66,7 @@ def array_cells(sheet):
         origin = cell.get("r")
         if mode != "array":
             raise ValueError(f"{origin}: {mode} formulas need the original spreadsheet engine")
-        if cell.get("cm") is not None or "_xlfn." in (formula.text or "").lower():
+        if origin not in spills and (cell.get("cm") is not None or "_xlfn." in (formula.text or "").lower()):
             raise ValueError(f"{origin}: dynamic or engine-specific array formula")
         left, top, right, bottom = bounds(formula.get("ref", ""))
         if origin != get_column_letter(left)+str(top) or not formula.text:
@@ -89,19 +89,22 @@ def array_cells(sheet):
                 raise ValueError(f"{address}: formula inside an array result")
             remaining.discard(address)
         if remaining:
-            raise ValueError("sparse array results need the native engine")
+            raise ValueError(f"{min(remaining)}: sparse array results need the native engine")
     return owners
 
 
 class Checks:
     def __init__(self):
+        from spills import SpillChecks
         from table_refs import TableChecks
         self.sheets = []
+        self.spills = SpillChecks()
         self.tables = TableChecks()
 
     def scan(self, name, root):
         try:
             self.tables.scan(name, root)
+            self.spills.scan(name, root)
         except ValueError as exc:
             yield (name, str(exc))
         if root.tag == X+"workbook":
@@ -120,6 +123,7 @@ class Checks:
 
     def finish(self, links):
         yield from self.tables.finish(links)
+        yield from self.spills.finish(links)
         for name, rid in self.sheets:
             if not links.get(name, {}).get(rid, (None, None))[1]:
                 yield (name, "missing worksheet", rid)
