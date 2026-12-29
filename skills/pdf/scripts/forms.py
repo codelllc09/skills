@@ -79,6 +79,10 @@ def visibility_issue(page, widget):
     return None
 
 
+def print_enabled(widget):
+    return bool(int(get(widget, "/F", 0)) & 4)  # Annotation Print flag, ISO 32000-1 table 165.
+
+
 def states(widget):
     normal = get(get(widget, "/AP", {}), "/N")
     if isinstance(normal, dict) and not hasattr(normal, "get_data"):
@@ -126,7 +130,8 @@ class Field:
                 and self.raw.indirect_reference is not None)
 
     def describe(self):
-        boxes = [dict(page=n, rect=list(map(float, obj["/Rect"])), options=states(obj))
+        boxes = [dict(page=n, rect=list(map(float, obj["/Rect"])), options=states(obj),
+                      print_enabled=print_enabled(obj))
                  for n, obj in self.widgets]
         labels = self.labels
         options = list(labels)

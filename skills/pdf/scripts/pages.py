@@ -9,8 +9,8 @@ from pathlib import Path
 import re
 
 from forms import (
-    fit_line, get, has_form, index, readback_pages, reconnect, shared_appearances, signature_markers,
-    snapshot, states, verify, visibility_issue, write_native,
+    fit_line, get, has_form, index, print_enabled, readback_pages, reconnect, shared_appearances,
+    signature_markers, snapshot, states, verify, visibility_issue, write_native,
 )
 
 
@@ -123,6 +123,13 @@ def fill(args):
 
     def review(doc):
         verify(doc, values, untouched, final=final, pages=selected)
+        if args.final or args.flatten:
+            disabled = {n for row in original.values() for n, w in row.widgets if not print_enabled(w)}
+            if disabled:
+                message = "widget printing disabled on pages " + ", ".join(map(str, sorted(disabled)))
+                if args.flatten:
+                    raise ValueError(message + "; cannot flatten screen-only content")
+                logging.warning("%s; review before printing", message)
 
     writer = PdfWriter(clone_from=reader)
     items = index(writer, selected=selected)
@@ -250,7 +257,8 @@ def preview(args):
                         skipped.setdefault(n-1, []).append(dict(field=name, issue=issue))
                         continue
                     box = display_box(widget["/Rect"], visible(page), page.rotation)
-                    marks[n-1].append(dict(field=name, options=states(widget), box=box))
+                    marks[n-1].append(dict(field=name, options=states(widget), box=box,
+                                           print_enabled=print_enabled(widget)))
     selected = [i for i in marks if marks[i]]
     for i in skipped:
         if not marks[i]:

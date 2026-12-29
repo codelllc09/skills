@@ -185,6 +185,42 @@ class Applications(unittest.TestCase):
             self.assertLess(gray.getpixel((428, 154)), 80)
             self.assertIsNone(ImageChops.difference(proof, print_view("print.pdf")).getbbox())
 
+    def test_screen_only_widget(self):
+        writer = PdfWriter(clone_from="registration.pdf")
+        serial = writer.pages[0]["/Annots"][3].get_object()
+        serial[Key("/F")] = NumberObject(16)  # NoRotate, without Print.
+        writer.write("screen.pdf")
+        source = Path("screen.pdf").read_bytes()
+        plan = write("screen.json", {"serial": "REF-318"})
+        pages("fill", "screen.pdf", plan, "screen-edit.pdf")
+        doc = PdfReader("screen-edit.pdf")
+        self.assertEqual(doc.get_fields()["serial"]["/V"], "REF-318")
+        self.assertEqual(doc.pages[0]["/Annots"][3].get_object()["/F"], 16)
+        self.assertLess(render("screen-edit.pdf").convert("L").crop((238, 332, 350, 372)).getextrema()[0], 80)
+        if PRINT:
+            region = print_view("screen-edit.pdf").convert("L").crop((238, 332, 350, 372))
+            self.assertEqual(region.getextrema(), (255, 255))
+        pages("fill", "screen.pdf", plan, "--flatten", "screen-print.pdf", error="printing disabled")
+        info, = pages("inspect", "screen-edit.pdf", "--pages", "1")
+        self.assertFalse(info["fields"]["serial"]["widgets"][0]["print_enabled"])
+        self.assertTrue(info["fields"]["site"]["widgets"][0]["print_enabled"])
+        marks, = pages("preview", "screen.pdf", "screen-boxes")
+        self.assertEqual([b["field"] for b in marks["boxes"] if not b["print_enabled"]], ["serial"])
+        self.assertEqual(Path("screen.pdf").read_bytes(), source)
+
+    def test_screen_only_on_another_page(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        writer.pages[1]["/Annots"][0].get_object().pop("/F")
+        writer.write("screen-tickets.pdf")
+        edit = write("screen-ticket.json", {"ticket": "C-308"})
+        args = ["fill", "screen-tickets.pdf", edit]
+        result = subprocess.run([sys.executable, SCRIPT, *args, "--final", "screen-final.pdf"],
+                                capture_output=True, text=True, timeout=45, check=True)
+        self.assertIn("printing disabled on pages 2", result.stderr)
+        self.assertNotIn("Hall 1", result.stderr)
+        self.assertEqual(PdfReader("screen-final.pdf").get_fields()["venue"]["/V"], "Hall 1")
+        pages(*args, "--flatten", "screen-ticket-print.pdf", error="printing disabled on pages 2")
+
     def test_refusals(self):
         for kind in ("ambiguous", "hidden", "empty"):
             with self.subTest(kind=kind):
