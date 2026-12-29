@@ -205,6 +205,41 @@ class Applications(unittest.TestCase):
         pages("fill", "options.pdf", write("venue.json", {"venue": "Hall 2"}), "bad-choice.pdf",
               error="ambiguous choice")
 
+    def test_plain_choices(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        page = writer.pages[1]
+        venue = page["/Annots"][0].get_object()
+        venue["/Opt"].append(TextStringObject("A"))
+        page[Key("/Annots")] = writer._add_object(page["/Annots"])
+        writer.write("plain-choices.pdf")
+        info, = pages("inspect", "plain-choices.pdf", "--pages", "2")
+        choices = ["Hall 1", "Hall 2", "A"]
+        self.assertEqual(info["fields"]["venue"]["labels"], {v: v for v in choices})
+        for i, label in enumerate(choices[1:], 1):
+            plan = write("place.json", {"venue": label})
+            dest = f"venue-{i}.pdf"
+            pages("fill", "plain-choices.pdf", plan, dest, "--final")
+            pdf = PdfReader(dest)
+            field = pdf.pages[1]["/Annots"][0].get_object()
+            self.assertEqual(field["/V"], label)
+            self.assertEqual(field["/I"], [i])
+            self.assertIn(f"({label}) Tj".encode(), field["/AP"]["/N"].get_data())
+            self.assertEqual(pdf.get_fields()["ticket"]["/V"], "OLD")
+
+    def test_output_guards(self):
+        plan = write("overlap.json", [dict(page=1, box=[40, 60, 120, 84], text="First"),
+                                      dict(page=1, box=[110, 62, 155, 82], text="Second")])
+        pages("preview", "application.pdf", "--boxes", plan, "overlap", error="overlapping")
+        pages("overlay", "application.pdf", plan, "overlap.pdf", error="overlapping")
+        copy = Path("existing.pdf")
+        copy.write_bytes(self.originals[Path("registration.pdf")])
+        for src in ("registration.pdf", copy):
+            result = subprocess.run([sys.executable, SCRIPT, "fill", src, self.values, copy],
+                                    capture_output=True, text=True, timeout=45)
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(copy.read_bytes(), self.originals[Path("registration.pdf")])
+
     def test_final_checks_existing_appearance(self):
         writer = PdfWriter(clone_from="ticket.pdf")
         blank_venue(writer)
