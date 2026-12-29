@@ -1,11 +1,28 @@
 """Compare/refresh chart caches without replacing the chart, drawing or theme."""
+import json
 import re
+import shutil
 from zipfile import ZipFile
 
 from lxml import etree as ET
 from openpyxl import load_workbook
 
 from chart_data import C, compare, values
+from package_io import save
+
+
+def source(book, ref, formula, numeric):
+    try:
+        return values(book, formula, numeric), numeric
+    except ValueError:
+        if not numeric or ref.getparent().tag != C+"cat":
+            raise
+        # Some writers store digit-only text categories such as "002" in
+        # numRef. Compare their labels literally, never as series numbers.
+        labels = values(book, formula, False)
+        if any(label is not None and not re.fullmatch("[0-9]+", label) for label in labels):
+            raise
+        return labels, False
 
 
 def update(cache, data):
@@ -54,8 +71,8 @@ def audit_charts(path, refreshed=None):
                     try:
                         if ref.tag == C+"multiLvlStrRef" or root.find(C+"pivotSource") is not None:
                             raise ValueError("hierarchical or pivot chart")
-                        data = values(book, formula, numeric)
-                        if compare(cache, data, numeric):
+                        data, numeric_compare = source(book, ref, formula, numeric)
+                        if compare(cache, data, numeric_compare):
                             continue
                         if refreshed is None:
                             raise ValueError("chart cache differs from cells")
@@ -69,10 +86,25 @@ def audit_charts(path, refreshed=None):
         finally:
             book.close()
         if refreshed is not None and not findings and changes:
-            with ZipFile(refreshed, "x") as out:
-                for info in archive.infolist():
-                    root = changes.get(info.filename)
-                    data = archive.read(info) if root is None else ET.tostring(
-                        root, encoding="UTF-8", xml_declaration=True, standalone=True)
-                    out.writestr(info, data)
+            save(archive, refreshed, changes)
     return findings
+
+
+def save_with_charts(draft, output):
+    """Refresh chart caches in the private draft directory before publishing a new copy."""
+    updated = draft.with_name("charts.xlsx")
+    issues = audit_charts(draft, updated)
+    if issues:
+        raise ValueError(json.dumps(issues, ensure_ascii=False))
+    if updated.exists():
+        draft = updated
+        if audit_charts(draft):
+            raise ValueError("chart cache failed round-trip verification")
+    with draft.open("rb") as src, output.open("xb") as dst:
+        try:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+        except BaseException:
+            dst.close()
+            output.unlink(missing_ok=True)
+            raise

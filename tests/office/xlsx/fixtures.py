@@ -85,6 +85,20 @@ def reading(folder):
         ws.write_formula("B4", '=IF(COUNT(B2:B3)=2,SUM(B2:B3),"缺测")', None, 48)
 
 
+def charts(folder):
+    for name in ("batches", "scatter"):
+        with xlsxwriter.Workbook(folder/(name+".xlsx")) as wb:
+            wb.set_properties({"created": datetime(2026, 1, 1)})
+            sheet = wb.add_worksheet("测量")
+            batches = name == "batches"
+            sheet.write_row("A1", ["批次" if batches else "时点 (s)", "浓度 (mg/L)"])
+            sheet.write_column("A2", ["002", "010", "099"] if batches else [1, 2, 3])
+            sheet.write_column("B2", [3, 6, 9] if batches else [5, 0, 8])
+            chart = wb.add_chart({"type": "column" if batches else "scatter"})
+            chart.add_series({"name": "浓度", "categories": "='测量'!$A$2:$A$4", "values": "='测量'!$B$2:$B$4"})
+            sheet.insert_chart("D2", chart)
+
+
 def style(folder):
     with xlsxwriter.Workbook(folder/"style.xlsx") as wb:
         wb.set_properties({"created": datetime(2026, 1, 1)})

@@ -11,9 +11,10 @@ from lxml import etree as ET
 from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter, range_to_tuple
 
+from charts import save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, replace
-from package_io import check_conversion, save, xml
+from package_io import check_conversion, relpath, save, xml
 
 
 def unique_mapping(pairs):
@@ -82,16 +83,19 @@ def check_ranges(root, values):
                 raise ValueError(f"{key}: cannot edit inside shared formula range {group.get('ref')}")
 
 
-def simple_sheet(book, part, root):
-    # Only skip calculation when the target is the sole sheet and there is no
-    # formula, chart, linked data, or unknown part that could consume the edit.
+def local_validation(book, part, root):
+    # Known single-sheet packages only. Direct chart references need refreshed
+    # points, but no formula engine when the sheet contains no formulas.
     plain = {"[Content_Types].xml", "_rels/.rels", "xl/_rels/workbook.xml.rels", "xl/workbook.xml",
              "xl/styles.xml", "xl/sharedStrings.xml", "xl/theme/theme1.xml", part,
              "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"}
-    if not plain.issuperset(book.namelist()) or root.find(".//"+X+"f") is not None:
-        return False
+    other = set(book.namelist())-plain-{relpath(part)}
+    if (root.find(".//"+X+"f") is not None or
+            any(not re.fullmatch(r"xl/(?:charts/chart\d+\.xml|drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels))",
+                                 path) for path in other)):
+        return None
     check_conversion(book)
-    return True
+    return "charts" if any(p.startswith("xl/charts/") for p in other) else "local"
 
 
 def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_values=False):
@@ -110,13 +114,13 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
         if root.find(X+"sheetProtection") is not None:
             raise ValueError(f"{name}: protected worksheet")
         check_ranges(root, values)
-        local = allow_local and len(sheets) == 1 and simple_sheet(book, part, root)
+        local = local_validation(book, part, root) if allow_local and len(sheets) == 1 else None
         arrays = {} if local else array_cells(root)
         seen = set()
         count = 0
         for count, cell in enumerate(root.iter(X+"c"), 1):
             if local and cell.get("t") == "e":
-                local = False
+                local = None
             key = cell.get("r")
             if key not in values:
                 continue
@@ -138,7 +142,7 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
         parts[part] = root
         if local:
             summary = [dict(sheet=name, state=state, cells=count, formulas=0, missing=0, errors=0,
-                            examples=[], validation="local", changed=sorted(seen))]
+                            examples=[], validation=local, changed=sorted(seen))]
     return parts, summary
 
 
@@ -198,7 +202,7 @@ def run(book, args, worksheets, recalc):
         patch = args.action == "formula"
         parts, local = edit(book, sheets, case["set"], allow_local=args.action == "edit",
                             formulas=patch, replace_values=patch and args.replace_values)
-        if local is not None:
+        if local is not None and local[0]["validation"] == "local":
             # save reopens and compares the changed part byte-for-byte.
             save(book, args.output, parts)
             print(json.dumps(local, ensure_ascii=False))
@@ -208,6 +212,10 @@ def run(book, args, worksheets, recalc):
             keep = drop_chain(book, parts) if patch else None
             save(book, draft, parts, keep=keep)
             del parts
+            if local is not None:
+                save_with_charts(draft, args.output)
+                print(json.dumps(local, ensure_ascii=False))
+                return 0
             output = Path(tmp)/"result.xlsx" if testing else args.output
             with ZipFile(draft) as source:
                 stats = recalc(source, output, args.timeout)

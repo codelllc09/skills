@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
-from charts import audit_charts
+from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
 from format_checks import array_cells
 
@@ -161,16 +161,7 @@ def recalc(book, output, timeout, stale=None):
             stats = audit(result)
         if any(s["errors"] or s["missing"] for s in stats):
             raise ValueError(json.dumps(stats, ensure_ascii=False))
-        updated = folder / "charts.xlsx"
-        issues = audit_charts(draft, updated)
-        if issues:
-            raise ValueError(json.dumps(issues, ensure_ascii=False))
-        if updated.exists():
-            draft = updated
-            if audit_charts(draft):
-                raise ValueError("chart cache failed round-trip verification")
-        with draft.open("rb") as src, output.open("xb") as dst:
-            shutil.copyfileobj(src, dst)
+        save_with_charts(draft, output)
         return stats
 
 

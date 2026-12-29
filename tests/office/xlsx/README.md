@@ -36,7 +36,7 @@ py=(uv run --isolated --frozen --no-build --no-python-downloads --project skills
 
 ## 共用检查待修
 
-以下复现均返回 1，未改共用脚本。
+首轮两项均返回 1，未改共用脚本。第二轮已在 XLSX 层处理纯数字文本类别，见[复核结果](round2.md)。
 
 - `"${py[@]}" tests/office/xlsx/repro.py chart`。XlsxWriter 3.3.7 将 L2 的文本批次 `002` 等写入类别 `numRef`，`chart_data.py` 报 `non-numeric chart input`。建议分类标签保留原文，数值系列仍严格校验。
 - `"${py[@]}" tests/office/xlsx/repro.py default-type`。仅将主部件类型改用 `Default` 声明，`validate.py` 误报扩展名不匹配。按 [ECMA-376 第 2 部分](https://ecma-international.org/publications-and-standards/standards/ecma-376/) §7.2.3.2.1，建议先取 `Override`，缺省时按扩展名取 `Default`。

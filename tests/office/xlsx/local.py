@@ -102,13 +102,13 @@ def guards(folder):
         with xlsxwriter.Workbook(src) as wb:
             ws = wb.add_worksheet("样本")
             ws.write("A1", 5)
-            if case == "formula":
+            if case in ("formula", "chart"):
                 ws.write_formula("B1", "=A1*2", None, 10)
             if case == "cross":
                 wb.add_worksheet("统计").write_formula("A1", "='样本'!A1*2", None, 10)
             if case == "chart":
                 chart = wb.add_chart({"type": "column"})
-                chart.add_series({"values": "='样本'!$A$1"})
+                chart.add_series({"values": "='样本'!$B$1"})
                 ws.insert_chart("B3", chart)
             if case == "locked":
                 ws.protect()
@@ -117,6 +117,45 @@ def guards(folder):
     rejected("protected", "cells.py", src, "样本", "A", "--width", "22", "-o", out)
 
 
+def charts(folder):
+    fixtures.charts(folder)
+    data, out = folder/"input.json", folder/"bad.xlsx"
+    chart = "xl/charts/chart1.xml"
+    for name, changes, expected in [
+        ("batches", {"测量!A3": "0007", "测量!B3": 7.5},
+         {"cat": {0: "002", 1: "0007", 2: "099"}, "val": {0: "3", 1: "7.5", 2: "9"}}),
+        ("scatter", {"测量!A4": 4, "测量!B2": None},
+         {"xVal": {0: "1", 1: "2", 2: "4"}, "yVal": {1: "0", 2: "8"}}),
+    ]:
+        src, dst = folder/(name+".xlsx"), folder/(name+"-fixed.xlsx")
+        original = src.read_bytes()
+        data.write_text(json.dumps(changes), encoding="utf-8")
+        (stats,), = cli("workbook.py", "edit", src, data, dst, local=True)
+        assert stats["validation"] == "charts"
+        cli("workbook.py", "check", dst, local=True)
+        with ZipFile(src) as before, ZipFile(dst) as after:
+            assert before.namelist() == after.namelist()
+            assert {n for n in before.namelist() if before.read(n) != after.read(n)} == {PART, chart}
+            root = ET.fromstring(after.read(chart))
+            for role, points in expected.items():
+                ref = root.find(f".//{{*}}{role}/{{*}}numRef")
+                col = "A" if role in ("cat", "xVal") else "B"
+                assert ref.findtext("{*}f") == f"'测量'!${col}$2:${col}$4"
+                cache = ref.find("{*}numCache")
+                assert cache.find("{*}ptCount").get("val") == "3"
+                assert {int(p.get("idx")): p.findtext("{*}v") for p in cache.findall("{*}pt")} == points
+        assert src.read_bytes() == original
+        data.write_text(json.dumps({"测量!B3": "007"}), encoding="utf-8")
+        rejected("non-numeric chart input", "workbook.py", "edit", src, data, out)
+    broken = folder/"unpadded.xlsx"
+    with ZipFile(folder/"batches.xlsx") as src, ZipFile(broken, "x") as dst:
+        for n in src.namelist():
+            raw = src.read(n)
+            dst.writestr(n, raw.replace(b">002<", b">2<") if n == chart else raw)
+    _, issues = cli("workbook.py", "check", broken, fails=True, local=True)
+    assert issues["charts"][0]["issue"] == "chart cache differs from cells"
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
-        {"text": text, "width": width, "guards": guards}[sys.argv[1]](Path(tmp))
+        {"text": text, "width": width, "guards": guards, "charts": charts}[sys.argv[1]](Path(tmp))
