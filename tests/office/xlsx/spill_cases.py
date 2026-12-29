@@ -68,6 +68,25 @@ def structure(folder):
         (row,), = cli("workbook.py", "check", bad, fails=True, local=True)
         assert "metadata" in row["invalid_spills"]
         cli("validate.py", bad, "--final", fails=True, local=True)
+    data = folder/"input.json"
+    data.write_text(json.dumps({"收样!B4": 1}))
+    for addr in ("D3", "F3"):
+        bad = folder/f"constant-{addr}.xlsx"
+        change_cell(src, bad, 1, addr, lambda c: c.remove(c.find("{*}f")))
+        (row,), = cli("workbook.py", "check", bad, fails=True, local=True)
+        assert addr in row["invalid_spills"] and "without a formula" in row["invalid_spills"]
+        cli("validate.py", bad, "--final", fails=True, local=True)
+        rejected("without a formula", "workbook.py", "edit", bad, data, folder/"stale.xlsx")
+    one = folder/"one.xlsx"
+    with xlsxwriter.Workbook(one) as book:
+        sheet = book.add_worksheet()
+        sheet.write_dynamic_array_formula("B1:B2", "=SEQUENCE(2)", None, 1)
+        sheet.write("B2", 2)
+    constant = folder/"no-formula.xlsx"
+    change_cell(one, constant, 1, "B1", lambda c: c.remove(c.find("{*}f")))
+    (row,), = cli("workbook.py", "check", constant, fails=True, local=True)
+    assert row["formulas"] == 0 and "B1" in row["invalid_spills"]
+    cli("validate.py", constant, "--final", fails=True, local=True)
     rejected("dynamic", "workbook.py", "recalc", src, folder/"unsafe.xlsx")
 
 

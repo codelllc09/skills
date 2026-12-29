@@ -51,6 +51,16 @@ def check_ids(anchors, ids):
             raise ValueError(f"{key}: invalid dynamic array metadata")
 
 
+def missing_formulas(root):
+    return {c.get("r"): c.get("cm") for c in root.iterfind(".//"+X+"c[@cm]") if c.find(X+"f") is None}
+
+
+def check_markers(markers, ids):
+    for key, index in markers.items():
+        if index in ids:
+            raise ValueError(f"{key}: dynamic metadata without a formula")
+
+
 def spill_cells(root):
     anchors = {f.getparent().get("r"): f.getparent().get("cm") for f in root.iter(X+"f") if dynamic(f)}
     if not anchors:
@@ -78,12 +88,13 @@ def spill_cells(root):
 
 class SpillChecks:
     def __init__(self):
-        self.anchors, self.ids = {}, {}
+        self.anchors, self.ids, self.markers = {}, {}, {}
 
     def scan(self, name, root):
         if root.tag == X+"metadata":
             self.ids[name] = dynamic_ids(root)
         elif root.tag == X+"worksheet":
+            self.markers[name] = missing_formulas(root)
             anchors, _ = spill_cells(root)
             if anchors:
                 self.anchors[name] = anchors
@@ -91,8 +102,9 @@ class SpillChecks:
     def finish(self, links):
         parts = [p for kind, p in links.get(MAIN, {}).values() if kind == "sheetMetadata"]
         ids = self.ids.get(parts[0], set()) if len(parts) == 1 else set()
-        for name, anchors in self.anchors.items():
+        for name, markers in self.markers.items():
             try:
-                check_ids(anchors, ids)
+                check_markers(markers, ids)
+                check_ids(self.anchors.get(name, {}), ids)
             except ValueError as exc:
                 yield (name, str(exc))

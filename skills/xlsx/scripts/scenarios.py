@@ -20,7 +20,7 @@ from charts import affected_series, chart_parts, save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, fill_blanks, repair_shared, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
-from spills import check_ids, metadata, spill_cells
+from spills import check_ids, check_markers, metadata, missing_formulas, spill_cells
 from spill_edit import refresh
 from spill_values import inspect_spills
 from table_columns import TableInputs, plan_headers, rename_headers
@@ -200,6 +200,7 @@ def local_validation(book, name, root, sheets, values, tables, anchors):
         if owner != name:
             if ids:
                 sheet = xml(book, part)
+                check_markers(missing_formulas(sheet), ids)
                 groups, _ = spill_cells(sheet)
                 check_ids(groups, ids)
                 if reusable_formula_count(sheet.iter(X+"f"), sheets, owner, point, groups, scope) is None:
@@ -232,6 +233,9 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
         tables = sheet_tables(book, part, root)
         plan_headers(tables, values, formulas, renames)
         anchors, spilled = spill_cells(root)
+        markers = missing_formulas(root)
+        if markers:
+            check_markers(markers, metadata(book)[1])
         for key in values.keys() & spilled.keys():
             raise ValueError(f"{name}!{key}: cannot edit a dynamic spill result")
         local, cached = None, 0

@@ -16,7 +16,7 @@ from calc_text import CalcText, escaped_results, excel_result
 from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
 from format_checks import array_cells, qualified_shared
-from spills import dynamic
+from spills import check_markers, dynamic, metadata
 from spill_values import inspect_spills
 from table_columns import check_definitions, check_references
 from table_refs import SheetTables, prepare_tables
@@ -54,7 +54,7 @@ def audit(book):
     for path, name, state in sheets:
         stats = dict(sheet=name, state=state, cells=0, formulas=0, missing=0, errors=0, examples=[])
         tables, parts = managed.get(path), None
-        has_spills = False
+        has_spills, markers = False, {}
         if path in problems:
             stats["invalid_tables"] = problems[path]
         with book.open(path) as stream:
@@ -85,6 +85,8 @@ def audit(book):
                     if value is None or (not value.text and kind != "str"):
                         stats["missing"] += 1
                         error = error or "no cached result"
+                elif cell.get("cm") is not None:
+                    markers[cell.get("r")] = cell.get("cm")
                 if kind == "e":
                     stats["errors"] += 1
                     error = cell.findtext(X+"v", "error")
@@ -100,9 +102,12 @@ def audit(book):
                 check_definitions(tables, columns)
             except ValueError as exc:
                 stats["invalid_tables"] = str(exc)
-        if has_spills:
+        if has_spills or markers:
             try:
-                stats.update(inspect_spills(book, xml(book, path)))
+                if markers:
+                    check_markers(markers, metadata(book)[1])
+                if has_spills:
+                    stats.update(inspect_spills(book, xml(book, path)))
             except ValueError as exc:
                 stats["invalid_spills"] = str(exc)
         summary.append(stats)
