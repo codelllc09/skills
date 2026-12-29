@@ -29,7 +29,10 @@ if (!$Desktop) {
 function Get-TestExcel {
     if ([ExcelDesktop]::Current() -cne $Desktop) { throw "Wrong desktop" }
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-    if (Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session) {
+    # A completed Excel process can still be enumerated while a handle is retained.
+    if (Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object {
+        $_.SessionId -eq $session -and !$_.HasExited
+    }) {
         throw "Another Excel process is running in this session"
     }
     $key = $type.GUID.ToString("B")
