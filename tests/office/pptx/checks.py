@@ -187,7 +187,7 @@ def equal_columns(source, folder):
 
 def link_spans(folder):
     url = "https://example.org/report"
-    for variant in ("first", "moved", "split", "notes", "hover"):
+    for variant in ("first", "moved", "split", "notes", "hover", "empty", "action"):
         deck = Presentation()
         slide = deck.slides.add_slide(deck.slide_layouts[6])
         box = slide.shapes.add_textbox(*map(Inches, [1, 1, 6, .8]))
@@ -201,6 +201,9 @@ def link_spans(folder):
             run.text = text
             if i in linked:
                 run.hyperlink.address = url
+                if variant in ("empty", "action"):
+                    click = run._r.find("{*}rPr/{*}hlinkClick")
+                    click.set("action", "" if variant == "empty" else "ppaction://hlinksldjump")
         note = slide.notes_slide.notes_text_frame.paragraphs[0].add_run()
         note.text = "报告"
         note.hyperlink.address = url + ("/other" if variant == "notes" else "/notes")
@@ -210,7 +213,7 @@ def link_spans(folder):
         deck.save(path)
         if variant == "first":
             continue
-        if variant == "split":
+        if variant in ("split", "empty"):
             cli("roundtrip", folder/"first.pptx", path)
         else:
             report = json.loads(cli("roundtrip", folder/"first.pptx", path, fails=True))

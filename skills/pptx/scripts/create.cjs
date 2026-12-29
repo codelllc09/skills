@@ -4,51 +4,115 @@ const { DOMParser, XMLSerializer } = require("@xmldom/xmldom");
 const JSZip = require("jszip");
 const PptxGenJS = require("pptxgenjs");
 
-function example() {
+const reports = new WeakMap();
+const colors = Object.freeze({
+  paper: "FFFFFF", ink: "171717", muted: "585858", faint: "BDBDBD", emphasis: "AF2323",
+});
+const series = ["333333", "868686", colors.faint, colors.muted, "A4A4A4", "D4D4D4"];
+
+function academicTable(rows, options) {
+  const none = { type: "none", pt: 0 };
+  const rule = pt => ({ type: "solid", pt, color: colors.ink });
+  const cells = rows.map(row => row.map(item => {
+    const cell = item && typeof item === "object" ? item : { text: item };
+    // PptxGenJS discards numeric zero inside a formatted cell.
+    return { ...cell, text: typeof cell.text === "number" ? String(cell.text) : cell.text ?? "" };
+  }));
+  const numeric = cells[0]?.map((_, col) => {
+    const values = cells.slice(1).map(row => row[col]?.text).filter(v => v !== "" && v !== "—");
+    return values.length && values.every(v => typeof v === "string" && /^[+−-]?(?:0|[1-9]\d*)(?:\.\d+)?%?$/.test(v));
+  });
+  return cells.map((row, i) => row.map((cell, col) => {
+    const top = i === 0 ? rule(1.5) : none;
+    const bottom = i === rows.length-1 ? rule(1.5) : i === 0 ? rule(.75) : none;
+    return { ...cell, options: {
+      border: options.border ?? [top, none, bottom, none],
+      align: options.align ?? (numeric[col] ? "right" : "left"),
+      fontSize: options.fontSize ?? (i === 0 ? 16 : 19),
+      bold: options.bold ?? i === 0,
+      color: options.color ?? (i === 0 ? colors.muted : colors.ink),
+      ...cell.options,
+    } };
+  }));
+}
+
+// Only the default builder opts into the neutral theme. Preserve caller-supplied decks.
+function report({ title = "", lang = "zh-CN", fontFace } = {}) {
   const deck = new PptxGenJS();
   deck.layout = "LAYOUT_WIDE";
-  deck.title = "配送時效";
+  deck.title = title;
   deck.author = "";
   deck.company = "";
-  const font = "Noto Sans CJK TC";
-  const ink = "152F38", muted = "465C66", accent = "007367";
-  deck.theme = { headFontFace: font, bodyFontFace: font, lang: "zh-TW" };
+  const font = fontFace || (/^zh-(TW|HK|MO|Hant)/i.test(lang) ? "Microsoft JhengHei" : "Microsoft YaHei");
+  const { paper, ink, muted } = colors;
+  deck.theme = { headFontFace: font, bodyFontFace: font };
+  reports.set(deck, font);
   deck.defineSlideMaster({
-    title: "REPORT", background: { color: "FCFBF6" },
+    title: "REPORT", background: { color: paper },
     slideNumber: { x: 12, y: 6.88, w: 0.6, h: 0.32, align: "right", fontFace: font, fontSize: 12, color: muted },
   });
 
-  function label(slide, text, x, y, w, h, fontSize, options = {}) {
-    slide.addText(text, {
-      x, y, w, h, isTextBox: true, lang: "zh-TW", fontFace: font, fontSize, margin: 0, color: ink, valign: "middle",
+  function text(slide, content, x, y, w, h, fontSize, options = {}) {
+    slide.addText(content, {
+      x, y, w, h, isTextBox: true, lang, fontFace: font, fontSize, margin: 0, color: ink, valign: "middle",
       paraSpaceAfter: 0, ...options,
     });
   }
+  function page() {
+    const slide = deck.addSlide({ masterName: "REPORT" });
+    const addTable = slide.addTable.bind(slide);
+    slide.addTable = (rows, options = {}) => addTable(academicTable(rows, options), {
+      autoPage: false, fontFace: font, margin: [.06, .09, .06, .09],
+      valign: "middle", fill: {color: paper}, ...options,
+    });
+    // PptxGenJS uses its own chart colors even when the theme is neutral.
+    const add = slide.addChart.bind(slide);
+    slide.addChart = (type, data, options) => {
+      const combo = Array.isArray(type);
+      const slices = type === deck.ChartType.pie || type === deck.ChartType.doughnut;
+      const count = combo ? type.reduce((n, group) => n + group.data.length, 0)
+        : slices ? data[0].values.length : data.length;
+      const defaults = {
+        chartColors: Array.from({length: count}, (_, i) => series[i % series.length]),
+        catAxisLabelFontFace: font, valAxisLabelFontFace: font, dataLabelFontFace: font,
+        titleFontFace: font, legendFontFace: font,
+      };
+      return combo ? add(type, { ...defaults, ...(data || options) }) : add(type, data, { ...defaults, ...options });
+    };
+    return slide;
+  }
+  return { deck, page, text, font, colors };
+}
 
-  const slide = deck.addSlide({ masterName: "REPORT" });
-  label(slide, "營運月報     /     配送時效", 0.75, 0.42, 10, 0.4, 15, { color: accent, bold: true });
-  label(slide, "改用分區派件後，平均配送時間縮短一天", 0.75, 1, 11.9, 0.8, 32, { bold: true });
-  label(slide, "平均配送天數", 0.75, 2.15, 6.8, 0.4, 16, { color: muted });
+function example() {
+  const { deck, page, text: label, font } = report({ title: "配送時效", lang: "zh-TW" });
+  const { ink, muted, faint, emphasis } = colors;
+
+  const slide = page();
+  label(slide, "營運月報　／　配送時效", 0.75, 0.42, 10, 0.4, 14, { color: muted });
+  label(slide, "四月平均配送時間比一月短一天", 0.75, 1, 11.9, 0.8, 32, { bold: true, objectName: "Title" });
+  label(slide, "每月平均配送天數", 0.75, 2.15, 6.8, 0.4, 16, { color: muted });
   slide.addChart(deck.ChartType.bar, [{
     name: "平均配送天數", labels: ["一月", "二月", "三月", "四月"], values: [3.5, 3.3, 2.8, 2.5],
   }], {
     x: 0.65, y: 2.72, w: 7.15, h: 3.6, barDir: "col", showLegend: false,
-    altText: "平均配送天數由一月的 3.5 天下滑至四月的 2.5 天。",
-    chartColors: ["96BAB8", "96BAB8", "96BAB8", accent],
-    catAxisLabelFontFace: "Microsoft YaHei", catAxisLabelFontSize: 15, catAxisLabelColor: ink,
-    valGridLine: { style: "none" }, valAxisMinVal: 0, valAxisMaxVal: 4, valAxisMajorUnit: 1, valAxisLabelFontSize: 12,
+    altText: "平均配送時間從一月的 3.5 天縮短至四月的 2.5 天。",
+    chartColors: [faint, faint, faint, emphasis],
+    catAxisLabelFontFace: font, catAxisLabelFontSize: 15, catAxisLabelColor: ink,
+    valGridLine: { style: "none" }, valAxisMinVal: 0, valAxisMaxVal: 4, valAxisMajorUnit: 1,
+    valAxisLabelFontSize: 12, valAxisLabelColor: muted, valAxisLineShow: false, valAxisMajorTickMark: "none",
+    catAxisLineColor: muted, catAxisMajorTickMark: "none",
     showValue: true, dataLabelPosition: "outEnd", dataLabelFormatCode: "0.0",
     dataLabelColor: ink, dataLabelFontBold: true, dataLabelFontSize: 15,
   });
-  label(slide, "2.5 天", 8.55, 2.88, 4, 1.15, 52, { bold: true, color: accent });
+  label(slide, "2.5 天", 8.55, 2.88, 4, 1.15, 52, { bold: true });
   label(slide, "四月平均配送時間", 8.6, 4.1, 4, 0.48, 20, { bold: true });
-  label(slide, "三月開始按區域派件，四月較三月再縮短 0.3 天。", 8.6, 4.83, 3.93, 1.1, 17, { color: muted });
-  label(slide, "示例資料，按簽收月份統計。", 0.75, 6.85, 10, 0.35, 12, { color: muted });
+  label(slide, "比三月再縮短 0.3 天，相當於 7.2 小時。", 8.6, 4.73, 3.93, 1.1, 17, { color: muted });
+  label(slide, "模擬資料，按簽收月份統計。", 0.75, 6.85, 10, 0.35, 12, { color: muted });
   slide.addNotes("比較一月至四月。這些數字只描述時間上的變化，不能單獨證明因果。");
   return deck;
 }
 
-// PptxGenJS 4.0.1 emits several children out of order for a bar chart with point colors.
 async function save(deck, output) {
   const zip = await JSZip.loadAsync(await deck.stream());
   const parser = new DOMParser();
@@ -59,6 +123,29 @@ async function save(deck, output) {
   const read = async path => parser.parseFromString(await zip.file(path).async("string"), "application/xml");
   const put = (path, doc) => zip.file(path, serializer.serializeToString(doc));
   const types = await read("[Content_Types].xml");
+  if (reports.has(deck)) {
+    // New text and charts inserted later in PowerPoint also use the report palette.
+    const path = "ppt/theme/theme1.xml";
+    const theme = await read(path);
+    const scheme = all(theme, "a:clrScheme")[0];
+    scheme.setAttribute("name", "Report");
+    const { ink, paper, muted } = colors;
+    const palette = { dk1: ink, lt1: paper, dk2: muted, lt2: "F4F4F4", hlink: ink, folHlink: muted };
+    series.forEach((color, i) => { palette["accent" + (i+1)] = color; });
+    for (const [role, value] of Object.entries(palette)) {
+      const slot = children(scheme, "a:" + role)[0];
+      const color = theme.createElementNS(scheme.namespaceURI, "a:srgbClr");
+      color.setAttribute("val", value);
+      slot.replaceChild(color, slot.firstChild);
+    }
+    for (const tag of ["a:majorFont", "a:minorFont"]) {
+      const family = all(theme, tag)[0];
+      for (const face of children(family, "a:font")) {
+        if (["Hans", "Hant"].includes(face.getAttribute("script"))) face.setAttribute("typeface", reports.get(deck));
+      }
+    }
+    put(path, theme);
+  }
   // The generator writes an extra master declaration for every additional slide.
   for (const item of all(types, "Override")) {
     const path = item.getAttribute("PartName").slice(1);
@@ -79,6 +166,15 @@ async function save(deck, output) {
     ]);
     let id = props.reduce((max, n) => Math.max(max, Number(n.getAttribute("id"))), 0);
     let changed = false;
+    // PptxGenJS can repeat paragraph properties before each formatted run.
+    for (const paragraph of all(doc, "a:p")) {
+      const [first, ...repeated] = children(paragraph, "a:pPr");
+      for (const repeat of repeated) {
+        if (styleXml(first) !== styleXml(repeat)) throw Error("conflicting paragraph properties in " + file.name);
+        paragraph.removeChild(repeat);
+        changed = true;
+      }
+    }
     for (const prop of props) {
       const old = prop.getAttribute("id");
       if (seen.has(old)) {
@@ -129,6 +225,7 @@ async function save(deck, output) {
     const notes = all(doc, "p:notesMasterIdLst")[0];
     const slides = all(doc, "p:sldIdLst")[0];
     if (notes && slides) slides.parentNode.insertBefore(notes, slides);
+    // PptxGenJS 4.0.1 puts point colors after labels in bar charts.
     for (const bar of all(doc, "c:barChart")) {
       for (const series of children(bar, "c:ser")) {
         const labels = children(series, "c:dLbls")[0];
@@ -155,6 +252,7 @@ async function save(deck, output) {
 }
 
 module.exports = save;
+module.exports.report = report;
 if (require.main === module) {
   const output = process.argv[2];
   if (!output) throw Error("Usage: node create.cjs OUTPUT.pptx");

@@ -10,9 +10,9 @@ function suite(t, script) {
 		"--project", path.join(root, "skills/pptx"), "python", "-B", "-X", "utf8",
 		path.join(import.meta.dirname, script)];
 	const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
-	if (!required) env.UV_OFFLINE = "1";
+	if (!required) Object.assign(env, { UV_OFFLINE: "1", npm_config_offline: "true" });
 	const r = spawnSync("uv", args, { env, timeout: 120000, encoding: "utf8" });
-	if (!required && (r.error?.code === "ENOENT" || /offline|not found in the cache/i.test(r.stderr))) {
+	if (!required && (r.error?.code === "ENOENT" || /ENOTCACHED|offline|not found in the cache/i.test(r.stderr))) {
 		return t.skip("offline dependencies unavailable");
 	}
 	assert.ifError(r.error);
@@ -23,3 +23,5 @@ test("pptx defense edits preserve originals and reject ambiguous text and stale 
 	t => suite(t, "checks.py"));
 test("pptx local edits, complex objects, picture inheritance and section order",
 	t => suite(t, "round2.py"));
+test("pptx default report retains zeroes, three rules, neutral text and editable charts",
+	t => suite(t, "styles.py"));

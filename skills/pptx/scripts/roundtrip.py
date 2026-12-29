@@ -45,7 +45,8 @@ def links(slide, page_order):
         else:
             dest = page_order.get(rel.target_part, rel.reltype)
         parent = node.getparent()
-        key = (shape, paragraph, parent.tag, node.tag, node.get("action"), dest)
+        # Desktop saves omit the empty action on standard web links.
+        key = (shape, paragraph, parent.tag, node.tag, node.get("action", ""), dest)
         spans = anchors.setdefault(key, [])
         length = len(parent.getparent().findtext(A+"t") or "") if parent.tag == A+"rPr" else 0
         if spans and spans[-1][1] == offset and length:

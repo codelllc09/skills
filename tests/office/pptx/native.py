@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-from shutil import copyfile, which
+from shutil import copyfile
 import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -12,11 +12,13 @@ from zipfile import ZipFile
 from lxml import etree as ET
 from pptx import Presentation
 
-from edit import SCRIPTS, batch, cli, copy_result, local
+from edit import batch, cli, copy_result, local
 from samples import P14, pictures, sections, structured
+from styles import generate, install
 
 PAGES = {"a-generated": 1, "original": 3, "title": 3, "chart": 4, "mixed": 2, "picture": 1,
-         "multi": 4, "section": 4, "reverse": 3, "select": 2, "negative": 3, "repaired": 4}
+         "multi": 4, "section": 4, "reverse": 3, "select": 2, "negative": 3, "repaired": 4,
+         "numbers": 1, "report": 1, "labels": 1}
 
 MULTI = """
 const Deck = require('pptxgenjs');
@@ -51,11 +53,10 @@ def repair(source, path, dest, offset):
 
 def prepare(out, tmp):
     out.mkdir()
-    for name in ("package.json", "package-lock.json"):
-        copyfile(SCRIPTS.parent/name, tmp/name)
-    copyfile(SCRIPTS/"create.cjs", tmp/"create.cjs")
-    subprocess.run([which("npm") or "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-                   cwd=tmp, check=True, timeout=120)
+    install(tmp)
+    generate(tmp)
+    for name in ("numbers.pptx", "report.pptx", "labels.pptx"):
+        copyfile(tmp/name, out/name)
     subprocess.run(["node", "create.cjs", out/"a-generated.pptx"], cwd=tmp, check=True, timeout=60)
     subprocess.run(["node", "-e", MULTI, out/"multi.pptx"], cwd=tmp, check=True, timeout=60)
     sections(tmp)
