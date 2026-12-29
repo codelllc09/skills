@@ -335,6 +335,11 @@ def write_native(writer, fields, values, final):
                 orient_appearance(widget, normal)
 
 
+def text_style(form, widget):
+    style = str(inherited(widget, "/DA", get(form, "/DA", "")))
+    return style, re.search(r"(/\S+)\s+(\d+(?:\.\d*)?|\.\d+)\s+Tf\b", style)
+
+
 def fit_line(doc, record, value):
     """Yield only the single-line widgets that need a smaller fixed size."""
     if not value or record.kind != "/Tx" or record.flags & (4096 | 8192 | 1048576 | 33554432):
@@ -343,8 +348,7 @@ def fit_line(doc, record, value):
         raise ValueError("expected single-line text")
     form = get(doc.root_object, "/AcroForm", {})
     for i, (_, widget) in enumerate(record.widgets):
-        style = str(inherited(widget, "/DA", get(form, "/DA", "")))
-        match = re.search(r"(/\S+)\s+(\d+(?:\.\d*)?|\.\d+)\s+Tf\b", style)
+        style, match = text_style(form, widget)
         if not match or not (size := float(match[2])):
             continue  # Native autosizing, checked on readback.
         width, height, _ = widget_layout(widget)

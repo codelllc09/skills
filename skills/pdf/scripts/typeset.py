@@ -11,7 +11,7 @@ from pypdf.generic import (
 )
 from forms import (
     appearance_placement, dictionaries, get, inherited, orient_appearance, states,
-    visibility_issue, widget_layout,
+    text_style, visibility_issue, widget_layout,
 )
 from placement import entries_by_page, sheet
 
@@ -106,7 +106,7 @@ def wrapped_lines(text, widths, room, capacity):
     return lines if len(lines) <= capacity else None
 
 
-def put_multiline(canvas, font, text, w, h, align):
+def put_multiline(canvas, font, text, w, h, align, preferred):
     from reportlab.pdfbase import pdfmetrics
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     if any(ord(c) < 32 and c != "\n" for c in text):
@@ -118,14 +118,14 @@ def put_multiline(canvas, font, text, w, h, align):
     widths = {c: pdfmetrics.stringWidth(c, name, 1) for c, name in faces.items()}
     metrics = [pdfmetrics.getAscentDescent(name, 1) for name in set(faces.values())]
     pitch = max(1.25, max(m[0] for m in metrics)-min(m[1] for m in metrics)+0.15)
-    for half_points in range(24, 13, -1):
-        size = half_points/2
+    start = max(7, preferred or 12)
+    for size in [start] + [p/2 for p in range(24, 13, -1) if p/2 < start]:
         leading = pitch*size
         lines = wrapped_lines(text, widths, (w-8)/size, int((h-8)/leading))
         if lines is not None:
             for i, line in enumerate(lines, 1):
                 put_text(canvas, font, line, (4, h-4-i*leading, w-8, leading), align, size, inset=0)
-            return
+            return size
     raise ValueError("multiline entry would overflow at 7 pt")
 
 
@@ -175,7 +175,12 @@ def appearance(writer, widget, font, text, align, comb=0, *, rows=None):
                 canvas.rect(*rect, fill=1, stroke=0)
             put_text(canvas, font, label, rect, align, selected=selected)
     elif inherited(widget, "/FT") == "/Tx" and int(inherited(widget, "/Ff", 0)) & 4096:
-        put_multiline(canvas, font, text, w, h, align)
+        style, match = text_style(get(writer.root_object, "/AcroForm"), widget)
+        preferred = float(match[2]) if match else 0
+        size = put_multiline(canvas, font, text, w, h, align, preferred)
+        if size and match and size != preferred:
+            # Readers reflow edited text using /DA, independently of the stored stream.
+            widget[Key("/DA")] = TextStringObject(style[:match.start(2)]+f"{size:g}"+style[match.end(2):])
     elif comb:
         if comb < len(text) or comb <= 0 or align not in (0, 1, 2):
             raise ValueError("invalid comb length or alignment")

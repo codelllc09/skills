@@ -22,6 +22,8 @@ import samples
 SCRIPT = Path(__file__).resolve().parents[3] / "skills/pdf/scripts/pages.py"
 FONT = Path(os.environ["OFFICE_CJK_FONT"]).resolve() if os.getenv("OFFICE_CJK_FONT") else None
 PRINT = os.getenv("OFFICE_PDF_PRINT") == "1"
+NOTE = ("Bring a copy of the form and label the draft with a project number. "
+        + "Inspect all pages in order. "*5 + "Leave the file at the desk. FINAL ")
 
 
 def pages(*args, error=None):
@@ -559,10 +561,8 @@ class Applications(unittest.TestCase):
               error="single-line")
 
     def test_multiline_tail(self):
-        prefix = ("Bring a copy of the form and label the draft with a project number. "
-                  + "Inspect all pages in order. "*5 + "Leave the file at the desk. FINAL ")
         for suffix in ("8249", "8240"):
-            plan = write("tail.json", {"notes": prefix+suffix})
+            plan = write("tail.json", {"notes": NOTE+suffix})
             pages("fill", "notes.pdf", plan, "--flatten", suffix+".pdf")
         for view in [render] + ([print_view] if PRINT else []):
             delta = ImageChops.difference(view("8249.pdf"), view("8240.pdf")).getbbox()
@@ -572,6 +572,23 @@ class Applications(unittest.TestCase):
         for flag in ([], ["--final"], ["--flatten"]):
             pages("fill", "notes.pdf", write("long.json", {"notes": "W"*1200}), *flag,
                   "cut-tail.pdf", error="overflow")
+
+    def test_multiline_edit_size(self):
+        for size in (0, 8, 12):
+            writer = PdfWriter(clone_from="notes.pdf")
+            field = writer.pages[0]["/Annots"][0].get_object()
+            field[Key("/DA")] = TextStringObject(f"/Helv {size} Tf 0 g")
+            writer.write("sized-note.pdf")
+            dest = f"note-{size}.pdf"
+            pages("fill", "sized-note.pdf", write("long-note.json", {"notes": NOTE+"8249"}), dest)
+            page = PdfReader(dest).pages[0]
+            field = page["/Annots"][0].get_object()
+            sizes = set()
+            page.extract_xform_text(field["/AP"]["/N"],
+                                    visitor_text=lambda s, cm, tm, font, pt: sizes.add(pt) if s.strip() else None)
+            self.assertEqual(sizes, {float(field["/DA"].split()[1])})
+            self.assertTrue(7 <= sizes.pop() <= (size or 12))
+            self.assertTrue(field["/DA"].endswith(" Tf 0 g"))
 
     def test_list_placeholders(self):
         samples.workshops("placeholder.pdf")

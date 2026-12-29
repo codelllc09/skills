@@ -10,7 +10,7 @@ import pymupdf
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import NameObject as Key, NumberObject, RectangleObject, TextStringObject
 
-from forms_test import FONT, PRINT, pages, print_view, render, write
+from forms_test import FONT, NOTE, PRINT, pages, print_view, render, write
 import samples
 
 
@@ -81,6 +81,26 @@ def check_badges():
         print(reader.__name__, "4 pages match, resave changed only code90")
 
 
+def check_notes():
+    samples.instructions()
+    pages("fill", "notes.pdf", write("memo.json", {"notes": NOTE+"8249"}), "--final", "memo.pdf")
+    for suffix in ("8248", "8240"):
+        with pymupdf.open("memo.pdf") as doc:
+            page = doc[0]
+            field, = [w for w in page.widgets() if w.field_name == "notes"]
+            assert field.field_value == NOTE+"8249"
+            field.field_value = NOTE+suffix
+            field.update()
+            doc.save(suffix+".pdf")
+        assert PdfReader(suffix+".pdf").get_fields()["notes"]["/V"] == NOTE+suffix
+    for reader in READERS:
+        delta = ImageChops.difference(reader("8248.pdf", 0), reader("8240.pdf", 0)).getbbox()
+        assert delta, reader.__name__
+        x, y, r, b = delta
+        assert 186 < x < r < 646 and 230 < y < b < 300, (reader.__name__, delta)
+    print("resaved notes retain a visible last digit in", len(READERS), "views")
+
+
 def check_lists():
     samples.workshops("workshops.pdf", multiple=True)
     plan = write("course.json", {"course": ["TS12", "TS10"]})
@@ -121,3 +141,4 @@ if __name__ == "__main__":
     with TemporaryDirectory() as tmp, chdir(tmp):
         check_badges()
         check_lists()
+        check_notes()
