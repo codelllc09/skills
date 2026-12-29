@@ -2,6 +2,7 @@ import test from "node:test";
 import { check } from "./run.mjs";
 
 test("xlsx edits plain lists and merged headings without an engine", t => check(t, "text", "local.py"));
+test("xlsx corrects one rich text run without changing another cell using it", t => check(t, "rich", "rich.py"));
 test("xlsx skips recalculation only when a label cannot affect cached formulas", t => check(t, "labels", "local.py"));
 test("xlsx distinguishes independent labels from hidden and shared references",
 	t => check(t, "offline", "dependencies.py"));

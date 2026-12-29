@@ -19,6 +19,7 @@ from charts import affected_series, chart_parts, save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, fill_blanks, repair_shared, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
+from text_runs import edit_run, shared_item
 
 
 def unique_mapping(pairs):
@@ -70,11 +71,12 @@ def date_serial(value, cell, root, settings):
     return int(serial)
 
 
-def literal(cell, value):
+def literal(cell, value, rich=None):
     if cell.find(X+"f") is not None:
         raise ValueError("cannot overwrite formula "+cell.get("r"))
-    if cell.find(X+"is/"+X+"r") is not None or cell.get("vm") or cell.get("cm"):
-        raise ValueError("unsupported rich or metadata-bearing input")
+    if cell.get("vm") or cell.get("cm"):
+        raise ValueError("unsupported metadata-bearing input")
+    inline = edit_run(rich, value) if rich is not None else None
     for node in cell.findall(X+"v")+cell.findall(X+"is"):
         cell.remove(node)
     cell.attrib.pop("t", None)
@@ -84,9 +86,10 @@ def literal(cell, value):
         if len(value) > 32767:
             raise ValueError("string exceeds cell limit")
         cell.set("t", "inlineStr")
-        inline = ET.Element(X+"is")
+        if inline is None:
+            inline = ET.Element(X+"is")
+            ET.SubElement(inline, X+"t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}).text = value
         cell.insert(0, inline)
-        ET.SubElement(inline, X+"t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}).text = value
         return
     if type(value) not in (int, float, bool) or not math.isfinite(value):
         raise ValueError("expected a finite literal or null")
@@ -190,13 +193,17 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
                 raise ValueError(f"{name}!{key}: duplicate address or array formula")
             if (cached or len(sheets) > 1) and cell.get("t") not in ("s", "inlineStr"):
                 local = None
+            item = cell.find(X+"is")
             if cell.get("t") == "s":
                 if strings is None:
                     strings = xml(book, "xl/sharedStrings.xml")
-                item = strings[int(cell.findtext(X+"v"))]
-                if item.find(X+"r") is not None:
-                    raise ValueError(f"{name}!{key}: rich text requires a run-level edit")
+                item = shared_item(strings, cell.findtext(X+"v"))
+            if item is not None and (item.find(X+"rPh") is not None or item.find(X+"phoneticPr") is not None):
+                raise ValueError(f"{name}!{key}: cannot overwrite phonetic text")
+            rich = item if item is not None and item.find(X+"r") is not None else None
             if formulas:
+                if rich is not None:
+                    raise ValueError(f"{name}!{key}: cannot overwrite rich text")
                 replace(cell, values[key], sheets, replace_values)
             else:
                 value = values[key]
@@ -204,7 +211,7 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
                     if calendar is None:
                         calendar = date_settings(book)
                     value = date_serial(value, cell, root, calendar)
-                literal(cell, value)
+                literal(cell, value, rich)
             seen.add(key)
         if seen != values.keys():
             missing = {k: v for k, v in values.items() if k not in seen}

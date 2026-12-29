@@ -99,7 +99,7 @@ def charts(folder):
             sheet.insert_chart("D2", chart)
 
 
-def style(folder):
+def style(folder, *, twin=False):
     with xlsxwriter.Workbook(folder/"style.xlsx") as wb:
         wb.set_properties({"created": datetime(2026, 1, 1)})
         ws = wb.add_worksheet("读数")
@@ -116,6 +116,8 @@ def style(folder):
             ws.write_number(f"C{i}", value, fmt)
             ws.write_formula(f"D{i}", f"=C{i}*2", fmt, value*2)
         ws.write_rich_string("E2", "批次", emphasis, "已核")
+        if twin:
+            ws.write_rich_string("E3", "批次", emphasis, "已核")
         ws.insert_textbox("A6", "校准说明", {"width": 136, "height": 48})
         chart = wb.add_chart({"type": "line"})
         chart.add_series({"name": "读数 (mV)", "categories": "='读数'!$B$2:$B$4",

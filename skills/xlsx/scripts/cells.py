@@ -8,8 +8,8 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 from package_io import RID, relpath, save, target, xml
+from text_runs import X, describe_text, shared_item
 
-X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 MAIN = "xl/workbook.xml"
 
 
@@ -135,9 +135,10 @@ def describe(book, args):
         if info["type"] == "s":
             if strings is None:
                 strings = xml(book, parts["sharedStrings"])
-            info["value"] = "".join(n.text or "" for n in strings[int(info["value"])].iter(X+"t"))
+            info.update(describe_text(shared_item(strings, info["value"])))
         elif info["type"] == "inlineStr":
-            info["value"] = "".join(n.text or "" for n in cell.iter(X+"t"))
+            item = cell.find(X+"is")
+            info.update(describe_text(item) if item is not None else {"value": ""})
         for k, tag in (("bold", "b"), ("italic", "i")):
             prop = font.find(X+tag)
             info[k] = prop is not None and prop.get("val", "1") not in ("0", "false")
