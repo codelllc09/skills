@@ -118,19 +118,42 @@ def check_ranges(root, values):
                 raise ValueError(f"{key}: cannot edit inside shared formula range {group.get('ref')}")
 
 
-def local_validation(book, part, root, sheets, values):
+def other_formulas(stream):
+    """Scan references on other sheets one row at a time."""
+    for _, row in ET.iterparse(stream, tag=X+"row", events=("end",), resolve_entities=False, no_network=True):
+        yield from row.iter(X+"f")
+        row.clear()
+        while row.getprevious() is not None:
+            del row.getparent()[0]
+
+
+def local_validation(book, name, root, sheets, values):
     # Direct chart references still need fresh points even if no formula changes.
-    plain = {"[Content_Types].xml", "_rels/.rels", "xl/_rels/workbook.xml.rels", "xl/workbook.xml",
-             "xl/styles.xml", "xl/sharedStrings.xml", "xl/theme/theme1.xml", part,
-             "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"}
-    other = set(book.namelist())-plain-{relpath(part)}
-    charts = chart_parts(book) if other else set()
-    if any(not re.fullmatch(r"xl/drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)", path)
-           for path in other-charts):
+    point = None
+    if len(values) == 1:
+        (key, value), = values.items()
+        if isinstance(value, str):
+            point = (name, *bounds(key)[:2])
+    if len(sheets) > 1 and not point:
         return None, 0
-    count = reusable_formula_count(root, sheets, values)
+    plain = {"[Content_Types].xml", "_rels/.rels", "xl/_rels/workbook.xml.rels", "xl/workbook.xml",
+             "xl/styles.xml", "xl/sharedStrings.xml", "xl/theme/theme1.xml", "xl/calcChain.xml",
+             "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"}
+    for part, _ in sheets.values():
+        plain.update((part, relpath(part)))
+    other = set(book.namelist())-plain
+    charts = chart_parts(book) if other else set()
+    if any(not re.fullmatch(r"xl/(?:drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)"
+                            r"|printerSettings/printerSettings\d+\.bin)", path) for path in other-charts):
+        return None, 0
+    count = reusable_formula_count(root.iter(X+"f"), sheets, name, point)
     if count is None:
         return None, 0
+    for owner, (part, _) in sheets.items():
+        if owner != name:
+            with book.open(part) as stream:
+                if reusable_formula_count(other_formulas(stream), sheets, owner, point) is None:
+                    return None, 0
     check_conversion(book)
     return ("charts" if charts else "local"), count
 
@@ -152,8 +175,8 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
             raise ValueError(f"{name}: protected worksheet")
         check_ranges(root, values)
         local, cached = None, 0
-        if allow_local and len(sheets) == 1:
-            local, cached = local_validation(book, part, root, sheets, values)
+        if allow_local and len(by_sheet) == 1:
+            local, cached = local_validation(book, name, root, sheets, values)
         arrays = {} if local else array_cells(root)
         seen = set()
         count = 0
@@ -165,7 +188,7 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
                 continue
             if key in seen or key in arrays:
                 raise ValueError(f"{name}!{key}: duplicate address or array formula")
-            if cached and cell.get("t") not in ("s", "inlineStr"):
+            if (cached or len(sheets) > 1) and cell.get("t") not in ("s", "inlineStr"):
                 local = None
             if cell.get("t") == "s":
                 if strings is None:

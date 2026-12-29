@@ -4,6 +4,7 @@ import re
 
 from lxml import etree as ET
 from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
+from openpyxl.formula.translate import Translator, TranslatorError
 
 from format_checks import X, bounds
 from package_io import TYPES, relpath, target, xml
@@ -32,7 +33,7 @@ EXPLICIT_INPUTS = frozenset("ABS AND AVERAGE COUNT COUNTA COUNTBLANK FALSE IF IF
                             "ISNUMBER ISTEXT LEN MAX MIN NOT OR ROUND ROUNDDOWN ROUNDUP SUM TRUE".split())
 
 
-def expression(value, sheets, *, exclude=None):
+def expression(value, sheets, *, owner=None, exclude=None, delta=None):
     if not isinstance(value, str) or not value.startswith("=") or not 1 < len(value) <= 8193:
         raise ValueError("supply an ordinary formula starting with =")
     try:
@@ -56,8 +57,13 @@ def expression(value, sheets, *, exclude=None):
                 if not re.fullmatch(r"\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}(:\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})?", ref):
                     raise ValueError("expected a local A1 reference")
                 left, top, right, bottom = bounds(ref)
-                if exclude and left <= exclude[0] <= right and top <= exclude[1] <= bottom:
-                    raise ValueError("edited cell is a formula input")
+                if delta:
+                    # From a top-left leader, relative references only move down
+                    # and right. The opposite corner bounds all followers.
+                    _, _, right, bottom = bounds(Translator.translate_range(ref, *delta))
+                if exclude and (name if sep else owner) == exclude[0]:
+                    if left <= exclude[1] <= right and top <= exclude[2] <= bottom:
+                        raise ValueError("edited cell is a formula input")
             elif token.subtype == "NUMBER" and not isfinite(float(text)):
                 raise ValueError("invalid numeric literal")
             elif token.subtype not in ("NUMBER", "LOGICAL", "TEXT"):
@@ -96,26 +102,42 @@ def expression(value, sheets, *, exclude=None):
     return value[1:]
 
 
-def reusable_formula_count(root, sheets, values):
-    """Count cached ordinary formulas independent of one text correction."""
-    if root.find(".//"+X+"f") is None:
-        return 0
-    if len(values) != 1:
-        return None
-    (key, value), = values.items()
-    if not isinstance(value, str):
-        return None
-    point = bounds(key)[:2]
-    for count, node in enumerate(root.iter(X+"f"), 1):
+def reusable_formula_count(nodes, sheets, owner, exclude):
+    """Return None if a cached formula might depend on the edited cell."""
+    groups = {}
+    count = 0
+    for count, node in enumerate(nodes, 1):
         cell = node.getparent()
         kind = cell.get("t", "n")
         cache = cell.find(X+"v")
-        if (node.get("t", "normal") != "normal" or set(node.attrib)-{"t"} or cell.get("cm") or cell.get("vm")
+        if (not exclude or cell.get("cm") or cell.get("vm")
                 or kind not in ("n", "str", "b") or cache is None or (not cache.text and kind != "str")):
             return None
+        delta = None
+        if node.get("t") == "shared":
+            group = node.get("si", "")
+            if not group.isdecimal() or set(node.attrib)-{"t", "si", "ref"}:
+                return None
+            x, y, _, _ = bounds(cell.get("r", ""))
+            if not node.text:
+                if group not in groups or "ref" in node.attrib:
+                    return None
+                left, top, right, bottom = groups[group]
+                if not (left <= x <= right and top <= y <= bottom):
+                    return None
+                continue
+            if group in groups or not node.get("ref"):
+                return None
+            groups[group] = bounds(node.get("ref"))
+            left, top, right, bottom = groups[group]
+            if (x, y) != (left, top):
+                return None
+            delta = (bottom-top, right-left)
+        elif node.get("t", "normal") != "normal" or set(node.attrib)-{"t"}:
+            return None
         try:
-            expression("="+(node.text or ""), sheets, exclude=point)
-        except ValueError:
+            expression("="+(node.text or ""), sheets, owner=owner, exclude=exclude, delta=delta)
+        except (ValueError, TranslatorError):
             return None
     return count
 

@@ -31,7 +31,7 @@ cells=("${py[@]}" "$S/scripts/cells.py")
 - `cells.py` 用格址读值、公式和直接格式，改字重、斜体、字号、字体色或填色。用列字母读写列宽。自动回读目标，保留公式缓存。条件格式及富文本显示另查。
 - 新建、格式和可编辑图表用 XlsxWriter。大表可用 `constant_memory` 逐行写，先确认不需回写、合并或 Excel 表格。
 - 有表头的 CSV / TSV 用 [`import_data.py`](references/workflows.md#导入清单)，默认按文本保留，点名数值列。
-- 改已有常量用 `workbook.py edit`，简单单表自动跳过重算。修普通公式或补模板用 [`workbook.py formula`](references/workflows.md#局部修公式)。勿用 openpyxl 回存值版。旧 XLS 先转换副本。见[建表、编辑和导入](references/workflows.md)。
+- 改已有常量用 `workbook.py edit`。仅改一处文字时自动排查跨表和共享公式引用。修普通公式或补模板用 [`workbook.py formula`](references/workflows.md#局部修公式)。勿用 openpyxl 回存值版。旧 XLS 先转换副本。见[建表、编辑和导入](references/workflows.md)。
 - 输入格标单位，公式用引用、英文函数名和逗号参数。确认相对与绝对地址、空值、日期基准和零分母。金额与百分比保留数值类型。
 
 ## 完整验收
