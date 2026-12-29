@@ -163,6 +163,108 @@ def caches(folder):
         assert report["unchecked_spills"] == ["D3", "F3", "F4"] and report["checked_spills"] == 0
 
 
+def resize(folder):
+    src, data = folder/"filter.xlsx", folder/"edits.json"
+    fixture(src)
+    original = src.read_bytes()
+    current = src
+    cases = [
+        ({"收样!B4": 1}, [11, 17, 23, 29, 37]),
+        ({"收样!B3": 0, "收样!B6": 0}, [17, 23, 37]),
+        ({f"收样!B{i}": 0 for i in range(3, 9)}, []),
+        ({"收样!B5": 1, "收样!B7": 1}, [23, 31]),
+    ]
+    for i, (change, expected) in enumerate(cases):
+        data.write_text(json.dumps(change))
+        dst = folder/f"stage-{i}.xlsx"
+        (row,), = cli("workbook.py", "edit", current, data, dst, local=True)
+        assert row["validation"] == "spills" and row["checked_spills"] == 3
+        ref = "D3" if not expected else "D3:D"+str(2+len(expected))
+        assert row["resized"] == {"D3": ref}
+        before, after = only_sheet(current, dst)
+        assert [f.text for f in before.iter("{*}f")] == [f.text for f in after.iter("{*}f")]
+        assert after.find(".//{*}c[@r='D3']/{*}f").get("ref") == ref
+        assert after.find(".//{*}c[@r='D3']").get("cm") == "1"
+        assert after.findtext(".//{*}c[@r='F3']/{*}v") == str(sum(expected))
+        assert after.findtext(".//{*}c[@r='F4']/{*}v") == str(len(expected) or 1)
+        for n, result in enumerate(expected or [""], 3):
+            assert after.findtext(f".//{{*}}c[@r='D{n}']/{{*}}v") == str(result)
+        for n in range(3+(len(expected) or 1), 9):
+            assert after.find(f".//{{*}}c[@r='D{n}']") is None
+        cli("validate.py", dst, "--final", local=True)
+        current = dst
+    assert original == src.read_bytes()
+    matrix_file, out = folder/"lots.xlsx", folder/"filtered.xlsx"
+    matrix(matrix_file)
+    data.write_text(json.dumps({"复验!C4": 1, "复验!C7": 1, "复验!B4": 13}))
+    (report,), = cli("workbook.py", "edit", matrix_file, data, out, local=True)
+    assert report["resized"] == {"E3": "E3:F8", "L3": "L3:L6"}
+    _, after = only_sheet(matrix_file, out)
+    assert after.find(".//{*}c[@r='L7']") is None
+    for key, value in {"E4": "0012345678901234501", "E8": "0012345678901234505", "H3": 86,
+                       "I3": 6, "J3": 2, "K3": 6, "M7": 13, "M8": -4, "O5": 16}.items():
+        node = after.find(f".//{{*}}c[@r='{key}']")
+        assert node.findtext("{*}v") == str(value)
+        if isinstance(value, str):
+            assert node.get("t") == "str"
+    cli("workbook.py", "check", out, local=True)
+    trials = [{"set": {"收样!B4": 1}, "expect": {"收样!D7": 37, "收样!F3": 117, "收样!F4": 5}},
+              {"set": {"收样!B3": 0}, "expect": {"收样!D6": None, "收样!F3": 89, "收样!F4": 3}},
+              {"set": cases[2][0], "expect": {"收样!D3": "", "收样!F3": 0, "收样!F4": 1}}]
+    data.write_text(json.dumps(trials))
+    results, = cli("workbook.py", "trial", src, data, local=True)
+    assert len(results) == 3 and all(r["passed"] for r in results)
+    assert original == src.read_bytes()
+
+
+def guard_edits(folder):
+    src, data, bad = folder/"filter.xlsx", folder/"data.json", folder/"bad.xlsx"
+    fixture(src)
+    data.write_text(json.dumps({"收样!B4": 1}))
+
+    def extend(root, *, value=None):
+        row = root.find(".//{*}row[@r='7']")
+        cell = ET.SubElement(row, row[0].tag, r="D7", s="0")
+        if value is not None:
+            ET.SubElement(cell, cell.tag[:-1]+"v").text = str(value)
+
+    for i, (error, action) in enumerate((
+        ("D7: dynamic spill blocked", lambda t: extend(t, value=0)),
+        ("D5: stale", lambda t: setattr(t.find(".//{*}c[@r='D5']/{*}v"), "text", "777")),
+        ("F3: stale", lambda t: setattr(t.find(".//{*}c[@r='F3']/{*}v"), "text", "99")),
+        ("dynamic array", lambda t: setattr(t.find(".//{*}c[@r='D3']/{*}f"), "text", "OTHER(A3:A8)")),
+        ("dynamic cell metadata", lambda t: t.find(".//{*}c[@r='D5']").set("vm", "1")),
+    )):
+        other = folder/f"other-{i}.xlsx"
+        alter(src, other, PART, action)
+        before = other.read_bytes()
+        rejected(error, "workbook.py", "edit", other, data, bad)
+        assert before == other.read_bytes()
+    blank, result, shrunk = folder/"blank.xlsx", folder/"full.xlsx", folder/"shrunk.xlsx"
+    alter(src, blank, PART, extend)
+    cli("workbook.py", "edit", blank, data, result, local=True)
+    data.write_text(json.dumps({"收样!B4": 0}))
+    cli("workbook.py", "edit", result, data, shrunk, local=True)
+    with ZipFile(shrunk) as book:
+        node = ET.fromstring(book.read(PART)).find(".//{*}c[@r='D7']")
+        assert node.get("s") == "0" and len(node) == 0
+    for i, extra in enumerate(("merged", "mixed", "outside")):
+        other = folder/(extra+".xlsx")
+        with xlsxwriter.Workbook(other) as book:
+            sheet = book.add_worksheet("收样")
+            sheet.write("A1", 2)
+            sheet.write_dynamic_array_formula("B1:B2", "=SEQUENCE(A1)", None, 1)
+            sheet.write("B2", 2)
+            if i == 0:
+                sheet.merge_range("B3:C3", "")
+            if i == 1:
+                sheet.write_formula("C3", "=SUM(B1:B2)", None, 3)
+        data.write_text(json.dumps({"收样!A1": 3}))
+        rejected(("blocked", "mixed", "outside")[i], "workbook.py", "edit", other, data, bad)
+    data.write_text(json.dumps({"收样!B4": 0.5}))
+    rejected("dynamic array", "workbook.py", "edit", src, data, bad)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as temp:
-        {"structure": structure, "labels": labels, "caches": caches}[sys.argv[1]](Path(temp))
+        {"structure": structure, "labels": labels, "caches": caches, "resize": resize, "guard_edits": guard_edits}[sys.argv[1]](Path(temp))

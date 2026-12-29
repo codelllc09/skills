@@ -21,6 +21,8 @@ from format_checks import X, array_cells, bounds
 from formulas import drop_chain, fill_blanks, repair_shared, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
 from spills import check_ids, metadata, spill_cells
+from spill_edit import refresh
+from spill_values import inspect_spills
 from table_columns import plan_headers, rename_headers
 from table_refs import sheet_tables
 from text_runs import edit_run, encode_text, shared_item
@@ -134,6 +136,20 @@ def other_formulas(stream):
             del row.getparent()[0]
 
 
+def simple_parts(book, sheets, extras):
+    plain = {"[Content_Types].xml", "_rels/.rels", "xl/_rels/workbook.xml.rels", "xl/workbook.xml",
+             "xl/styles.xml", "xl/sharedStrings.xml", "xl/theme/theme1.xml", "xl/calcChain.xml",
+             "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"}
+    for part, _ in sheets.values():
+        plain.update((part, relpath(part)))
+    other = set(book.namelist())-plain-extras
+    charts = chart_parts(book) if other else set()
+    if any(not re.fullmatch(r"xl/(?:drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)"
+                            r"|printerSettings/printerSettings\d+\.bin)", path) for path in other-charts):
+        return None
+    return charts
+
+
 def local_validation(book, name, root, sheets, values, tables, anchors):
     # Direct chart references still need fresh points even if no formula changes.
     point = None
@@ -143,26 +159,20 @@ def local_validation(book, name, root, sheets, values, tables, anchors):
             point = (name, *bounds(key)[:2])
     if (len(sheets) > 1 or anchors) and not point:
         return None, 0
-    plain = {"[Content_Types].xml", "_rels/.rels", "xl/_rels/workbook.xml.rels", "xl/workbook.xml",
-             "xl/styles.xml", "xl/sharedStrings.xml", "xl/theme/theme1.xml", "xl/calcChain.xml",
-             "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"}
-    for part, _ in sheets.values():
-        plain.update((part, relpath(part)))
+    extras = set()
     for table in tables:
         if (table.root.get("tableType", "worksheet") != "worksheet"
                 or any(True for _ in table.root.iter(X+"calculatedColumnFormula", X+"totalsRowFormula"))):
             return None, 0
-        plain.add(table.path)
-    other = set(book.namelist())-plain
+        extras.add(table.path)
     ids = set()
-    if point and other:
+    if point and (anchors or len(sheets) > 1):
         path, ids = metadata(book)
         if ids:
-            other.discard(path)
+            extras.add(path)
     check_ids(anchors, ids)
-    charts = chart_parts(book) if other else set()
-    if any(not re.fullmatch(r"xl/(?:drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)"
-                            r"|printerSettings/printerSettings\d+\.bin)", path) for path in other-charts):
+    charts = simple_parts(book, sheets, extras)
+    if charts is None:
         return None, 0
     count = reusable_formula_count(root.iter(X+"f"), sheets, name, point, anchors)
     if count is None:
@@ -208,7 +218,7 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
         local, cached = None, 0
         if allow_local and len(by_sheet) == 1:
             local, cached = local_validation(book, name, root, sheets, values, tables, anchors)
-        arrays = {} if local else array_cells(root)
+        arrays = {} if local or anchors else array_cells(root)
         seen = set()
         count = 0
         for count, cell in enumerate(root.iter(X+"c"), 1):
@@ -246,10 +256,21 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
             if not (formulas and fill_missing):
                 raise ValueError(f"{name}: edit existing cells only, missing {sorted(missing)}")
             fill_blanks(root, missing, sheets)
+        if anchors and not local:
+            path, ids = metadata(book)
+            check_ids(anchors, ids)
+            if formulas or len(sheets) != 1 or simple_parts(book, sheets, {path}) is None:
+                raise ValueError("complex dynamic workbook needs the original spreadsheet engine")
+            check_conversion(book)
+            resized = refresh(book, part, root, anchors, spilled, values)
+            local, cached = "spills", len(anchors)
+            count = sum(1 for _ in root.iter(X+"c"))
         parts[part] = root
         if local:
             summary = [dict(sheet=name, state=state, cells=count, formulas=cached, missing=0, errors=0,
                             examples=[], validation=local, changed=sorted(seen))]
+            if local == "spills":
+                summary[0]["resized"] = resized
     rename_headers(book, sheets, parts, renames)
     return parts, summary
 
@@ -347,13 +368,19 @@ def run(book, args, worksheets, recalc):
             keep = drop_chain(book, parts) if patch or repairing else None
             save(book, draft, parts, keep=keep)
             del parts
-            if local is not None:
-                save_with_charts(draft, args.output, selected=selected)
-                print(json.dumps(local, ensure_ascii=False))
-                return 0
             output = Path(tmp)/"result.xlsx" if testing else args.output
-            with ZipFile(draft) as source:
-                stats = recalc(source, output, args.timeout)
+            if local is not None:
+                if local[0]["validation"] == "spills":
+                    with ZipFile(draft) as source:
+                        report = inspect_spills(source, xml(source, sheets[local[0]["sheet"]][0]))
+                    if report["checked_spills"] != local[0]["formulas"] or report.get("stale_spills"):
+                        raise ValueError("dynamic spill failed round-trip verification")
+                    local[0].update(report)
+                save_with_charts(draft, output, selected=selected)
+                stats = local
+            else:
+                with ZipFile(draft) as source:
+                    stats = recalc(source, output, args.timeout)
             if testing:
                 results.append(dict(case=n, **compare(output, case["expect"], tolerance)))
             else:

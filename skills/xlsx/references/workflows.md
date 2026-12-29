@@ -52,6 +52,13 @@ book.save("draft.xlsx")
 
 限普通 Excel 表和无歧义的列引用。新名须非空且唯一，避免 `[]#'@` 等转义字符。间接寻址、切片器、外接表或复杂语法改用原生引擎。数量等输入仍用 `edit` 或 `trial`，仅在计算副本补全当前行引用。
 
+## 动态数组
+
+- 改无关标题用 `edit`，保留原溢出区。改筛选条件要改源格，别覆盖结果格。
+- `check` 查元数据、范围和缓存。`checked_spills` 是独立验算的首格数。`stale_spills` 报错值或范围变化，`unchecked_spills` 列未验首格，两者最多列 10 个。
+- 单表且全部公式可独立验算时，`edit`、`trial` 支持按整数条件筛选整数或文本（`FILTER`）、单列整数排序去重（`SORT`、`UNIQUE`）、整数序列（`SEQUENCE`）及溢出区的 `SUM`、`COUNT`、`ROWS`、`COLUMNS`。限本表常量和直接引用，见[支持的表达式](../scripts/spill_values.py)。
+- `validation=spills` 表示已回读验算，`resized` 列出变化的结果区。只在模板既有行和范围内伸缩。旧值可疑、有占位、混合公式或未验项时用 Excel 复核，勿用 LibreOffice 的 `recalc` 或 `verify` 代替。
+
 ## 导入清单
 
 `"${py[@]}" "$S/scripts/import_data.py" intake.tsv output.xlsx --number 浓度 --sheet 收样`。适用等列数、有表头的 CSV / TSV。默认 UTF-8，可指定 `--encoding`。仅将 `--number` 点名的列转为数值，可重复指定。编号、时区、公式样式的文字和网址按原文保存。逐行回读，字段超长或数值超过 15 位时报错。
