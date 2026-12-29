@@ -34,6 +34,13 @@ def pages(*args, error=None):
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
+def loaded_modules(*args):
+    result = subprocess.run([sys.executable, "-X", "importtime", SCRIPT, *args],
+                            capture_output=True, text=True, timeout=45)
+    assert result.returncode == 0, result.stderr[-400:]
+    return {line.split("|")[-1].strip().split(".")[0] for line in result.stderr.splitlines()}
+
+
 def render(path, index=0):
     with pdfium.PdfDocument(path) as doc:
         doc.init_forms()
@@ -457,11 +464,7 @@ class Applications(unittest.TestCase):
     def test_one_page_render(self):
         samples.schedule()
         pages("render", "schedule.pdf", "--pages", "25", "one-page", error="invalid range")
-        result = subprocess.run([sys.executable, "-X", "importtime", SCRIPT, "render", "schedule.pdf",
-                                 "one-page", "--pages", "17", "--dpi", "200"],
-                                capture_output=True, text=True, timeout=45)
-        self.assertEqual(result.returncode, 0, result.stderr[-400:])
-        imports = {line.split("|")[-1].strip().split(".")[0] for line in result.stderr.splitlines()}
+        imports = loaded_modules("render", "schedule.pdf", "one-page", "--pages", "17", "--dpi", "200")
         self.assertFalse(imports & {"pypdf", "reportlab", "tesserocr"})
         path, = Path("one-page").iterdir()
         self.assertEqual(path.name, "page-0017.png")
@@ -469,6 +472,17 @@ class Applications(unittest.TestCase):
             self.assertEqual(image.size, (1000, 600))
             red, green, blue = image.convert("RGB").getpixel((636, 357))
             self.assertTrue(red < 10 and 80 < green < 100 and 185 < blue < 205)
+
+    def test_radio_only(self):
+        plan = write("slot.json", {"slot": "/PM"})
+        imports = loaded_modules("fill", "registration.pdf", plan, "slot.pdf")
+        fields = PdfReader("slot.pdf").get_fields()
+        self.assertEqual({n: f["/V"] for n, f in fields.items()},
+                         {"slot": "/PM", "site": "W", "serial": "KEEP-007"})
+        page = render("slot.pdf").convert("L")
+        self.assertGreater(page.getpixel((248, 154)), 150)
+        self.assertLess(page.getpixel((428, 154)), 80)
+        self.assertNotIn("reportlab", imports)
 
     def test_rotate_in_document(self):
         pages("rotate", "handout.pdf", "--pages", "2", "--degrees", "270", "-o", "upright.pdf")

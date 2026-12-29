@@ -11,14 +11,13 @@ from pypdf.generic import (
 )
 from forms import dictionaries, get, inherited, states, visibility_issue
 from placement import entries_by_page, sheet
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont, TTFError
-from reportlab.pdfgen.canvas import Canvas
 
 
 def font_name(path):
     if path is None:
         return "Helvetica"
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont, TTFError
     try:
         pdfmetrics.registerFont(TTFont("Entry", str(Path(path).resolve(strict=True))))
     except TTFError as exc:
@@ -27,6 +26,7 @@ def font_name(path):
 
 
 def put_text(canvas, font, text, rect, align=0, requested=None):
+    from reportlab.pdfbase import pdfmetrics
     x, y, w, h = rect
     if not isinstance(text, str) or any(ord(c) < 32 for c in text):
         raise ValueError("expected single-line text")
@@ -78,6 +78,7 @@ def set_color(canvas, color, fill):
 
 
 def appearance(writer, widget, font, text, align, comb=0):
+    from reportlab.pdfgen.canvas import Canvas
     x, y, right, top = map(float, widget["/Rect"])
     w, h = right-x, top-y
     style = widget.get("/MK", DictionaryObject()).get_object()
@@ -209,6 +210,7 @@ def flatten(writer):
 
 def overlay(writer, items, path):
     """Use cropped, displayed page coordinates, in points from the top left."""
+    from reportlab.pdfgen.canvas import Canvas
     font = font_name(path)
     for number, entries in entries_by_page(writer, items).items():
         page = writer.pages[number-1]
