@@ -16,7 +16,8 @@ from calc_text import CalcText, escaped_results, excel_result
 from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
 from format_checks import array_cells, qualified_shared
-from spills import check_ids, dynamic, metadata, spill_cells
+from spills import dynamic
+from spill_values import inspect_spills
 from table_columns import check_definitions, check_references
 from table_refs import SheetTables, prepare_tables
 from text_runs import decode_text
@@ -101,9 +102,7 @@ def audit(book):
                 stats["invalid_tables"] = str(exc)
         if has_spills:
             try:
-                anchors, _ = spill_cells(xml(book, path))
-                check_ids(anchors, metadata(book)[1])
-                stats["spills"] = len(anchors)
+                stats.update(inspect_spills(book, xml(book, path)))
             except ValueError as exc:
                 stats["invalid_spills"] = str(exc)
         summary.append(stats)
@@ -279,7 +278,7 @@ def main():
         issues = audit_charts(args.source)
         if issues:
             print(json.dumps(dict(charts=issues), ensure_ascii=False))
-        faults = ("errors", "missing", "incompatible_shared", "invalid_tables", "invalid_spills")
+        faults = ("errors", "missing", "incompatible_shared", "invalid_tables", "invalid_spills", "stale_spills")
         if issues or any(row.get(key) for row in stats for key in faults):
             raise SystemExit(1)
 

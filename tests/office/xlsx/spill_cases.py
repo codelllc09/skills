@@ -115,6 +115,54 @@ def labels(folder):
             only_sheet(other, dest)
 
 
+def matrix(path):
+    with xlsxwriter.Workbook(path) as book:
+        book.set_properties({"created": datetime(2026, 1, 1)})
+        sheet = book.add_worksheet("复验")
+        sheet.write("A1", "检测清单")
+        sheet.write_column("A3", [f"00123456789012345{i:02d}" for i in range(6)])
+        sheet.write_column("B3", [13, 0, 18, -4, 33, 13])
+        sheet.write_column("C3", [1, 0, 1, 1, 0, 1])
+        sheet.write_dynamic_array_formula("E3:F6", '=FILTER($A$3:$B$8,$C$3:$C$8>0,"")', None, "0012345678901234500")
+        sheet.write_column("E4", ["0012345678901234502", "0012345678901234503", "0012345678901234505"])
+        sheet.write_column("F3", [13, 18, -4, 13])
+        for col, fn, value in (("H", "SUM", 40), ("I", "ROWS", 4), ("J", "COLUMNS", 2), ("K", "COUNT", 4)):
+            sheet.write_formula(col+"3", "="+fn+"(_xlfn.ANCHORARRAY(E3))", None, value)
+        sheet.write_dynamic_array_formula("L3:L7", "=UNIQUE(B3:B8)", None, 13)
+        sheet.write_column("L4", [0, 18, -4, 33])
+        sheet.write_dynamic_array_formula("M3:M8", "=SORT(B3:B8,1,-1)", None, 33)
+        sheet.write_column("M4", [18, 13, 13, 0, -4])
+        sheet.write_dynamic_array_formula("N3:O5", "=SEQUENCE(3,2,1,3)", None, 1)
+        sheet.write("O3", 4)
+        sheet.write_row("N4", [7, 10])
+        sheet.write_row("N5", [13, 16])
+
+
+def caches(folder):
+    src, simple = folder/"matrix.xlsx", folder/"filter.xlsx"
+    matrix(src)
+    fixture(simple)
+    for path, count in [(src, 8), (simple, 3)]:
+        (report,), = cli("workbook.py", "check", path, local=True)
+        assert report["spills"] == report["checked_spills"] == count
+    for i, (base, key) in enumerate([(simple, "D5"), (simple, "F3"), (simple, "F4"), (src, "E4"),
+                                     (src, "F4"), (src, "J3"), (src, "K3"), (src, "L7"), (src, "M5"), (src, "O4")]):
+        bad = folder/f"stale-{i}.xlsx"
+        change_cell(base, bad, 1, key, lambda c: setattr(c.find("{*}v"), "text", "1" if key == "E4" else "777"))
+        (report,), = cli("workbook.py", "check", bad, local=True, fails=True)
+        assert report["stale_spills"] == [key], report
+    short = folder/"short.xlsx"
+    change_cell(simple, short, 1, "D3", lambda c: c.find("{*}f").set("ref", "D3:D5"))
+    (report,), = cli("workbook.py", "check", short, local=True, fails=True)
+    assert report["stale_spills"] == ["D3"]
+    for i, formula in enumerate(("SUM(A3:A8*B3:B8)", "_xlfn.SEQUENCE(1000000,2)",
+                                 '_xlfn._xlws.FILTER(A3:A8,B3:B8=1.5,"")')):
+        unknown = folder/f"unknown-{i}.xlsx"
+        change_cell(simple, unknown, 1, "D3", lambda c: setattr(c.find("{*}f"), "text", formula))
+        (report,), = cli("workbook.py", "inspect", unknown, local=True)
+        assert report["unchecked_spills"] == ["D3", "F3", "F4"] and report["checked_spills"] == 0
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as temp:
-        {"structure": structure, "labels": labels}[sys.argv[1]](Path(temp))
+        {"structure": structure, "labels": labels, "caches": caches}[sys.argv[1]](Path(temp))
