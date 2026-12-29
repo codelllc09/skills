@@ -2,6 +2,7 @@
 import argparse
 from decimal import Decimal
 from hashlib import sha256
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,10 +20,28 @@ from formula import check_parts, grouped
 from formulas import drop_chain, repair_shared
 from package_io import save
 from scenarios import edit
-from workbook import worksheets
+from workbook import audit, worksheets
 
 
-def prepare(folder):
+def prepare(folder, case="calibration"):
+    if case == "table":
+        from table_cases import fixture
+        src, dst = folder/"table.xlsx", folder/"fixture.xlsx"
+        fixture(src)
+        with ZipFile(src) as z:
+            sheets = {s: (p, state) for p, s, state in worksheets(z)}
+            parts, _ = edit(z, sheets, {"收样!B3": "Qty (pcs)"})
+            save(z, dst, parts)
+        cli("workbook.py", "check", dst, local=True)
+        return dst
+    if case == "spill":
+        from spill_cases import matrix
+        src, dst, data = folder/"matrix.xlsx", folder/"fixture.xlsx", folder/"criteria.json"
+        matrix(src)
+        data.write_text(json.dumps({"复验!C4": 1, "复验!C7": 1, "复验!B4": 13}), encoding="utf-8")
+        (row,), = cli("workbook.py", "edit", src, data, dst, local=True)
+        assert row["resized"] == {"E3": "E3:F8", "L3": "L3:L6"}
+        return dst
     fixtures.calibration(folder, native=True)
     src, patch, book = (folder/(n+".xlsx") for n in ("fixed", "patch", "fixture"))
     # Use the same repair as the CLI. Excel supplies the calculation engine here.
@@ -42,7 +61,36 @@ def prepare(folder):
     return book
 
 
-def verify(path):
+def verify(path, case="calibration"):
+    if case == "spill":
+        with ZipFile(path) as archive:
+            stats, = audit(archive)
+            assert stats["checked_spills"] == stats["spills"] == 8
+            assert not (stats.get("stale_spills") or stats["missing"] or stats["errors"])
+        sheet = load_workbook(path, data_only=True).active
+        assert [sheet[k].value for k in ("B3", "H3", "I3", "J3", "K3", "L7", "M7", "M8", "O5")] == [
+            4, 44, 5, 2, 5, 33, 4, -4, 16]
+        assert sheet["E7"].value == "0012345678901234505" and sheet["E8"].value is None
+        print("FILTER, UNIQUE, SORT, SEQUENCE, four summaries and text IDs OK")
+        return
+    if case == "table":
+        tables = load_workbook(path, data_only=True)
+        sheet, report = tables["收样"], tables["汇总"]
+        table = sheet.tables["Lines"]
+        assert sheet["B3"].value == table.tableColumns[1].name == "Qty (pcs)"
+        assert "Qty (pcs)" in table.tableColumns[3].calculatedColumnFormula.text
+        assert sheet["B3"].comment.text == "含复验件" and sheet.data_validations.count == 1
+        assert sheet["A4"].value == "0012345678901234560"
+        assert [sheet[k].value for k in ("D4", "D8", "D9")] == [30, 16, 111]
+        assert [report[k].value for k in ("B2", "B3", "B4", "B5")] == [111, 15, 15, "Lines[数量]"]
+        model = load_workbook(path)
+        assert "Qty (pcs)" in model["收样"]["D8"].value and "Qty (pcs)" in model["汇总"]["B3"].value
+        with ZipFile(path) as archive:
+            assert not any(r.get("invalid_tables") for r in audit(archive))
+            assert any("按到样日统计" in "".join(ET.fromstring(archive.read(n)).itertext())
+                       for n in archive.namelist() if n.startswith("xl/drawings/drawing") and n.endswith(".xml"))
+        print("Table references, new row, totals, comment, validation and drawing OK")
+        return
     saved = load_workbook(path, data_only=True, rich_text=True)
     ws = saved.active
     assert ws.title == "校准" and ws["A2"].value == "0034567890123456782"
@@ -82,32 +130,34 @@ def verify(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", choices=("calibration", "table", "spill"), default="calibration")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--prepare", type=Path, help="generate inputs in a new directory without starting Excel")
     action.add_argument("--verify", type=Path, help="check the returned XLSX without starting Excel")
     args = parser.parse_args()
     if args.prepare:
         args.prepare.mkdir(mode=0o700)
-        print(sha256(prepare(args.prepare).read_bytes()).hexdigest())
+        print(sha256(prepare(args.prepare, args.case).read_bytes()).hexdigest())
         return 0
     if args.verify:
-        verify(args.verify)
+        verify(args.verify, args.case)
         return 0
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        path = prepare(folder)
+        path = prepare(folder, args.case)
         shell = shutil.which("pwsh") or shutil.which("powershell")
         if sys.platform != "win32" or shell is None:
             print("SKIP: fixture ready, Windows, PowerShell and Excel required")
             return 77
         digest = sha256(path.read_bytes()).hexdigest()
         script = Path(__file__).resolve().with_suffix(".ps1")
-        result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(script), "-Digest", digest],
+        result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(script), "-Digest", digest,
+                                 "-Case", args.case],
                                 cwd=folder, timeout=120)
         if result.returncode:
             return result.returncode
         assert sha256(path.read_bytes()).hexdigest() == digest
-        verify(folder/"roundtrip.xlsx")
+        verify(folder/"roundtrip.xlsx", args.case)
         return 0
 
 

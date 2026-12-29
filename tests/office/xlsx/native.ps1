@@ -1,6 +1,7 @@
 # Run only on a fixture produced by native.py in a private working directory.
 param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$Digest,
+    [ValidateSet("calibration","table","spill")][string]$Case="calibration",
     [ValidatePattern('^XlsxProbe[a-f0-9]{32}$')][string]$Desktop
 )
 $ErrorActionPreference = "Stop"
@@ -18,7 +19,7 @@ if (-not $type) { Write-Output "SKIP: Excel is unavailable"; exit 77 }
 Add-Type -Path (Join-Path $PSScriptRoot "native_desktop.cs")
 if (!$Desktop) {
     $shell = if ($PSVersionTable.PSEdition -eq "Core") { "pwsh.exe" } else { "powershell.exe" }
-    $rc = [ExcelDesktop]::Run((Join-Path $PSHOME $shell), $PSCommandPath, $folder, $Digest)
+    $rc = [ExcelDesktop]::Run((Join-Path $PSHOME $shell), $PSCommandPath, $folder, $Digest, $Case.ToLowerInvariant())
     if (!(Test-Path -LiteralPath $report)) { throw "No result from the isolated desktop" }
     $json = Get-Content -LiteralPath $report -Raw -Encoding UTF8
     Write-Output $json
@@ -60,6 +61,35 @@ function Get-TestExcel {
     throw "Cannot connect to the new Excel window. $lastFailure"
 }
 
+function Set-TestInputs($excel, $workbook, $sheet) {
+    if ($Case -eq "table") {
+        $table = $sheet.ListObjects.Item(1)
+        $result.initial = @($sheet.Range("D8").Value2, $workbook.Worksheets.Item(2).Range("B3").Value2)
+        if ($table.ListColumns.Item(2).Name -ne "Qty (pcs)" -or $result.initial[0] -ne 75 -or
+            $result.initial[1] -ne 9) { throw "Wrong table or totals" }
+        $sheet.Range("B4").Value2 = 6.0
+        $row = $table.ListRows.Add()
+        $row.Range.Item(1,2).Value2 = 2.0
+        $row.Range.Item(1,3).Value2 = 8.0
+    } elseif ($Case -eq "spill") {
+        $result.initial = @($sheet.Range("H3").Value2, $sheet.Range("I3").Value2)
+        if ($result.initial[0] -ne 86 -or $result.initial[1] -ne 6 -or
+            $sheet.Range("E8").Value2 -cne "0012345678901234505") { throw "Wrong initial spill" }
+        $sheet.Range("C3:C8").Value2 = 0.0
+        $excel.CalculateFullRebuild()
+        if ($sheet.Range("E3").Value2 -cne "" -or $null -ne $sheet.Range("E4").Value2 -or
+            $sheet.Range("I3").Value2 -ne 1 -or $sheet.Range("K3").Value2 -ne 0) { throw "Wrong empty spill" }
+        $sheet.Range("C3:C8").Value2 = 1.0
+        $sheet.Range("C7").Value2 = 0.0
+        $sheet.Range("B3").Value2 = 4.0
+    } else {
+        $result.initial = @($sheet.Range("F2").Value2, $sheet.Range("F3").Value2)
+        if ($result.initial[0] -ne 36 -or $result.initial[1] -ne 12) { throw "Initial results differ" }
+        if ($workbook.Worksheets.Item(2).Range("B4").Value2 -ne 18) { throw "Wrong hidden input" }
+        $sheet.Range("C2").Value2 = 3.0
+    }
+}
+
 function Test-RoundTrip($excel) {
     $books = $excel.Workbooks
     $workbook = $null
@@ -78,16 +108,27 @@ function Test-RoundTrip($excel) {
         $workbook = $books.Open($fixture, 0, $true)
         $sheet = $workbook.Worksheets.Item(1)
         $excel.CalculateFullRebuild()
-        $result.initial = @($sheet.Range("F2").Value2, $sheet.Range("F3").Value2)
-        if ($result.initial[0] -ne 36 -or $result.initial[1] -ne 12) { throw "Initial results differ" }
-        if ($workbook.Worksheets.Item(2).Range("B4").Value2 -ne 18) { throw "Wrong hidden input" }
-        $sheet.Range("C2").Value2 = 3.0
+        Set-TestInputs $excel $workbook $sheet
         $excel.CalculateFullRebuild()
         $workbook.SaveCopyAs($saved)
         $workbook.Close($false)
         $workbook = $null
         $workbook = $books.Open($saved, 0, $true)
         $sheet = $workbook.Worksheets.Item(1)
+        if ($Case -eq "table") {
+            $result.reopened = @($sheet.Range("D9").Value2, $workbook.Worksheets.Item(2).Range("B3").Value2)
+            if ($result.reopened[0] -ne 111 -or $result.reopened[1] -ne 15 -or !$sheet.Range("D8").HasFormula) {
+                throw "Table did not extend"
+            }
+            return
+        }
+        if ($Case -eq "spill") {
+            $result.reopened = @($sheet.Range("H3").Value2, $sheet.Range("I3").Value2)
+            if ($result.reopened[0] -ne 44 -or $result.reopened[1] -ne 5 -or !$sheet.Range("E3").HasFormula) {
+                throw "Spill did not update"
+            }
+            return
+        }
         $result.reopened = @($sheet.Range("F2").Value2, $sheet.Range("F3").Value2)
         if ($result.reopened[0] -ne 54 -or $result.reopened[1] -ne 18 -or
             !$sheet.Range("D2").Font.Bold -or $sheet.ChartObjects().Count -ne 1) {
@@ -110,7 +151,7 @@ function Test-RoundTrip($excel) {
     }
 }
 
-$result = [ordered]@{ passed = $false; isolated = $false }
+$result = [ordered]@{ passed = $false; isolated = $false; scenario = $Case }
 try {
     $app = Get-TestExcel
     try { Test-RoundTrip $app } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app) }

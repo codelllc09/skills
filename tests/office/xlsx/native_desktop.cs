@@ -71,7 +71,9 @@ public static class ExcelDesktop {
             throw;
         } finally {CloseHandle(child.thread);}
     }
-    public static int Run(string shell,string script,string folder,string digest) {
+    public static int Run(string shell,string script,string folder,string digest,string scenario) {
+        if (scenario!="calibration" && scenario!="table" && scenario!="spill")
+            throw new ArgumentException("Unknown Excel test case");
         string id="XlsxProbe"+Guid.NewGuid().ToString("N");
         var desk=CreateDesktopW(id,IntPtr.Zero,IntPtr.Zero,0,ReadCreateEnumerateWrite,IntPtr.Zero);
         Check(desk!=IntPtr.Zero);
@@ -83,7 +85,8 @@ public static class ExcelDesktop {
             var mask=Process.GetCurrentProcess().ProcessorAffinity.ToInt64();
             var limits=new JobLimits{flags=KillOnCloseAndLimitAffinity, affinity=(UIntPtr)(mask & -mask)};
             Check(SetInformationJobObject(job,9,ref limits,Marshal.SizeOf(typeof(JobLimits))));
-            string args="-NoProfile -NonInteractive -STA -File \""+script+"\" -Digest "+digest+" -Desktop "+id;
+            string args="-NoProfile -NonInteractive -STA -File \""+script+"\" -Digest "+digest+
+                        " -Case "+scenario+" -Desktop "+id;
             worker=Start(shell,args,id,folder,job).process;
             if(WaitForSingleObject(worker,70000)!=0) throw new TimeoutException("Test worker timeout");
             int result;
