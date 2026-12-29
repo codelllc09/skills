@@ -1,4 +1,6 @@
 """Inspect the editable report and a caller-supplied design in independent packages."""
+from copy import deepcopy
+import json
 import os
 from pathlib import Path
 from shutil import copyfile, which
@@ -109,6 +111,30 @@ def check_brand(path):
             assert slide.findall(".//{*}tc")[-1].find(".//{*}pPr").get("algn") == "ctr"
 
 
+def check_borders(path, other):
+    deck = Presentation(path)
+    table, = [s.table for s in deck.slides[0].shapes if s.has_table]
+    # A single shared line may be stored once, twice, or on the next row only.
+    head = table.cell(0, 0)._tc.find("{*}tcPr/{*}lnB")
+    body = table.cell(1, 0)._tc.find("{*}tcPr/{*}lnT")
+    duplicate = deepcopy(head)
+    duplicate.tag = body.tag
+    body.getparent().replace(body, duplicate)
+    deck.save(other)
+    cli("roundtrip", path, other)
+    head.getparent().remove(head)
+    deck.save(other)
+    cli("roundtrip", path, other)
+    for width in ("19050", None):
+        if width is None:
+            duplicate.getparent().remove(duplicate)
+        else:
+            duplicate.set("w", width)
+        deck.save(other)
+        result = json.loads(cli("roundtrip", path, other, fails=True))
+        assert result["changes"] == [[1, "table_borders"]], result
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         tmp = Path(directory)
@@ -119,3 +145,4 @@ if __name__ == "__main__":
             path = tmp/(stem+".pptx")
             cli("validate", path, "--final", *schemas)
             (check_default if stem in ("report", "numbers", "labels") else check_brand)(path)
+        check_borders(tmp/"report.pptx", tmp/"different.pptx")

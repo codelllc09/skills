@@ -72,6 +72,40 @@ def chart_sources(chart):
         yield ref.getparent().tag, kind, address
 
 
+def signature(node, time_ids=None):
+    """Keep ordering and targets, ignoring prefixes, indentation and attribute order."""
+    attrs = dict(node.attrib)
+    if time_ids is not None:
+        # Node numbers are local to this timeline. References must still point
+        # to the same position after a consistent renumbering.
+        key = {P+"cTn": "id", P+"tn": "val"}.get(node.tag)
+        if key and attrs.get(key) in time_ids:
+            attrs[key] = time_ids[attrs[key]]
+    return (node.tag, tuple(sorted(attrs.items())), (node.text or "").strip(),
+            tuple(signature(child, time_ids) for child in node if isinstance(child.tag, str)))
+
+
+def timeline(root):
+    timing = root.find(P+"timing")
+    if timing is not None:
+        ids = {t.get("id"): i for i, t in enumerate(timing.iter(P+"cTn")) if t.get("id")}
+        return signature(timing, ids)
+
+
+def table_borders(table):
+    """Desktop saves can write a shared edge to both adjacent cells."""
+    edges = set()
+    for row, tr in enumerate(table.findall(A+"tr")):
+        for col, tc in enumerate(tr.findall(A+"tc")):
+            for side in "LRTB":
+                line = tc.find(A+"tcPr/"+A+"ln"+side)
+                if line is None or line.find(A+"noFill") is not None:
+                    continue
+                edge = ("h" if side in "TB" else "v", row+(side == "B"), col+(side == "R"))
+                edges.add((edge, signature(line)[1:]))
+    return edges
+
+
 def snapshot(path):
     deck = Presentation(path)
     groups, _ = sections(deck._element)
@@ -84,10 +118,17 @@ def snapshot(path):
     pages, review = [], []
     charts, books, notes_parts = {}, {}, {}
     order = {s.part: n for n, s in enumerate(deck.slides, 1)}
+    layouts = {layout.part: (i, j) for i, master in enumerate(deck.slide_masters)
+               for j, layout in enumerate(master.slide_layouts)}
     for n, slide in enumerate(deck.slides, 1):
         page = dict(id=slide.slide_id, hidden=slide.element.get("show") in ("false", "0", "off"),
                     objects=[describe(s) for s in slide.shapes], notes=None,
+                    layout=layouts.get(slide.slide_layout.part), animations=timeline(slide.element),
+                    transitions=[signature(t) for t in slide.element.findall(P+"transition")],
+                    table_borders=[table_borders(t) for t in slide.element.iter(A+"tbl")],
                     charts=[], chart_sources=[], workbooks=[], images=[])
+        if page["layout"] is None:
+            review.append((n, "layout outside slide masters"))
         parts = [slide]
         if slide.has_notes_slide:
             notes = slide.notes_slide

@@ -6,15 +6,17 @@ from uuid import UUID
 from lxml import etree as ET
 from PIL import Image
 from pptx import Presentation
+from pptx.dml.color import RGBColor
 from pptx.enum.shapes import PROG_ID
 from pptx.opc.constants import CONTENT_TYPE as CT, RELATIONSHIP_TYPE as RT
 from pptx.opc.package import Part
 from pptx.opc.packuri import PackURI
 from pptx.oxml.ns import qn
-from pptx.util import Inches
+from pptx.util import Inches, Pt
 
 from fixture import defense
 
+P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
@@ -136,3 +138,87 @@ def objects(folder):
     page = deck.slides.add_slide(deck.slide_layouts[6])
     page.shapes.add_ole_object(str(folder/"source.pptx"), PROG_ID.PPTX, Inches(1), Inches(1))
     deck.save(folder/"objects.pptx")
+
+
+def appendix_master(deck, slide):
+    """Use a second master containing just a blank layout and a separate theme."""
+    master = deck.slide_master.part
+    layout = deck.slide_layouts[6].part
+    theme = master.part_related_by(RT.THEME)
+
+    def copy(part, dest):
+        return type(part).load(PackURI("/ppt/"+dest), part.content_type, part.package, part.blob)
+
+    second = copy(master, "slideMasters/slideMaster2.xml")
+    blank = copy(layout, "slideLayouts/slideLayout12.xml")
+    second._element.find(P+"cSld").set("name", "附录")
+    blank._element.find(P+"cSld").set("name", "附录空白页")
+    second.relate_to(copy(theme, "theme/theme3.xml"), RT.THEME)
+    blank.relate_to(second, RT.SLIDE_MASTER)
+    refs = second._element.sldLayoutIdLst
+    refs.clear()
+    ET.SubElement(refs, P+"sldLayoutId", id="2147483661").set(qn("r:id"), second.relate_to(blank, RT.SLIDE_LAYOUT))
+    ref = ET.SubElement(deck._element.sldMasterIdLst, P+"sldMasterId", id="2147483660")
+    ref.set(qn("r:id"), deck.part.relate_to(second, RT.SLIDE_MASTER))
+    slide.part.drop_rel(next(r.rId for r in slide.part.rels.values() if r.reltype == RT.SLIDE_LAYOUT))
+    slide.part.relate_to(blank, RT.SLIDE_LAYOUT)
+
+
+def fade(slide, target):
+    """On click, fade in the text box. The slide also advances after six seconds."""
+    xml = f"""<p:timing xmlns:p="{P[1:-1]}">
+    <p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot">
+      <p:childTnLst><p:seq concurrent="1" nextAc="seek">
+        <p:cTn id="2" dur="indefinite" nodeType="mainSeq">
+          <p:childTnLst><p:par><p:cTn id="3" fill="hold">
+            <p:stCondLst><p:cond delay="indefinite"/></p:stCondLst>
+            <p:childTnLst><p:par><p:cTn id="4" fill="hold">
+              <p:stCondLst><p:cond delay="0"/></p:stCondLst>
+              <p:childTnLst><p:par><p:cTn id="5" presetID="10" presetClass="entr" presetSubtype="0" fill="hold" grpId="0" nodeType="clickEffect">
+                <p:stCondLst><p:cond delay="0"/></p:stCondLst>
+                <p:childTnLst>
+                  <p:set><p:cBhvr><p:cTn id="6" dur="1" fill="hold">
+                    <p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>
+                    <p:tgtEl><p:spTgt spid="{target}"/></p:tgtEl>
+                    <p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst>
+                  </p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>
+                  <p:animEffect transition="in" filter="fade"><p:cBhvr>
+                    <p:cTn id="7" dur="500"/><p:tgtEl><p:spTgt spid="{target}"/></p:tgtEl>
+                  </p:cBhvr></p:animEffect>
+                </p:childTnLst>
+              </p:cTn></p:par></p:childTnLst>
+            </p:cTn></p:par></p:childTnLst>
+          </p:cTn></p:par></p:childTnLst>
+        </p:cTn>
+        <p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst>
+        <p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst>
+      </p:seq></p:childTnLst>
+    </p:cTn></p:par></p:tnLst>
+    <p:bldLst><p:bldP spid="{target}" grpId="0"/></p:bldLst></p:timing>"""
+    advance = ET.SubElement(slide.element, P+"transition", spd="med", advTm="6000")
+    ET.SubElement(advance, P+"fade")
+    slide.element.append(ET.fromstring(xml))
+
+
+def navigation(path):
+    deck = Presentation()
+    pages = [deck.slides.add_slide(deck.slide_layouts[6]) for _ in range(3)]
+    for i, (slide, heading, body, link) in enumerate(zip(pages,
+            ("配送时间", "四月比三月快了 7.2 小时", "统计口径"),
+            ("三月至四月", "平均配送时间从 2.8 天降至 2.5 天。", "按签收月份汇总，使用模拟数据。"),
+            ("查看结果", "查看统计口径", "返回首页"), strict=True)):
+        for j, (line, size, y) in enumerate(((heading, 33, 1), (body, 21, 2.4), (link, 16, 5.5))):
+            box = slide.shapes.add_textbox(Inches(.75), Inches(y), Inches(8.5), Inches(.85))
+            run = box.text_frame.paragraphs[0].add_run()
+            run.text = line
+            run.font.name = "Microsoft YaHei"
+            run.font.size = Pt(size)
+            run.font.bold = j == 0
+            run.font.underline = j == 2
+            run.font.color.rgb = RGBColor.from_string("171717" if not j else "585858")
+            if j == 2:
+                box.click_action.target_slide = pages[(i+1) % 3]
+        slide.notes_slide.notes_text_frame.text = heading
+    fade(pages[1], pages[1].shapes[1].shape_id)
+    appendix_master(deck, pages[2])
+    deck.save(path)

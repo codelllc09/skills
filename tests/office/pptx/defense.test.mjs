@@ -25,3 +25,5 @@ test("pptx local edits, complex objects, picture inheritance and section order",
 	t => suite(t, "round2.py"));
 test("pptx default report retains zeroes, three rules, neutral text and editable charts",
 	t => suite(t, "styles.py"));
+test("pptx slide jumps, master bindings, timings and transitions survive reordering",
+	t => suite(t, "navigation.py"));

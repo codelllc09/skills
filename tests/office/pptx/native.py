@@ -13,12 +13,12 @@ from lxml import etree as ET
 from pptx import Presentation
 
 from edit import batch, cli, copy_result, local
-from samples import P14, pictures, sections, structured
+from samples import P14, navigation, pictures, sections, structured
 from styles import generate, install
 
 PAGES = {"a-generated": 1, "original": 3, "title": 3, "chart": 4, "mixed": 2, "picture": 1,
          "multi": 4, "section": 4, "reverse": 3, "select": 2, "negative": 3, "repaired": 4,
-         "numbers": 1, "report": 1, "labels": 1}
+         "numbers": 1, "report": 1, "labels": 1, "motion": 3, "motion-copy": 4}
 
 MULTI = """
 const Deck = require('pptxgenjs');
@@ -57,6 +57,8 @@ def prepare(out, tmp):
     generate(tmp)
     for name in ("numbers.pptx", "report.pptx", "labels.pptx"):
         copyfile(tmp/name, out/name)
+    navigation(out/"motion.pptx")
+    cli("compose", out/"motion.pptx", out/"motion-copy.pptx", "--slides", "3,1,2,2")
     subprocess.run(["node", "create.cjs", out/"a-generated.pptx"], cwd=tmp, check=True, timeout=60)
     subprocess.run(["node", "-e", MULTI, out/"multi.pptx"], cwd=tmp, check=True, timeout=60)
     sections(tmp)

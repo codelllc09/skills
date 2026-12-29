@@ -88,7 +88,7 @@ def slide_issues(root):
     for key, count in ids.items():
         if count > 1:
             yield ("duplicate shape ID", key)
-    for node in root.iter(P+"spTgt"):
+    for node in root.iter(P+"spTgt", P+"bldP", P+"bldDgm", P+"bldOleChart", P+"bldGraphic"):
         if node.get("spid") not in ids:
             yield ("missing animation target", node.get("spid"))
 
@@ -148,6 +148,7 @@ class Checks:
     def __init__(self):
         self.master_refs = []
         self.slides = []
+        self.jumps = []
         self.start = 1
         self.numbers = {}
 
@@ -179,6 +180,9 @@ class Checks:
             for issue in chart_issues(root):
                 yield (name, *issue)
         if root.tag in (P+"sld", P+"notes"):
+            for node in root.iter(A+"hlinkClick", A+"hlinkHover", A+"hlinkMouseOver"):
+                if node.get("action") == "ppaction://hlinksldjump":
+                    self.jumps.append((name, node.get(RID+"id")))
             self.numbers[name] = {int(n.findtext(A+"t")) for n in root.iter(A+"fld")
                                   if n.get("type", "").lower() == "slidenum"
                                   and (n.findtext(A+"t") or "").isdecimal()}
@@ -213,3 +217,8 @@ class Checks:
                 notes.add(part)
                 if ("slide", slide) not in links.get(part, {}).values():
                     yield (slide, "invalid notes backlink", part)
+        for page, rid in self.jumps:
+            if page in seen or page in notes:
+                kind, target = links.get(page, {}).get(rid, (None, None))
+                if kind != "slide" or target not in seen:
+                    yield (page, "invalid slide jump", rid)

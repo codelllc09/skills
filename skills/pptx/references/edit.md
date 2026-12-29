@@ -73,4 +73,6 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 
 只读、无窗口打开，禁用宏，不请求修复。另存、关闭、重开，检查 `report.json` 中的母版数、分节、页码、隐藏状态及对象数。`-Preview` 含隐藏页，重复导出不一致会保留首张并标记 `unstable`。不据此断言软件未做内部修正。
 
-回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 核对文字、表格、备注、图片、链接位置和目标、图表引用区域及内嵌工作簿。差异或未覆盖对象返回非零。工作簿字节变化也需复查，不能直接判作数据丢失。再对重存稿做结构检查。
+回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 核对文字、表格及显式边线、备注、图片、母版与版式归属、链接、图表引用区域及内嵌工作簿。另比对页内动画和换页标记，播放效果仍需放映确认。
+
+差异或未覆盖对象返回非零。工作簿字节变化需复查，不能直接判作数据丢失。再对重存稿做结构检查。
