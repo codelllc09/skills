@@ -89,6 +89,20 @@ def guards(folder):
     for value in (None, 42, "单价", " ", "A"*256):
         data.write_text(json.dumps({"收样!B3": value}), encoding="utf-8")
         rejected("table header", "workbook.py", "edit", src, data, folder/"bad.xlsx")
+    model = folder/"model.xlsx"
+    fixture(model)
+    cli("workbook.py", "check", model, local=True)
+    for i, (sheet, key, formula) in enumerate(((1, "D4", "[[#This Row],旧列]*[@单价]"),
+                                                (2, "B3", "SUM(Lines[旧列])"),
+                                                (2, "B3", "SUM(Lines[[#Data],[数量]:[旧列]])"))):
+        bad = folder/f"bad-reference-{i}.xlsx"
+        change_cell(model, bad, sheet, key, lambda c: setattr(c.find("{*}f"), "text", formula))
+        stats, = cli("workbook.py", "check", bad, local=True, fails=True)
+        assert key in stats[sheet-1]["invalid_tables"] and "旧列" in str(stats)
+    bad = folder/"stale-template.xlsx"
+    alter(model, bad, TABLE, lambda t: setattr(t.find(".//{*}calculatedColumnFormula"), "text", "[@旧列]*[@单价]"))
+    stats, = cli("workbook.py", "check", bad, local=True, fails=True)
+    assert "Lines[小计]" in stats[0]["invalid_tables"]
 
 
 def preparation(folder):

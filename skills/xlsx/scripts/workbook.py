@@ -16,6 +16,7 @@ from calc_text import CalcText, escaped_results, excel_result
 from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
 from format_checks import array_cells, qualified_shared
+from table_columns import check_definitions, check_references
 from table_refs import SheetTables, prepare_tables
 from text_runs import decode_text
 
@@ -36,13 +37,23 @@ def worksheets(book):
 
 def audit(book):
     summary = []
-    for path, name, state in worksheets(book):
-        stats = dict(sheet=name, state=state, cells=0, formulas=0, missing=0, errors=0, examples=[])
-        tables, parts = None, None
+    sheets = list(worksheets(book))
+    managed, columns, problems = {}, {}, {}
+    for path, _, _ in sheets:
         try:
-            tables = SheetTables(book, path)
+            managed[path] = SheetTables(book, path)
+            for table in managed[path].tables.values():
+                name = table.name.casefold()
+                if name in columns:
+                    raise ValueError(f"duplicate table name: {table.name}")
+                columns[name] = {label.casefold() for label in table.names}
         except ValueError as exc:
-            stats["invalid_tables"] = str(exc)
+            problems[path] = str(exc)
+    for path, name, state in sheets:
+        stats = dict(sheet=name, state=state, cells=0, formulas=0, missing=0, errors=0, examples=[])
+        tables, parts = managed.get(path), None
+        if path in problems:
+            stats["invalid_tables"] = problems[path]
         with book.open(path) as stream:
             for _, cell in ET.iterparse(stream, tag=(X+"c", X+"tableParts"), events=("end",),
                                         resolve_entities=False, no_network=True):
@@ -58,6 +69,11 @@ def audit(book):
                 error = None
                 if formula is not None:
                     stats["formulas"] += 1
+                    if columns and tables and "[" in (formula.text or "") and "invalid_tables" not in stats:
+                        try:
+                            check_references(formula.text, columns, tables.tables.values(), cell.get("r", ""))
+                        except ValueError as exc:
+                            stats["invalid_tables"] = str(exc)
                     if qualified_shared(formula):
                         stats["incompatible_shared"] = stats.get("incompatible_shared", 0)+1
                         error = "sheet-qualified shared formula, see repair-shared"
@@ -76,6 +92,7 @@ def audit(book):
         if tables:
             try:
                 tables.check(book, parts)
+                check_definitions(tables, columns)
             except ValueError as exc:
                 stats["invalid_tables"] = str(exc)
         summary.append(stats)
