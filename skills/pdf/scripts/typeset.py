@@ -355,12 +355,18 @@ def glyph_metrics(font, paths):
     @lru_cache(maxsize=2048)
     def measure(c):
         name = face(c)
+        if name == "Helvetica":
+            # Viewer substitutes can exceed the standard font's reported ascent.
+            # Measure and embed the same face for the ASCII fallback in fit mode.
+            name = "FitLatin"
+            if name not in fonts:
+                import reportlab
+                path = Path(reportlab.__file__).parent/"fonts/Vera.ttf"
+                font_name(path, name)
+                fonts[name] = ImageFont.truetype(str(path), em, layout_engine=ImageFont.Layout.BASIC)
         advance = pdfmetrics.stringWidth(c, name, 1)
         if c.isspace():
             return name, advance, None
-        if name not in fonts:
-            ascent, descent = pdfmetrics.getAscentDescent(name, 1)
-            return name, advance, (0, descent, advance, ascent)
         # Measure ink from the baseline, including overhangs and excluding side bearings.
         mask, (x, y) = fonts[name].getmask2(c, mode="L", anchor="ls")
         bounds = mask.getbbox()

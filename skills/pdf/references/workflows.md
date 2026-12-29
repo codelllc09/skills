@@ -58,7 +58,7 @@ c.save()
 ```
 
 - `layout`、`preview` 和 `overlay` 均从裁切旋转后的可见页左上角量取 `[左,上,右,下]`。叠字保留原页方向。`align` 取 0 左、1 中、2 右，`size` 为磅值。框重叠、越界、字形缺失或文字放不下时调整定位。首次使用字体要看渲染。
-- 静态叠字可重复指定 `--font`。逐字用第一个有字形的字体，如 `--font latin.ttf --font cjk.ttf --font symbols.ttf`。
+- 静态叠字可重复指定 `--font`。逐字用第一个有字形的字体，如 `--font latin.ttf --font cjk.ttf --font symbols.ttf`。`--fit` 的 ASCII 后备字体用随 ReportLab 分发的 Vera。生僻字和特殊符号还要用 `text` 核对，显示正常也可能无法复制。
 - 默认单行，预览和叠字均拒绝重叠框。`overlay --fit` 按字形估算占位，允许框相交，文字仍不可相撞。按输入顺序放置，保留手动换行，必要时缩字、折行或把字宽压至最窄 80%。字号最低 7 pt，指定 `size` 时固定字号。放不下就停止，按报错的页码和页内序号核实位置。
 - 交互表单的 `--font` 重建普通单行字段的显示外观。继续编辑时字形取决于阅读器。`--flatten` 把当前外观写到页面并删除表单控件，保留可编辑原件。
 - 无框表格先用 pdfplumber 裁区域，试 `extract_tables({"vertical_strategy":"text","horizontal_strategy":"text"})`，核对跨页和合计。

@@ -166,6 +166,31 @@ class Applications(unittest.TestCase):
                 self.assertIsNotNone(ink.crop(region).getbbox())
         self.assertIsNone(ImageChops.difference(render("application.pdf"), render("tight.pdf")).getbbox())
 
+    def test_fit_default_font_in_adjacent_rows(self):
+        doc = PdfWriter()
+        for _ in range(3):
+            doc.add_blank_page(120, 60)
+        doc.write("rows.pdf")
+        # Render touching rows separately so pixels painted by both remain detectable.
+        plan = write("rows.json", [
+            dict(page=1, box=[20, 20, 70, 30], text="g12"),
+            dict(page=2, box=[20, 30, 70, 40], text="$25.00"),
+            dict(page=3, box=[10, 10, 17, 31], text="AB", size=10),
+            dict(page=3, box=[30, 10, 41, 20], text="AB", size=10),
+        ])
+        pages("overlay", "rows.pdf", plan, "rows-filled.pdf", "--fit")
+        with pdfium.PdfDocument("rows-filled.pdf") as pdf:
+            top, bottom, fit = [page.render(scale=8).to_pil().convert("L").point([255]*100+[0]*156)
+                                for page in pdf]
+        self.assertLessEqual(top.getbbox()[3], 30*8)
+        self.assertGreaterEqual(bottom.getbbox()[1], 30*8)
+        self.assertIsNone(ImageChops.darker(top, bottom).getbbox())
+        # The first pair wraps, the second fits on one line by horizontal scaling.
+        for region in ((80, 80, 136, 160), (80, 168, 136, 248), (240, 80, 328, 160)):
+            self.assertIsNotNone(fit.crop(region).getbbox())
+        self.assertLessEqual(fit.getbbox()[2], 41*8)
+        self.assertEqual("".join(PdfReader("rows-filled.pdf").pages[2].extract_text().split()), "ABAB")
+
     def test_tight_static_failures(self):
         item = dict(page=1, box=[30, 30, 130, 44], text="Code", align=1)
         for items, message in (([item, item], "overlapping"), ([dict(item, size=6)], "7 pt"),
