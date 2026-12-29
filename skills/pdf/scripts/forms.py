@@ -264,6 +264,20 @@ def snapshot(record):
             tuple((n, widget.get("/AS")) for n, widget in record.widgets))
 
 
+def ensure_field_version(writer, records):
+    """Honor the version of indexed choices and comb fields (ISO 32000-1 tables 228–231)."""
+    minimum = ""
+    for field in records:
+        if field.kind == "/Tx" and field.flags & 16777216:
+            minimum = "1.5"
+            break
+        if field.kind == "/Ch" and (field.flags & 2097152 or "/I" in field.raw):
+            minimum = "1.4"
+    catalog = str(get(writer.root_object, "/Version", "")).removeprefix("/")
+    if max(writer.pdf_header.removeprefix("%PDF-"), catalog) < minimum:
+        writer.pdf_header = "%PDF-"+minimum
+
+
 def shared_appearances(fields, ordinary):
     """The native writer replaces /AP /N by object number, even if shared."""
     refs = {}

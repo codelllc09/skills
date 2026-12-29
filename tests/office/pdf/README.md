@@ -63,6 +63,8 @@
 | P45 · 列表第 1、3 项留空，选第 4 项 | `4ffb081` 误拒定稿 | 两版均保留空行和第 2 项，末行高亮。选择无可见标签的导出码时拒填 |
 | P46 · 四个方向的中文列表多选第 10、12 场 | 未测 | 逐方向核对文字、选中行和编号。三引擎及离线打印各自比较交互版和静态版，整页像素一致 |
 | P47 · P4 改场地后查全部对象 | `471e6fc` 两版留有旧外观，静态稿还留有单选父字段 | 定稿保留有效选项和默认值，清除孤立旧外观。P39 静态稿残留字段从 48 个降到 0，48 页图像及链接不变 |
+| P48 · 低版本表单多选、分格，另填 PDF 1.7 | `e4a6e50` 均写为 1.3 | 可编辑版按[索引和多选](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=453)至少 1.4、[分格](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=451)至少 1.5，保留 1.7。静态稿不因已移除的字段升级 |
+| P49 · 旋转、叠字及合并 PDF 2.0 | `e4a6e50` 前两项降至 1.3，合并丢失[目录版本](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf#page=81) | 两种版本声明均保留 2.0 |
 
 P17–P19 沿用共享回归。`OFFICE_TESSDATA` 需含英文识别数据。另验字段树和注释数组中的空节点不影响有效控件。重叠框非零退出，输出已存在或与输入同路径时保留原字节。
 

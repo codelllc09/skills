@@ -10,8 +10,8 @@ from pathlib import Path
 import re
 
 from forms import (
-    fit_line, get, has_form, index, print_enabled, readback_pages, reconnect, shared_appearances,
-    signature_markers, snapshot, states, verify, visibility_issue, write_native,
+    ensure_field_version, fit_line, get, has_form, index, print_enabled, readback_pages, reconnect,
+    shared_appearances, signature_markers, snapshot, states, verify, visibility_issue, write_native,
 )
 
 
@@ -168,7 +168,7 @@ def fill(args):
                     raise ValueError(message + "; cannot flatten screen-only content")
                 logging.warning("%s; review before printing", message)
 
-    writer = PdfWriter(clone_from=reader)
+    writer = PdfWriter(clone_from=reader, keep_initial_header=True)
     items = index(writer, selected=selected)
     reconnect(writer, items, values)
     for name, i in shared:
@@ -196,6 +196,8 @@ def fill(args):
             custom_fields(writer, items, custom, args.font)
     finally:
         logger.removeHandler(guard)
+    if not args.flatten:
+        ensure_field_version(writer, items.values() if args.final else (items[k] for k in values))
     proof_pages = None
     if args.proof and not final:
         proof_pages = sorted({n-1 for field in available.values() for n in field["pages"]})
@@ -210,7 +212,7 @@ def rotate(args):
              for i in selection(args.pages, len(reader.pages))}
     fields = editable_fields(reader)
     affected = {k: snapshot(row) for k, row in fields.items() if any(n-1 in turns for n, _ in row.widgets)}
-    writer = PdfWriter(clone_from=reader)
+    writer = PdfWriter(clone_from=reader, keep_initial_header=True)
     for i, angle in turns.items():
         writer.pages[i].rotation = angle
 
@@ -234,6 +236,10 @@ def assemble(args):
             raise ValueError("page assembly is for static PDFs; handle form fields separately")
         pages = selection(args.pages, len(reader.pages))
         writer.append(reader, pages=pages)
+        # Appending pages retains the source header, but discards its catalog.
+        version = str(get(reader.root_object, "/Version", ""))
+        if re.fullmatch(r"/[12]\.\d", version):
+            writer.pdf_header = max(writer.pdf_header, "%PDF-"+version[1:])
         count += len(pages)
     if args.rotate:
         for page in writer.pages:
@@ -432,7 +438,7 @@ def document(args):
         reader = read(args.source, editing=True)
         if has_form(reader):
             raise ValueError("use fill for interactive forms")
-        writer = PdfWriter(clone_from=reader)
+        writer = PdfWriter(clone_from=reader, keep_initial_header=True)
         items = read_plan(args.values)
         overlay(writer, items, args.font)
         proof_pages = sorted({item["page"]-1 for item in items}) if args.proof else None

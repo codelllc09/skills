@@ -167,6 +167,36 @@ class Applications(unittest.TestCase):
             self.assertEqual(mark["box"], box)
             check_mark("marks/page-0001.png", original, box)
 
+    def test_form_versions(self):
+        samples.workshops("v13-list.pdf", multiple=True)
+        plan = write("versions.json", {"course": ["TS10", "TS11"]})
+        pages("fill", "v13-list.pdf", plan, "v14.pdf")
+        self.assertEqual(PdfReader("v14.pdf").pdf_header, "%PDF-1.4")
+        pages("fill", "badges.pdf", write("comb.json", {"pin90": "09876"}), "v15.pdf")
+        self.assertEqual(PdfReader("v15.pdf").pdf_header, "%PDF-1.5")
+        pages("fill", "v13-list.pdf", plan, "--flatten", "v13-static.pdf")
+        self.assertEqual(PdfReader("v13-static.pdf").pdf_header, "%PDF-1.3")
+        newer = PdfWriter(clone_from="v13-list.pdf")
+        newer.pdf_header = "%PDF-1.7"
+        newer.write("v17-list.pdf")
+        pages("fill", "v17-list.pdf", plan, "--final", "v17-after.pdf")
+        self.assertEqual(PdfReader("v17-after.pdf").pdf_header, "%PDF-1.7")
+
+    def test_preserve_version(self):
+        writer = PdfWriter(clone_from="application.pdf")
+        writer.pdf_header = "%PDF-2.0"
+        writer.write("v20.pdf")
+        pages("rotate", "v20.pdf", "--pages", "2", "--degrees", "90", "-o", "v20-rotated.pdf")
+        entries = write("v20.json", [dict(page=2, box=[70, 56, 216, 86], text="A")])
+        pages("overlay", "v20.pdf", entries, "v20-overlay.pdf")
+        for path in ("v20-rotated.pdf", "v20-overlay.pdf"):
+            self.assertEqual(PdfReader(path).pdf_header, "%PDF-2.0")
+        writer.pdf_header = "%PDF-1.4"
+        writer.root_object[Key("/Version")] = Key("/2.0")
+        writer.write("override.pdf")
+        pages("assemble", "override.pdf", "application.pdf", "--pages", "2", "-o", "combined.pdf")
+        self.assertEqual(PdfReader("combined.pdf").pdf_header, "%PDF-2.0")
+
     def test_retired_appearances(self):
         for flag, path in (("--final", "finalized.pdf"), ("--flatten", "archived.pdf")):
             with self.subTest(mode=flag):
