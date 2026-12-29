@@ -1,0 +1,363 @@
+"""Challenge an edit plan and compare two independent copies of a deck."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+from lxml import etree as ET
+from pptx import Presentation
+from pptx.dml.color import RGBColor
+from pptx.opc.constants import CONTENT_TYPE as CT
+from pptx.oxml.ns import qn
+from pptx.util import Inches, Pt
+
+from edit import SCRIPTS, batch, cli
+from fixture import defense
+from samples import MC, P, P14, structured
+from templates import fixed
+
+sys.path.insert(0, str(SCRIPTS))
+from roundtrip import compare
+
+
+def rewrite(source, output, part, change):
+    with ZipFile(source) as left, ZipFile(output, "w") as right:
+        for name in left.namelist():
+            data = left.read(name)
+            if name == part:
+                root = ET.fromstring(data)
+                change(root)
+                data = ET.tostring(root)
+            right.writestr(name, data)
+
+
+def check(src, dest, *args, ok=False):
+    result = cli("spot", src, *args, "--verify", dest, fails=not ok)
+    report = result[0] if ok else json.loads(result)
+    assert report["verified"] == ok
+    assert not any(s in str(report) for s in ("私密", "example.org", "季度"))
+    return report
+
+
+def local(tmp):
+    src, good, bad = (tmp/n for n in ("source.pptx", "good.pptx", "bad.pptx"))
+    d = Presentation()
+    for _ in range(2):
+        page = d.slides.add_slide(d.slide_layouts[6])
+        for y, word in ((1, "私密标题"), (3, "私密部门")):
+            box = page.shapes.add_textbox(*map(Inches, [1, y, 6, 1]))
+            box.text = word
+            run = box.text_frame.paragraphs[0].runs[0]
+            run.font.size = Pt(32)
+            run.font.color.rgb = RGBColor.from_string("FFFFFF")
+    d.save(src)
+    original = src.read_bytes()
+    edit = ["--slide", 1, "--shape", 2, "--size", 36]
+    cli("spot", src, *edit, "-o", good)
+    expected, = check(src, good, *edit, ok=True)["details"]
+    assert expected == dict(slide=1, shape=2, layer="slide", paragraph=1, offset=0,
+                            property="size", before=32, after=36, status="expected")
+    args = (src, bad, *edit)
+    part = "ppt/slides/slide1.xml"
+
+    def color(root):
+        root.findall(".//"+qn("a:srgbClr"))[1].set("val", "9B1520")
+
+    rewrite(good, bad, part, color)
+    untouched = bad.read_bytes()
+    report = check(*args)
+    assert report["mismatched_parts"] == [part] and report["review_slides"] == [1]
+    one, two = report["details"]
+    assert one == expected
+    assert two == dict(slide=1, shape=3, layer="slide", paragraph=1, offset=0,
+                       property="color", before="FFFFFF", after="9B1520", status="unexpected")
+    whole = json.loads(cli("roundtrip", src, bad, fails=True))
+    assert whole["changes"] == [[1, "formats"]] and not whole["review"]
+    assert whole["formats"] == [{k: v for k, v in item.items() if k != "status"} for item in (one, two)]
+    assert src.read_bytes() == original and bad.read_bytes() == untouched
+    rewrite(src, bad, part, color)
+    assert [r["status"] for r in check(*args)["details"]] == ["missing", "unexpected"]
+    rewrite(good, bad, part, lambda r: r.find(".//"+qn("a:rPr")).set("sz", "3400"))
+    wrong, = check(*args)["details"]
+    assert (wrong["status"], wrong["expected"], wrong["after"]) == ("wrong", 36, 34)
+
+    def split(root):
+        run = root.find(".//"+qn("a:r"))
+        suffix = deepcopy(run)
+        run.find(qn("a:t")).text = "私密"
+        suffix.find(qn("a:t")).text = "标题"
+        run.addnext(suffix)
+
+    rewrite(good, bad, part, split)
+    assert check(*args, ok=True)["details"] == [expected]
+    assert not compare(good, bad)["changes"]
+    rewrite(good, bad, "ppt/slides/slide2.xml", color)
+    report = check(*args)
+    assert report["other_parts"] == ["ppt/slides/slide2.xml"] and report["review_slides"] == [2]
+    rewrite(good, bad, "ppt/slideMasters/slideMaster1.xml", lambda r: r.find(P+"cSld").set("name", "test"))
+    assert check(*args)["review_deck"]
+
+    # Screening untouched parts must not open them, even if the directory flags one.
+    probe = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+for name in ("pptx", "PIL", "openpyxl", "deck", "validate"):
+    sys.modules[name] = None
+import spot
+read = spot.ZipFile.open
+def limited(self, path, *args, **kwargs):
+    assert path in ("ppt/presentation.xml","ppt/_rels/presentation.xml.rels","ppt/slides/slide1.xml"), path
+    return read(self, path, *args, **kwargs)
+spot.ZipFile.open = limited
+spot.main()
+"""
+    run = subprocess.run([sys.executable, "-c", probe, str(SCRIPTS), src, *map(str, edit), "--verify", bad],
+                         env={**os.environ, "PATH": ""}, capture_output=True, timeout=20)
+    assert run.returncode == 1 and not run.stderr and json.loads(run.stdout)["review_deck"]
+
+
+def selected(tmp):
+    src, saved, bad = tmp/"mix.pptx", tmp/"planned.pptx", tmp/"off.pptx"
+    structured(src)
+    jobs = [
+        ["--slide", "1", "--title", "--size", "28"],
+        ["--slide", "2", "--shape", "2", "--text", "第三季度", "--link", "https://example.org/info"],
+        ["--slide", "2", "--shape", "3", "--cell", "2,2", "--text", "35", "--replace", "36"],
+        ["--slide", "2", "--shape", "5", "--text", "申请截止日", "--italic"],
+        ["--slide", "2", "--notes", "--level", "0", "--color", "123456"],
+    ]
+    batch(src, saved, jobs)
+    plan = ["--batch", saved.with_suffix(".json")]
+    result = check(src, saved, *plan, ok=True)
+    assert result["edits"] == 5 and result["checked_slides"] == [1, 2]
+    assert any(d.get("cell") == [2, 2] and d["property"] == "text" for d in result["details"])
+    assert any(d["layer"] == "notes" and d["property"] == "color" for d in result["details"])
+    assert any(d["shape"] == 5 and d["property"] == "italic" for d in result["details"])
+    assert all(d["status"] == "expected" for d in result["details"])
+    rels = "ppt/slides/_rels/slide2.xml.rels"
+    rewrite(saved, bad, rels, lambda root: root[-1].set("Target", "https://example.org/else"))
+    result = check(src, bad, *plan)
+    assert result["mismatched_parts"] == [rels] and result["review_slides"] == [2]
+    link, = [d for d in result["details"] if d["property"] == "link"]
+    assert link["slide"] == 2 and link["shape"] == 2 and link["status"] == "wrong"
+    cli("spot", saved, "--slide", 2, "--shape", 3, "--cell", "2,1", "--bold", "-o", tmp/"extra.pptx")
+    result = check(src, tmp/"extra.pptx", *plan)
+    entry, = [d for d in result["details"] if d["status"] == "unexpected"]
+    assert entry["cell"] == [2, 1] and entry["property"] == "bold"
+
+
+def reorder(tmp):
+    src, reversed_deck, extra = tmp/"thesis.pptx", tmp/"reversed.pptx", tmp/"added.pptx"
+    defense(src)
+
+    def move(root):
+        ids = root.find(P+"sldIdLst")
+        ids.insert(0, ids[1])
+
+    rewrite(src, reversed_deck, "ppt/presentation.xml", move)
+    result = compare(src, reversed_deck)
+    assert result["changes"] == [["deck", "order"]] and result["moves"] == [[2, 1], [1, 2]]
+    cli("spot", reversed_deck, "--slide", 1, "--shape", 2, "--size", 36, "-o", extra)
+    result = compare(src, extra)
+    assert result["changes"] == [["deck", "order"], [1, "formats"]]
+    assert result["formats"][0]["before"] == 30 and result["formats"][0]["after"] == 36
+    cli("compose", src, tmp/"four.pptx", "--slides", "1,2,2,3")
+    # The dynamic page number on the last slide changes when a copy is inserted.
+    assert compare(src, tmp/"four.pptx")["changes"] == [
+        ["deck", "slides"], [3, "added"], [4, "objects"], [4, "numbers"]]
+    assert compare(tmp/"four.pptx", src)["changes"] == [
+        ["deck", "slides"], [3, "removed"], [3, "objects"], [3, "numbers"]]
+
+
+def inherited(tmp):
+    src, saved = tmp/"inherited.pptx", tmp/"master.pptx"
+    d = Presentation()
+    a, b = [d.slides.add_slide(d.slide_layouts[1]) for _ in range(2)]
+    a.shapes.title.text = b.shapes.title.text = "季度"
+    b.shapes.title.text_frame.paragraphs[0].runs[0].font.size = Pt(29)
+    b.element.set("showMasterSp", "0")
+    label = fixed(a, a.slide_layout, "私密", 90, group=True)
+    run = label.text_frame.paragraphs[0].runs[0]
+    run.font.color.rgb = RGBColor.from_string("282828")
+    style = d.slide_master.element.find(".//"+P+"titleStyle/"+qn("a:lvl1pPr")+"/"+qn("a:defRPr"))
+    style.set("sz", "4400")
+    d.save(src)
+    style.set("sz", "3900")
+    run.font.color.rgb = RGBColor.from_string("980000")
+    d.save(saved)
+    report = compare(src, saved)
+    assert report["changes"] == [[1, "formats"]]
+    assert [(r["layer"], r["before"], r["after"]) for r in report["formats"]] == [
+        ("slide", 44, 39), ("layout", "282828", "980000")]
+    assert "私密" not in str(report)
+    rewrite(src, saved, "ppt/theme/theme1.xml",
+            lambda r: r.find(".//"+qn("a:accent1")+"/"+qn("a:srgbClr")).set("val", "338800"))
+    assert compare(src, saved)["changes"] == [[1, "theme"], [2, "theme"]]
+    bar = fixed(a, a.slide_layout, "", 97)
+    bar.fill.solid()
+    bar.fill.fore_color.rgb = RGBColor.from_string("972D20")
+    d.save(src)
+    bar.element.getparent().remove(bar.element)
+    d.save(saved)
+    result = compare(src, saved)
+    assert result["changes"] == [[1, "formats"]]
+    assert any(f["layer"] == "layout" and f["before"] == "972D20" and f["after"] is None
+               for f in result["formats"])
+
+
+def styles(tmp):
+    src, saved = tmp/"fills.pptx", tmp/"fonts.pptx"
+    d = Presentation()
+    page = d.slides.add_slide(d.slide_layouts[6])
+    box = page.shapes.add_group_shape().shapes.add_textbox(*map(Inches, [1, 1, 6, 1]))
+    box.text = "私密 80"
+    run = box.text_frame.paragraphs[0].runs[0]
+    run.font.name = "Arial"
+    east = ET.SubElement(run._r.get_or_add_rPr(), qn("a:ea"), typeface="SimSun")
+    table = page.shapes.add_table(1, 2, *map(Inches, [1, 3, 6, 1]))
+    cell = table.table.cell(0, 1)
+    cell.text = "中文"
+    for item in (box, cell, page.background):
+        item.fill.solid()
+        item.fill.fore_color.rgb = RGBColor.from_string("FFFFFF")
+    d.save(src)
+    run.font.name = "Times New Roman"
+    east.set("typeface", "SimHei")
+    cell.text_frame.paragraphs[0].runs[0].font.bold = True
+    for item in (box, cell, page.background):
+        item.fill.fore_color.rgb = RGBColor.from_string("666666")
+    d.save(saved)
+    report = compare(src, saved)
+    assert report["changes"] == [[1, "formats"]]
+    assert {(r["shape"], r["property"], r["after"]) for r in report["formats"]} == {
+        (box.shape_id, "ea", "SimHei"), (box.shape_id, "latin", "Times New Roman"),
+        (box.shape_id, "fill", "666666"), (0, "background", "666666"),
+        (table.shape_id, "fill", "666666"), (table.shape_id, "bold", True)}
+    assert all(r["cell"] == (1, 2) for r in report["formats"] if r["shape"] == table.shape_id)
+
+
+def boundaries(tmp):
+    src, saved = tmp/"mixed.pptx", tmp/"boundary.pptx"
+    d = Presentation()
+    shape = d.slides.add_slide(d.slide_layouts[6]).shapes.add_textbox(*map(Inches, [1, 1, 7, 1]))
+    para = shape.text_frame.paragraphs[0]
+    prefix, suffix = para.add_run(), para.add_run()
+    prefix.text, suffix.text = "本季", "预期收入"
+    suffix.font.bold = True
+    d.save(src)
+    prefix.text, suffix.text = "本季预期", "收入"
+    d.save(saved)
+    item, = compare(src, saved)["formats"]
+    assert item["property"] == "bold" and item["offset"] == 2
+    prefix.text, suffix.text = "下一年度", "预期收入"
+    d.save(saved)
+    assert compare(src, saved)["changes"] == [[1, "objects"]]
+    args = ["--slide", 1, "--shape", 2, "--text", "本季", "--replace", "下一年度"]
+    text, = check(src, saved, *args, ok=True)["details"]
+    assert text["property"] == "text" and text["status"] == "expected"
+
+
+def charts(tmp):
+    src, saved = tmp/"original-chart.pptx", tmp/"changed-chart.pptx"
+    defense(src)
+    d = Presentation(src)
+    frame, = [s for s in d.slides[1].shapes if s.has_chart]
+    chart = frame.chart
+    chart.font.size = Pt(22)
+    fill = chart.series[0].format.fill
+    fill.solid()
+    fill.fore_color.rgb = RGBColor.from_string("931413")
+    d.save(saved)
+    report = compare(src, saved)
+    assert report["changes"] == [[2, "formats"]]
+    assert all(r["shape"] == frame.shape_id and r["layer"] == "chart" for r in report["formats"])
+    assert {(r["component"], r["property"], r["after"]) for r in report["formats"]} == {
+        ("chart/plotArea/barChart/ser", "fill", "931413"), ("txPr", "size", 22)}
+
+
+def limit(tmp):
+    src, saved, extra = tmp/"long.pptx", tmp/"large.pptx", tmp/"more.pptx"
+    d = Presentation()
+    page = d.slides.add_slide(d.slide_layouts[6])
+    page.shapes.add_textbox(*map(Inches, [1, 1, 4, 6])).text = "\n".join(["私密"]*54)
+    page.shapes.add_textbox(*map(Inches, [6, 1, 3, 1])).text = "私密"
+    d.save(src)
+    edit = ["--slide", 1, "--shape", 2, "--size", 14]
+    cli("spot", src, *edit, "-o", saved)
+    cli("spot", saved, "--slide", 1, "--shape", 3, "--bold", "-o", extra)
+    report = check(src, extra, *edit)
+    assert report["omitted"] == 5 and len(report["details"]) == 50
+    assert any(r["status"] == "unexpected" and r["shape"] == 3 for r in report["details"])
+    report = compare(src, extra)
+    assert report["omitted"] == 5 and len(report["formats"]) == 50
+
+
+def templates(tmp):
+    src, template, saved = tmp/"page.pptx", tmp/"source.potx", tmp/"new.pptx"
+
+    def as_template(root):
+        item = root.find(".//*[@PartName='/ppt/presentation.xml']")
+        item.set("ContentType", CT.PML_TEMPLATE_MAIN)
+
+    d = Presentation()
+    d.save(src)
+    rewrite(src, template, "[Content_Types].xml", as_template)
+    assert compare(template, src)["review"][0][0] == "deck"
+    slide = d.slides.add_slide(d.slide_layouts[1])
+    slide.shapes.title.text = "季度"
+    d.save(src)
+    rewrite(src, template, "[Content_Types].xml", as_template)
+    assert not compare(template, src)["changes"]
+    edit = ["--slide", 1, "--title", "--size", 31]
+    cli("spot", template, *edit, "-o", saved)
+    check(template, saved, *edit, ok=True)
+    report = json.loads(cli("roundtrip", template, saved, fails=True))
+    assert report["changes"] == [[1, "formats"]] and report["formats"][0]["after"] == 31
+
+
+def compatibility(tmp):
+    src, saved = tmp/"old.pptx", tmp/"branches.pptx"
+    d = Presentation()
+    a, b = [d.slides.add_slide(d.slide_layouts[6]) for _ in range(2)]
+
+    def wrap(page):
+        shape = page.shapes.add_textbox(*map(Inches, [1, 1, 4, 1]))
+        shape.text = "私密"
+        branch = ET.SubElement(shape.element.getparent(), MC+"AlternateContent",
+                               nsmap={"mc": MC[1:-1], "p14": P14[1:-1]})
+        ET.SubElement(branch, MC+"Choice", Requires="p14").append(shape.element)
+        backup = deepcopy(shape.element)
+        ET.SubElement(branch, MC+"Fallback").append(backup)
+        return backup
+
+    first = wrap(a)
+    d.save(src)
+    ids = d._element.find(P+"sldIdLst")
+    ids.insert(0, ids[1])
+    first.find(".//"+qn("a:t")).text += " "
+    wrap(b)
+    d.save(saved)
+    report = compare(src, saved)
+    assert report["changes"] == [["deck", "order"], [1, "alternate_content"], [2, "alternate_content"]]
+    assert report["review_delta"] == dict(both=1, only_before=[], only_after=[(1, "alternate content")])
+    assert "私密" not in str(report)
+    assert compare(saved, src)["review_delta"]["only_before"] == [(2, "alternate content")]
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        local(tmp)
+        selected(tmp)
+        reorder(tmp)
+        inherited(tmp)
+        styles(tmp)
+        boundaries(tmp)
+        charts(tmp)
+        limit(tmp)
+        templates(tmp)
+        compatibility(tmp)

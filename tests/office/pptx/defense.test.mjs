@@ -41,3 +41,5 @@ test("pptx resolves template layers and samples reference styles without old cop
 	t => suite(t, "templates.py"));
 test("pptx checks inherited links, notes, image content, plot types and numeric IDs",
 	t => suite(t, "integrity.py"));
+test("pptx distinguishes planned edits, formatting drift and slide order",
+	t => suite(t, "differences.py"));

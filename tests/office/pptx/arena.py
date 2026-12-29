@@ -146,5 +146,9 @@ if __name__ == "__main__":
             source = fetch(folder, number)
             result = folder/f"{number}.pptx"
             arena(number, source, result)
+            plan = result.with_suffix(".json")
+            report, = cli("spot", source, "--batch", plan, "--verify", result)
+            assert report["verified"] and report["details"]
+            assert all(d["status"] == "expected" for d in report["details"])
             check(number, source, result, fetch(folder, number, reference=True))
             print(f"PPTArena {number} OK", flush=True)

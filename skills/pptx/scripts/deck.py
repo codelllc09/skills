@@ -280,6 +280,16 @@ def render(source, directory, numbers, single=None):
         sheet.save(directory / f"overview-{start//12+1}.png")
 
 
+def read_deck(source):
+    # Presentation() excludes templates, but the package reader supports them.
+    if isinstance(source, (str, Path)) and Path(source).suffix.lower() == ".potx":
+        part = Package.open(source).main_document_part
+        if part.content_type != CT.PML_TEMPLATE_MAIN:
+            raise ValueError("expected a PowerPoint template")
+        return part.presentation
+    return Presentation(source)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -296,14 +306,7 @@ def main():
         parser.error("use --layout with --template and without --slide")
     if (args.template or args.style) and (args.check or args.preview or args.totals):
         parser.error("inspect the template or style separately from checks and previews")
-    if args.source.suffix.lower() == ".potx":
-        # Presentation() excludes templates, but the package reader supports them.
-        part = Package.open(args.source).main_document_part
-        if part.content_type != CT.PML_TEMPLATE_MAIN:
-            parser.error("expected a PowerPoint template")
-        deck = part.presentation
-    else:
-        deck = Presentation(args.source)
+    deck = read_deck(args.source)
     if args.slide is not None and not 1 <= args.slide <= len(deck.slides):
         parser.error("slide out of range")
     width, height = (round(v / Inches(1), 4) for v in (deck.slide_width, deck.slide_height))

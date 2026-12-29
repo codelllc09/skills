@@ -6,14 +6,16 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from lxml import etree as ET
-from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from chart_edit import parse_range
-from deck import describe
-from format_checks import A, C, P, P14, connector_info, partial_content, sections
+from deck import describe, read_deck
+from font_usage import inherited_styles, linked
+from format_checks import A, C, MC, P, P14, connector_info, partial_content, sections, slide_id
+import format_diff
 from package_io import RID
-from template_info import background_image, background_layers, fixed_content, image_ref, visible_shapes
+from template_info import (background, background_image, background_layers, fixed_content,
+                           image_ref, theme_info, visible_shapes)
 
 
 def shapes(group):
@@ -91,8 +93,15 @@ def signature(node, time_ids=None):
         key = {P+"cTn": "id", P+"tn": "val"}.get(node.tag)
         if key and attrs.get(key) in time_ids:
             attrs[key] = time_ids[attrs[key]]
-    return (node.tag, tuple(sorted(attrs.items())), (node.text or "").strip(),
+    text = node.text or ""
+    return (node.tag, tuple(sorted(attrs.items())), text if node.tag == A+"t" else text.strip(),
             tuple(signature(child, time_ids) for child in node if isinstance(child.tag, str)))
+
+
+def alternatives(root):
+    """Keep the markup of both branches without picking a renderer's interpretation."""
+    return [signature(node) for node in root.iter(MC+"AlternateContent")
+            if next(node.iterancestors(MC+"AlternateContent"), None) is None]
 
 
 def timeline(root):
@@ -133,11 +142,11 @@ def inherited(slide, cache, order, n, review):
                 if any(im.part is None or im.linked for im in images):
                     issues.add("missing or linked inherited image")
                 items.append((text, [digest(im) for im in images]))
-            cache[layer.part] = items, links(layer, order, inherited=True), issues
-        items, anchors, issues = cache[layer.part]
+            cache[layer.part] = items, links(layer, order, inherited=True), issues, alternatives(layer.element)
+        items, anchors, issues, branches = cache[layer.part]
         review.extend((n, reason) for reason in issues)
-        if items or anchors:
-            yield layer.element.tag, items, anchors
+        if items or anchors or branches:
+            yield layer.element.tag, items, anchors, branches
     origin, image = background_image(slide, slide.slide_layout)
     if image and (origin != "slide" or slide.element.find(P+"cSld/"+P+"bg/"+P+"bgRef") is not None):
         if image.part is None or image.linked:
@@ -158,23 +167,66 @@ def note_content(notes):
     return frame.text if frame is not None else "", thumbs, extra
 
 
+def formatting(slide, cache):
+    layout = slide.slide_layout
+    master = layout.slide_master
+    defaults = {s.shape_id: list(inherited_styles(s, slide, master))
+                for s in shapes(slide.shapes) if s.has_text_frame}
+    result = format_diff.collect(slide.element, defaults=defaults)
+    for layer in background_layers(slide):
+        if layer.part not in cache:
+            kind = "layout" if layer is layout else "master"
+            cache[layer.part] = format_diff.collect(layer.element, kind)
+        result.update(cache[layer.part])
+    if slide.has_notes_slide:
+        result.update(format_diff.collect(slide.notes_slide.element, "notes"))
+    _, _, bg = background(slide, layout)
+    props = bg.find(P+"bgPr") if bg is not None else None
+    ref = bg.find(P+"bgRef") if bg is not None else None
+    if props is None or props.find(A+"blipFill") is None:
+        fill = ({"background": format_diff.signature(ref)} if ref is not None
+                else format_diff.paint(props, "background"))
+        result["slide", 0, (), 0] = {k: [(0, v)] for k, v in fill.items()}
+    return result
+
+
+def theme(slide, cache):
+    layout = slide.slide_layout
+    result = {}
+    for layer in (layout.slide_master, layout, slide):
+        if layer.part not in cache:
+            role = "theme" if layer is layout.slide_master else "themeOverride"
+            cache[layer.part] = theme_info(linked(layer.part, role))
+        result.update(cache[layer.part])
+    return result
+
+
 def snapshot(path):
-    deck = Presentation(path)
+    deck = read_deck(path)
     groups, _ = sections(deck._element)
+    ids = [slide_id(s) for s in deck._element.findall(P+"sldIdLst/"+P+"sldId")]
+    if None in ids or len(ids) != len(set(ids)):
+        raise ValueError("invalid or duplicate slide ID")
     info = dict(size=(deck.slide_width, deck.slide_height), masters=len(deck.slide_masters),
                 first=int(deck._element.get("firstSlideNum", "1")), sections=[])
     if groups is not None:
         info["sections"] = [(s.get("id").upper(), s.get("name"), len(s.findall(P14+"sldIdLst/"+P14+"sldId")))
                             for s in groups.findall(P14+"section")]
     # Native saves may rename parts. Track sharing by first use, not by file name.
-    pages, review = [], []
+    pages, review = [None] * len(ids), []
     charts, books, notes_parts, layers = {}, {}, {}, {}
-    order = {s.part: n for n, s in enumerate(deck.slides, 1)}
+    formats, themes = {}, {}
+    slides = list(zip(ids, deck.slides, strict=True))
+    order = {s.part: sid for sid, s in slides}
+    if len(order) != len(ids):
+        raise ValueError("duplicate slide part")
     layouts = {layout.part: (i, j) for i, master in enumerate(deck.slide_masters)
                for j, layout in enumerate(master.slide_layouts)}
-    for n, slide in enumerate(deck.slides, 1):
-        page = dict(id=slide.slide_id, hidden=slide.element.get("show") in ("false", "0", "off"),
+    # Give shared parts stable owners even when the presentation order changes.
+    for n, (sid, slide) in sorted(enumerate(slides, 1), key=lambda pair: pair[1][0]):
+        page = dict(id=sid, hidden=slide.element.get("show") in ("false", "0", "off"),
                     objects=[describe(s, connectors=False) for s in slide.shapes], notes=None,
+                    formats=formatting(slide, formats), theme=theme(slide, themes),
                     inherited=list(inherited(slide, layers, order, n, review)),
                     connectors=[(s.shape_id, connector_info(s.element))
                                 for s in shapes(slide.shapes) if s.element.tag == P+"cxnSp"],
@@ -189,8 +241,9 @@ def snapshot(path):
         if slide.has_notes_slide:
             notes = slide.notes_slide
             parts.append(notes)
-            page["notes"] = (notes_parts.setdefault(notes.part, n), note_content(notes))
+            page["notes"] = (notes_parts.setdefault(notes.part, sid), note_content(notes))
         page["links"] = [links(p, order) for p in parts]
+        page["alternate_content"] = {p.element.tag: items for p in parts if (items := alternatives(p.element))}
         page["numbers"] = [[f.findtext(A+"t") for f in p.element.iter(A+"fld")
                             if f.get("type", "").lower() == "slidenum"] for p in parts]
         for owner in parts:
@@ -204,7 +257,9 @@ def snapshot(path):
             if not shape.has_chart:
                 continue
             chart = shape.chart.part
-            page["charts"].append(charts.setdefault(chart, len(charts)))
+            owner = sid, shape.shape_id
+            page["formats"].update(format_diff.chart_fields(chart._element, shape.shape_id))
+            page["charts"].append(charts.setdefault(chart, owner))
             page["chart_sources"].append(list(chart_sources(chart)))
             page["chart_titles"].append(["".join(t.text or "" for t in title.iter(A+"t", C+"v"))
                                          for title in chart._element.iter(C+"title")])
@@ -213,11 +268,11 @@ def snapshot(path):
                 review.append((n, "no embedded workbook"))
             else:
                 if book not in books:
-                    books[book] = (len(books), sha256(book.blob).digest())
+                    books[book] = (owner, sha256(book.blob).digest())
                 page["workbooks"].append(books[book])
         for item in partial_content(slide.element):
             review.append((n, item["kind"]))
-        pages.append(page)
+        pages[n-1] = page
     info["slides"] = len(pages)
     return info, pages, review, len(books)
 
@@ -226,10 +281,36 @@ def compare(original, saved):
     a, left, notes_a, books_a = snapshot(original)
     b, right, notes_b, books_b = snapshot(saved)
     changes = [["deck", key] for key in a if a[key] != b[key]]
-    for i, (before, after) in enumerate(zip(left, right), 1):
-        changes.extend([i, key] for key in before if before[key] != after[key])
-    return dict(slides=[len(left), len(right)], workbooks=[books_a, books_b],
-                changes=changes, review=sorted(set(notes_a + notes_b)))
+    old = {p["id"]: n for n, p in enumerate(left, 1)}
+    new = {p["id"]: n for n, p in enumerate(right, 1)}
+    report = dict(slides=[len(left), len(right)], workbooks=[books_a, books_b], changes=changes)
+    if [k for k in old if k in new] != [k for k in new if k in old]:
+        changes.append(["deck", "order"])
+        report["moves"] = [[old[k], n] for k, n in new.items() if k in old and old[k] != n]
+    changes.extend([n, "removed"] for k, n in old.items() if k not in new)
+    for k, n in new.items():
+        if k not in old:
+            changes.append([n, "added"])
+            continue
+        before, after = left[old[k]-1], right[n-1]
+        for field in before:
+            if field != "formats":
+                if before[field] != after[field]:
+                    changes.append([n, field])
+                continue
+            for item in format_diff.differences(before[field], after[field]):
+                if not changes or changes[-1] != [n, field]:
+                    changes.append([n, field])
+                format_diff.record(report, "formats", n, item)
+    previous = {(new[left[n-1]["id"]], issue) for n, issue in notes_a if left[n-1]["id"] in new}
+    current = set(notes_b)
+    report["review"] = sorted(previous | current)
+    if report["review"]:
+        report["review_delta"] = dict(both=len(previous & current), only_before=sorted(previous - current),
+                                      only_after=sorted(current - previous))
+    if not left and not right:
+        report["review"].append(["deck", "no slides; inspect template parts separately"])
+    return report
 
 
 if __name__ == "__main__":

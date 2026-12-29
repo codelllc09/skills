@@ -29,6 +29,8 @@ deck=("${py[@]}" "$S/scripts/deck.py")
 
 `spot.py` 修改后回读直接格式，不传修改参数和 `-o` 则只读。用 `--title` 或 `--notes` 代替 `--shape` 选择标题或已有备注，表格加 `--cell 2,3`。用 `--text '原文'` 限定唯一短语，可跨 run，加 `--replace '新文'` 或 `--color 585858`。多处修改见[文字与链接](references/edit.md#文字与链接)。确需看单页时用 `"${deck[@]}" revised.pptx --slide 2 --preview "$T/page"`。
 
+用户要确认“只改了这些”时，重用原参数，把 `-o` 换成 `--verify` [核对修改范围](references/edit.md#修改比对)。比较同稿两个版本用 `roundtrip.py`。
+
 按[现有模板组稿](references/edit.md#沿用模板或借鉴风格)，用 `"${deck[@]}" input.pptx --template` 查母版和版式，加 `--slide N` 看继承的固定内容和占位符。只借风格用 `--style`，事实取自新材料。
 
 选页、换序、复制用 `"${py[@]}" "$S/scripts/compose.py" input.pptx revised.pptx --slides 3,1-2,3`。支持 POTX 输入。副本图表、内嵌数据和备注独立，母版与媒体共享。保持分节连续。

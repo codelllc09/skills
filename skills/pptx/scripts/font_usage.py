@@ -3,8 +3,6 @@ from collections import defaultdict
 import re
 from unicodedata import category, east_asian_width
 
-from pptx.enum.shapes import MSO_SHAPE_TYPE
-
 from format_checks import A, C, P
 from package_io import parse
 
@@ -148,6 +146,8 @@ def chart_labels(chart):
 
 
 def uses(slide):
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
     master = slide.slide_layout.slide_master
     theme = linked(master.part, "theme")
     for owner in (slide.slide_layout, slide):

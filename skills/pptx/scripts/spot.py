@@ -279,31 +279,46 @@ def jobs(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("source", type=Path)
-    parser.add_argument("-o", "--output", type=Path)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("-o", "--output", type=Path)
+    action.add_argument("--verify", type=Path, help="check an existing result against the same edit arguments")
     parser.add_argument("--batch", type=Path, help="JSON array of argument lists, applied in order")
     options(parser)
     args = parser.parse_args()
     tasks = jobs(args)
+    dest = args.output or args.verify
+    targets = {}
     with ZipFile(args.source) as package:
         parts = Parts(package)
-        if args.output and args.source.suffix.lower() != args.output.suffix.lower():
-            if args.source.suffix.lower() != ".potx" or args.output.suffix.lower() != ".pptx":
+        if dest and args.source.suffix.lower() != dest.suffix.lower():
+            if args.source.suffix.lower() != ".potx" or dest.suffix.lower() != ".pptx":
                 raise ValueError("keep the file type or use a POTX template to create a PPTX")
-            parts.changes[TYPES] = template_main(package, args.source, args.output)
+            parts.changes[TYPES] = template_main(package, args.source, dest)
         for index, job in enumerate(tasks, 1):
             if job.slide is None or (job.shape is None and not job.title and not job.notes):
                 raise ValueError("provide --slide and one of --shape, --title, --notes")
             if job.cell is not None and (not job.cell or job.shape is None):
                 raise ValueError("--cell requires a table shape")
             edits = any(v is not None for v in (job.bold, job.italic, job.size, job.color, job.replace, job.link))
-            if edits != bool(args.output) or not edits and (job.text is not None or job.level is not None or args.batch):
-                raise ValueError("provide both an edit and -o, or neither to inspect")
+            if edits != bool(dest) or not edits and (job.text is not None or job.level is not None or args.batch):
+                raise ValueError("provide an edit with -o or --verify, or neither to inspect")
             try:
                 path, body, sid = parts.locate(job)
                 if edits:
+                    targets[path] = (job.slide, "notes" if job.notes else "slide")
                     change(parts, path, body, job)
             except ValueError as exc:
                 raise ValueError(f"edit {index}, slide {job.slide}: {exc}") from None
+        if args.verify:
+            from edit_check import verify
+            if args.source.samefile(args.verify):
+                raise ValueError("supply a separate file to verify")
+            with ZipFile(args.verify) as saved:
+                result = verify(parts, saved, targets)
+            print(json.dumps(dict(edits=len(tasks), **result), ensure_ascii=False))
+            if not result["verified"]:
+                raise SystemExit(1)
+            return
         if args.output:
             save(package, args.output, parts.changes)
         if args.batch:

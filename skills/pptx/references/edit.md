@@ -49,6 +49,20 @@ with open("draft.pptx", "xb") as output:
 ]
 ```
 
+## 修改比对
+
+核对一次 `spot.py` 操作时，传原稿、原修改要求和结果稿。只读，日常小改无需加跑。
+
+```bash
+"${py[@]}" "$S/scripts/spot.py" input.pptx --slide 1 --shape 2 --size 36 --verify revised.pptx
+"${py[@]}" "$S/scripts/spot.py" input.pptx --batch edits.json --verify revised.pptx
+```
+
+- `verified` 表示符合计划。按修改要求重算目标部件，容许同样式文字拆并。其余部件只比 ZIP 目录中的大小和 CRC，限可信文件。
+- `details` 标出符合 `expected`、漏改 `missing`、值不对 `wrong` 和额外修改 `unexpected`。不回显正文或网址。核对失败时看 `mismatched_parts` 和计划外的 `other_parts`。按 `review_slides` 复查指定页，出现 `review_deck` 则查整稿。
+- 经其他编辑器重存可能改写大量部件。比较同源两版用 `"${py[@]}" "$S/scripts/roundtrip.py" input.pptx revised.pptx`。支持 POTX 原稿。按页 ID 配对，`moves` 列原页码和新页码，删除按原页码，其余按新页码。重建 ID 的文稿需人工配对。空模板、未用版式另用 `deck.py --template` 核对。
+- `formats` 核对字体、字号、字色、填充等声明，覆盖组内文字、表格、图表、备注及可见的母版和版式固定对象。`theme` 提示主题色或字体变化。实际显示仍看预览。段落、表格行列和固定对象序号 `ordinal` 从 1 起，字符偏移 `offset` 从 0 起。两种比对各显示前 50 条明细，超出时优先保留异常，`omitted` 为省略条数。
+
 ## 字体检查
 
 按需只读检查。无 `--target` 时查本机。播放端可用 `--inventory` 导出清单，或提供 JSON 字体名数组。
@@ -124,9 +138,9 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 
 要实测拖动可加 `-CheckConnectors`。在重开的只读副本里逐端移动，检查线条跟随及原节点绑定，丢弃移动。核对 `unbound` 中两端自由的线是否为分隔线等。仅一端绑定或没有可测连线会报错。不测试组内拖动，独立标注另看位置。
 
-回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 核对文字、表格及显式边线、备注和缩图占位符、图片、母版与版式归属、链接、图表标题、引用区域及内嵌工作簿。`inherited` 核对沿用的固定文字、链接和图片内容，含背景图，不比位置与配色。外链图片和缺图需复查。`connectors` 比对两端对象、连接点、线型和箭头。另比对页内动画和换页标记，播放效果仍需放映确认。
+回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 做[修改比对](#修改比对)。另核对文字、表格及显式边线、备注和缩图占位符、图片、母版与版式归属、链接、图表标题、引用区域及内嵌工作簿。`inherited` 核对固定文字、链接和图片内容，含背景图，不比固定对象位置。外链图片和缺图需复查。`connectors` 比对两端对象、连接点、线型和箭头。页内动画和换页只比标记，播放效果仍需放映确认。
 
-差异或未覆盖对象返回非零。工作簿字节变化需复查，不能直接判作数据丢失。再对重存稿做结构检查。
+`changes` 列出差异，`review` 标出未覆盖或可疑对象。任一非空返回非零。`review_delta` 按页和原因区分共有提示数及单边提示。同一提示下的内容仍可能变化，`alternate_content` 提示兼容分支标记有改动。工作簿字节变化需复查，不能直接判作数据丢失。再对重存稿做结构检查。
 
 若重存稿的 XSD 报错定位到图表数据标签下的空 `c:ext`，可另存修复副本。仅移除已知的空[标签扩展](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-odrawxml/80e97775-804a-4f7e-90a1-8e87e1734d83)，保留有内容的扩展。重新检查副本。
 
