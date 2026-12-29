@@ -66,7 +66,7 @@ def layout(page):
                 rectangles=[box(o) for o in view.rects], lines=[box(o) for o in view.lines])
 
 
-def entries_by_page(doc, items):
+def entries_by_page(doc, items, selected=None):
     """Use identical box validation for previews and final overlays."""
     if not isinstance(items, list) or not items:
         raise ValueError("provide a nonempty JSON array of entries")
@@ -77,6 +77,8 @@ def entries_by_page(doc, items):
         number = item["page"]
         if type(number) is not int or not 1 <= number <= len(doc.pages):
             raise ValueError("page out of range")
+        if selected is not None and number not in selected:
+            continue
         groups.setdefault(number, []).append(item)
     for number, entries in groups.items():
         width, height, _ = sheet(doc.pages[number-1])

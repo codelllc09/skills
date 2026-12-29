@@ -49,6 +49,18 @@ def registration():
     c.save()
 
 
+def ticket():
+    c = Canvas("ticket.pdf", pagesize=(380, 240), invariant=1)
+    c.drawString(24, 210, "Ticket number")
+    c.acroForm.textfield(name="ticket", value="OLD", x=30, y=148, width=220, height=25)
+    c.showPage()
+    c.drawString(24, 210, "Venue")
+    c.acroForm.choice(name="venue", options=["Hall 1", "Hall 2"], value="Hall 1",
+                      x=30, y=148, width=220, height=25)
+    c.showPage()
+    c.save()
+
+
 def orientations():
     data = BytesIO()
     c = Canvas(data, pagesize=(360, 480), invariant=1)

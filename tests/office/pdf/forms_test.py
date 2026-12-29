@@ -57,6 +57,7 @@ class Applications(unittest.TestCase):
         samples.application()
         samples.registration()
         samples.orientations()
+        samples.ticket()
         cls.originals = {p: p.read_bytes() for p in Path(".").glob("*.pdf")}
         cls.values = write("values.json", {"slot": "/PM", "site": "E"})
 
@@ -174,6 +175,50 @@ class Applications(unittest.TestCase):
         pages("fill", "cropped.pdf", write("serial.json", {"serial": "NEW"}), "invisible.pdf", error="outside")
         pages("fill", "cropped.pdf", self.values, "visible.pdf")
         pages("fill", "cropped.pdf", self.values, "--flatten", "cut.pdf", error="outside")
+
+    def test_local_edit(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        venue = writer.pages[1]["/Annots"][0].get_object()
+        venue["/Opt"].append(TextStringObject("Hall 2"))
+        writer.write("options.pdf")
+        info, = pages("inspect", "options.pdf", "--pages", "1")
+        self.assertEqual(list(info["fields"]), ["ticket"])
+        changes = write("ticket.json", {"ticket": "C-305"})
+        pages("fill", "options.pdf", changes, "local.pdf")
+        after = PdfReader("local.pdf")
+        self.assertEqual(after.get_fields()["ticket"]["/V"], "C-305")
+        untouched = after.pages[1]["/Annots"][0].get_object()
+        for key in ("/Opt", "/V"):
+            self.assertEqual(untouched[key], venue[key])
+        self.assertIsNone(ImageChops.difference(render("options.pdf", 1), render("local.pdf", 1)).getbbox())
+        pages("fill", "options.pdf", changes, "--final", "options-final.pdf", error="ambiguous choice")
+        pages("fill", "options.pdf", write("venue.json", {"venue": "Hall 2"}), "bad-choice.pdf",
+              error="ambiguous choice")
+
+    def test_final_checks_existing_appearance(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        venue = writer.pages[1]["/Annots"][0].get_object()
+        empty = DecodedStreamObject()
+        empty[Key("/BBox")] = venue["/AP"]["/N"]["/BBox"]
+        empty.set_data(b"")
+        venue["/AP"][Key("/N")] = writer._add_object(empty)
+        writer.write("missing-ink.pdf")
+        changes = write("number.json", {"ticket": "C-305"})
+        pages("fill", "missing-ink.pdf", changes, "draft.pdf")
+        for mode in ("--flatten", "--final"):
+            with self.subTest(mode=mode):
+                pages("fill", "missing-ink.pdf", changes, mode, mode[2:]+"-missing.pdf", error="empty appearance")
+        pages("fill", "ticket.pdf", changes, "--final", "complete.pdf")
+        self.assertEqual(PdfReader("complete.pdf").get_fields()["venue"]["/V"], "Hall 1")
+
+    def test_selected_preview(self):
+        plan = write("subset.json", [dict(page=1, box=[40, 70, 180, 90], text="Draft"),
+                                     dict(page=2, box=[710, 0, 720, 18], text="Pending")])
+        info, = pages("preview", "application.pdf", "subset", "--pages", "1", "--boxes", plan)
+        self.assertEqual(info["page"], 1)
+        self.assertEqual(list(Path("subset").iterdir()), [Path("subset/page-0001.png")])
+        pages("preview", "application.pdf", "--boxes", plan, "whole", error="page 2")
+        pages("overlay", "application.pdf", plan, "bad-plan.pdf", error="page 2")
 
     def test_shared_contents(self):
         for action in ("overlay", "fill"):

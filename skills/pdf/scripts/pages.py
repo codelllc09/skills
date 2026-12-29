@@ -37,9 +37,10 @@ def read(path, *, editing=False):
     return reader
 
 
-def fields(reader):
+def fields(reader, selected=None):
     for name, item in index(reader).items():
-        yield name, item.describe()
+        if selected is None or any(n in selected for n, _ in item.widgets):
+            yield name, item.describe()
 
 
 def xfa(reader):
@@ -47,7 +48,7 @@ def xfa(reader):
     return bool(form and "/XFA" in form.get_object())
 
 
-def save(writer, output, expected_pages, changes=None, static=False, untouched=None):
+def save(writer, output, expected_pages, *, changes=None, static=False, untouched=None, final=False):
     buf = BytesIO()
     writer.write(buf)
     buf.seek(0)
@@ -55,30 +56,30 @@ def save(writer, output, expected_pages, changes=None, static=False, untouched=N
     if len(check.pages) != expected_pages:
         raise ValueError("page count changed")
     if changes:
-        verify(check, changes, untouched or {})
-    if static:
+        verify(check, changes, untouched or {}, final=final or static)
+    if static and changes:
         from typeset import flatten
         flatten(writer)
-        if has_form(writer):
-            raise ValueError("form field remains after flattening")
-        return save(writer, output, expected_pages)
+        return save(writer, output, expected_pages, static=True)
+    if static and has_form(check):
+        raise ValueError("form field remains after flattening")
     with output.open("xb") as f:
         f.write(buf.getbuffer())
 
 
 def fill(args):
-    from typeset import custom_fields
     reader = read(args.source, editing=True)
     original = index(reader)
-    available = {k: row.describe() for k, row in original.items()}
-    if xfa(reader) or any(f["type"] == "/Sig" for f in available.values()):
+    if xfa(reader) or any(row.kind == "/Sig" for row in original.values()):
         raise ValueError("use a dedicated editor for XFA or signature forms")
-    for name, item in available.items():
-        if item["issues"] or not (item["linked"] or item["recoverable"]):
-            raise ValueError(f"{name}: "+", ".join(item["issues"] or ["unresolved widget"]))
+    # Names, ownership and actions can affect other fields even for a local edit.
+    for name, item in original.items():
+        if item.issues or not (item.linked or item.recoverable):
+            raise ValueError(f"{name}: "+", ".join(item.issues or ["unresolved widget"]))
     values = json.loads(args.values.read_text(encoding="utf-8-sig"))
     if not isinstance(values, dict) or not values:
         raise ValueError("expected a nonempty JSON object mapping field names to strings")
+    available = {k: original[k].describe() for k in values if k in original}
     for name, value in values.items():
         f = available.get(name)
         if not f or f["readonly"] or f["type"] not in ("/Tx", "/Btn", "/Ch") or not f["pages"]:
@@ -87,19 +88,21 @@ def fill(args):
             raise ValueError(f"invalid text or length for {name}")
         if f["type"] != "/Tx" and value not in f["options"]:
             raise ValueError(f"invalid option for {name}")
-    writer = PdfWriter(clone_from=reader)
-    items = index(writer)
-    reconnect(writer, items, values)
     # Some writers match both the full name and its last component. Avoid
     # updating dept.code while filling an unrelated top-level field called code.
-    shadowed = {k.rsplit(".", 1)[1] for k in items if "." in k}
+    shadowed = {k.rsplit(".", 1)[1] for k in original if "." in k}
     untouched = {k: snapshot(row) for k, row in original.items() if k not in values}
-    custom = {k: v for k, v in values.items() if items[k].kind == "/Btn" or
-              (items[k].kind == "/Tx" and (args.font or items[k].flags & 16777216 or "." in k or k in shadowed)) or
-              (items[k].kind == "/Ch" and items[k].flags & 131072)}
+    custom = {k: v for k, v in values.items() if original[k].kind == "/Btn" or
+              (original[k].kind == "/Tx" and (args.font or original[k].flags & 16777216 or "." in k or k in shadowed)) or
+              (original[k].kind == "/Ch" and original[k].flags & 131072)}
     ordinary = {k: v for k, v in values.items() if k not in custom}
     if ordinary.keys() & shadowed:
         raise ValueError("ambiguous short field name")
+    writer = PdfWriter(clone_from=reader)
+    if custom or any(not original[k].linked for k in values):
+        items = index(writer)
+        reconnect(writer, items, values)
+
     # A font warning can include private text and still yield a valid /V with a broken appearance.
     class FormWarnings(logging.Handler):
         def emit(self, record):
@@ -113,10 +116,12 @@ def fill(args):
             for n in sorted({page for k in ordinary for page in available[k]["pages"]}):
                 writer.update_page_form_field_values(writer.pages[n-1], ordinary, auto_regenerate=False)
         if custom:
+            from typeset import custom_fields
             custom_fields(writer, items, custom, args.font)
     finally:
         logger.removeHandler(guard)
-    save(writer, args.output, len(reader.pages), values, args.flatten, untouched)
+    save(writer, args.output, len(reader.pages), changes=values, static=args.flatten,
+         untouched=untouched, final=args.final)
 
 
 def assemble(args):
@@ -168,9 +173,8 @@ def preview(args):
         if has_form(reader):
             raise ValueError("omit --boxes to preview form widgets")
         items = json.loads(args.boxes.read_text(encoding="utf-8-sig"))
-        for n, entries in entries_by_page(reader, items).items():
-            if n-1 in marks:
-                marks[n-1] = [dict(box=list(map(float, e["box"]))) for e in entries]
+        for n, entries in entries_by_page(reader, items, {i+1 for i in chosen}).items():
+            marks[n-1] = [dict(box=list(map(float, e["box"]))) for e in entries]
     else:
         for name, record in index(reader).items():
             for n, widget in record.widgets:
@@ -249,6 +253,7 @@ def main():
             cmd.add_argument("--font", type=Path, help="TrueType font for single-line entries")
         if action == "fill":
             cmd.add_argument("--flatten", action="store_true", help="explicit static print copy")
+            cmd.add_argument("--final", action="store_true", help="also check existing values and appearances")
         if action in ("render", "preview"):
             cmd.add_argument("directory", type=Path)
             cmd.add_argument("--dpi", type=int, default=120)
@@ -302,8 +307,7 @@ def main():
                 info["selected"] = [dict(page=i+1, rotation=reader.pages[i].rotation,
                                          cropbox=list(map(float, reader.pages[i].cropbox)))
                                     for i in chosen]
-                numbers = {i+1 for i in chosen}
-                info["fields"] = {n: f for n, f in fields(reader) if numbers.intersection(f["pages"])}
+                info["fields"] = dict(fields(reader, {i+1 for i in chosen}))
             else:
                 info["fields"] = dict(fields(reader))
             emit(info)

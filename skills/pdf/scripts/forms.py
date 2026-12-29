@@ -106,13 +106,14 @@ class Field:
     def describe(self):
         boxes = [dict(page=n, rect=list(map(float, obj["/Rect"])), options=states(obj))
                  for n, obj in self.widgets]
-        options = list(self.labels)
+        labels = self.labels
+        options = list(labels)
         if self.kind == "/Btn":
             options = list(dict.fromkeys(k for box in boxes for k in box["options"]))
             if not self.flags & 16384:
                 options.append("/Off")
         return dict(type=self.kind, readonly=bool(self.flags & 1), max_length=inherited(self.raw, "/MaxLen"),
-                    linked=self.linked, recoverable=self.recoverable, options=options, labels=self.labels,
+                    linked=self.linked, recoverable=self.recoverable, options=options, labels=labels,
                     pages=sorted({n for n, _ in self.widgets}), widgets=boxes, issues=self.issues)
 
 
@@ -194,16 +195,31 @@ def snapshot(record):
     return (get(record.raw, "/V"), tuple(widget.get("/AS") for _, widget in record.widgets))
 
 
-def verify(doc, changes, untouched):
+def verify(doc, changes, untouched, *, final=False):
     fields = index(doc)
+    checked = dict(changes)
     for name, expected in untouched.items():
-        if name not in fields or snapshot(fields[name]) != expected:
+        record = fields.get(name)
+        if not record or snapshot(record) != expected:
             raise ValueError("unselected field changed: "+name)
-    for name, expected in changes.items():
+        if not final:
+            continue
+        value = inherited(record.raw, "/V")
+        if record.kind == "/Ch":
+            labels = record.labels
+            choices = value if isinstance(value, list) else [value]
+            if not record.flags & 262144 and any(v and v not in labels for v in choices):
+                raise ValueError("unknown saved choice: "+name)
+        if value and not (record.kind == "/Btn" and record.flags & 65536):
+            checked[name] = value
+    for name, expected in checked.items():
         record = fields.get(name)
         if (not record or not record.linked or record.issues or not record.widgets
-                or get(record.raw, "/V") != expected):
+                or inherited(record.raw, "/V") != expected):
             raise ValueError("could not verify field "+name)
+        if record.kind == "/Btn" and expected != "/Off" and not any(
+                expected in states(widget) for _, widget in record.widgets):
+            raise ValueError("button appearance mismatch: "+name)
         for number, widget in record.widgets:
             if issue := visibility_issue(doc.pages[number-1], widget):
                 raise ValueError(f"{name}: {issue}")
