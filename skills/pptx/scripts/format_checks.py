@@ -1,0 +1,208 @@
+"""Referential checks that do not follow from the PresentationML schemas."""
+from collections import Counter
+import re
+from package_io import RID
+
+P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
+C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+AXES = {C+kind for kind in ("catAx", "dateAx", "valAx", "serAx")}
+AXIS_COUNTS = {
+    **{C+k+"Chart": {2} for k in ("area", "line", "bar", "scatter", "bubble", "radar", "stock")},
+    **{C+k+"Chart": {2, 3} for k in ("area3D", "bar3D", "surface")},
+    **{C+k+"Chart": {3} for k in ("line3D", "surface3D")},
+}
+
+
+def positions(group):
+    """MS-OI29500 2.1.1456 constrains only positions inside a series."""
+    if group.tag == C+"barChart":
+        grouping = group.find(C+"grouping")
+        mode = grouping.get("val") if grouping is not None else None
+        if mode in {"stacked", "percentStacked"}:
+            return {"inEnd", "inBase", "ctr"}
+        if mode == "clustered":
+            return {"inEnd", "inBase", "outEnd", "ctr"}
+    if group.tag in {C+"lineChart", C+"scatterChart", C+"bubbleChart", C+"stockChart"}:
+        return {"l", "r", "t", "b", "ctr"}
+    if group.tag in {C+"pieChart", C+"pie3DChart", C+"ofPieChart"}:
+        return {"inEnd", "outEnd", "bestFit", "ctr"}
+    if group.tag in {C+"areaChart", C+"area3DChart", C+"bar3DChart", C+"doughnutChart",
+                     C+"line3DChart", C+"radarChart"}:
+        return set()
+    return None
+
+
+def chart_issues(root):
+    for plot in root.iter(C+"plotArea"):
+        defined = Counter()
+        refs = set()
+        for group in plot:
+            axes = []
+            for node in group.iterchildren(C+"axId", C+"crossAx"):
+                try:
+                    number = int(node.get("val", ""))
+                    if not 0 <= number < 2**32:
+                        raise ValueError
+                except ValueError:
+                    yield ("invalid axis ID", node.get("val"))
+                    continue
+                if group.tag in AXES and node.tag == C+"axId":
+                    defined[number] += 1
+                else:
+                    refs.add(number)
+                    if node.tag == C+"axId":
+                        axes.append(number)
+            if group.tag in AXIS_COUNTS and (len(axes) not in AXIS_COUNTS[group.tag] or len(axes) != len(set(axes))):
+                yield ("invalid or repeated axis references", group.tag[len(C):])
+            for key in ("idx", "order"):
+                values = [n.get("val") for n in group.iterfind(C+"ser/"+C+key)]
+                if len(set(values)) != len(values):
+                    yield ("duplicate series "+key, group.tag[len(C):])
+            allowed = positions(group)
+            if allowed is None:
+                continue
+            for label in group.iterfind(C+"ser//"+C+"dLblPos"):
+                if label.get("val") not in allowed:
+                    yield ("invalid label position", group.tag[len(C):], label.get("val"))
+        for number in sorted(refs - defined.keys()):
+            yield ("undefined axis", number)
+        for number, count in defined.items():
+            if count != 1:
+                yield ("duplicate axis ID", number)
+
+
+def slide_issues(root):
+    # A compatibility choice and its fallback may deliberately reuse IDs.
+    ids = Counter(node.get("id") for node in root.iter(P+"cNvPr")
+                  if next(node.iterancestors(MC+"Fallback"), None) is None)
+    for key, count in ids.items():
+        if count > 1:
+            yield ("duplicate shape ID", key)
+    for node in root.iter(P+"spTgt"):
+        if node.get("spid") not in ids:
+            yield ("missing animation target", node.get("spid"))
+
+
+def partial_content(root):
+    """Flag objects the shape API does not fully expose. Do not activate embeds."""
+    tags = {MC+"AlternateContent": "alternate content",
+            "{http://schemas.microsoft.com/office/drawing/2010/main}m": "equation",
+            "{http://schemas.openxmlformats.org/drawingml/2006/diagram}relIds": "SmartArt",
+            P+"oleObj": "embedded object"}
+    for node in root.iter(*tags):
+        if next(node.iterancestors(MC+"Fallback"), None) is not None:
+            continue
+        owner = next(node.iterancestors(P+"sp", P+"graphicFrame", P+"pic"), node)
+        attr = owner.find(".//"+P+"cNvPr")
+        yield dict(kind=tags[node.tag], shape=attr.get("id") if attr is not None else None)
+
+
+def slide_id(node):
+    # IDs are unsigned integers. Different spellings can identify the same slide.
+    digits = node.get("id", "").strip().removeprefix("+").lstrip("0")
+    if re.fullmatch(r"[0-9]{1,10}", digits) and 256 <= int(digits) < 2**31:
+        return int(digits)
+    return None
+
+
+def sections(root):
+    """Return the single section list and one section per slide in show order."""
+    lists = root.findall(".//{*}sectionLst")
+    if not lists:
+        return None, []
+    if len(lists) != 1 or lists != root.findall(P+"extLst/"+P+"ext/"+P14+"sectionLst"):
+        raise ValueError("unsupported or multiple section lists")
+    listing = lists[0]
+    ids, owners, seen = [], [], set()
+    groups = listing.findall(P14+"section")
+    if not groups:
+        raise ValueError("missing section entries")
+    for group in groups:
+        key = group.get("id", "").upper()
+        if not re.fullmatch(r"\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}", key) or key in seen:
+            raise ValueError("invalid or duplicate section ID")
+        seen.add(key)
+        children = group.findall(P14+"sldIdLst")
+        if len(children) != 1:
+            raise ValueError("invalid section slide list")
+        for item in children[0].findall(P14+"sldId"):
+            ids.append(slide_id(item))
+            owners.append(group)
+    expected = [slide_id(s) for s in root.findall(P+"sldIdLst/"+P+"sldId")]
+    if None in ids or ids != expected or len(set(ids)) != len(ids):
+        raise ValueError("section slide IDs do not match presentation order")
+    return listing, owners
+
+
+class Checks:
+    def __init__(self):
+        self.master_refs = []
+        self.slides = []
+        self.start = 1
+        self.numbers = {}
+
+    def scan(self, name, root):
+        if root.tag == P+"presentation":
+            self.start = int(root.get("firstSlideNum", "1"))
+            for tag in ("sldMasterId", "notesMasterId", "handoutMasterId"):
+                self.master_refs.extend((name, e.get(RID+"id")) for e in root.findall(P+tag+"Lst/"+P+tag))
+            rows = root.findall(P+"sldIdLst/"+P+"sldId")
+            self.slides.extend((name, e.get(RID+"id")) for e in rows)
+            ids = Counter()
+            for row in rows:
+                key = slide_id(row)
+                if key is None:
+                    yield (name, "invalid slide ID", row.get("id"))
+                else:
+                    ids[key] += 1
+            for key, count in ids.items():
+                if count > 1:
+                    yield (name, "duplicate slide ID", str(key))
+            try:
+                sections(root)
+            except ValueError as error:
+                yield (name, str(error))
+        elif root.tag == P+"sld":
+            for issue in slide_issues(root):
+                yield (name, *issue)
+        elif root.tag == C+"chartSpace":
+            for issue in chart_issues(root):
+                yield (name, *issue)
+        if root.tag in (P+"sld", P+"notes"):
+            self.numbers[name] = {int(n.findtext(A+"t")) for n in root.iter(A+"fld")
+                                  if n.get("type", "").lower() == "slidenum"
+                                  and (n.findtext(A+"t") or "").isdecimal()}
+
+    def finish(self, links):
+        themes = {}
+        for name, rid in self.master_refs:
+            master = links.get(name, {}).get(rid, (None, None))[1]
+            for kind, part in links.get(master, {}).values():
+                if kind == "theme" and part:
+                    if part in themes and themes[part] != master:
+                        yield (master, "shared master theme", part, themes[part])
+                    themes[part] = master
+        seen, notes = set(), set()
+        for number, (name, rid) in enumerate(self.slides, self.start):
+            kind, slide = links.get(name, {}).get(rid, (None, None))
+            if kind != "slide" or not slide or slide in seen:
+                yield (name, "invalid or duplicate slide reference", rid)
+                continue
+            seen.add(slide)
+            rels = list(links.get(slide, {}).values())
+            for page in [slide, *(p for k, p in rels if k == "notesSlide")]:
+                if self.numbers.get(page, set()) - {number}:
+                    yield (page, "stale slide number", number)
+            if sum(k == "slideLayout" and bool(v) for k, v in rels) != 1:
+                yield (slide, "expected one layout")
+            for role, part in rels:
+                if role != "notesSlide":
+                    continue
+                if part in notes:
+                    yield (slide, "shared notes slide", part)
+                notes.add(part)
+                if ("slide", slide) not in links.get(part, {}).values():
+                    yield (slide, "invalid notes backlink", part)

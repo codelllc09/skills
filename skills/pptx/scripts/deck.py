@@ -1,0 +1,315 @@
+"""Read slide content and geometry, optionally render pages and numbered previews."""
+import argparse
+from io import BytesIO
+from itertools import combinations
+import json
+import math
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import warnings as pywarnings
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile, ZipFile
+
+from lxml import etree as ET
+from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.opc.constants import CONTENT_TYPE as CT
+from pptx.package import Package
+from pptx.util import Inches
+from format_checks import A, MC, P, partial_content
+from package_io import RID, check_conversion, parse
+
+C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+
+def check_chart(chart):
+    """Match the cache for every series (including X/Y and bubble size) to its own workbook."""
+    from openpyxl import load_workbook
+    from openpyxl.utils.exceptions import InvalidFileException
+    from chart_data import compare, values
+    refs = list(chart.part._element.iter(C+"numRef", C+"strRef", C+"multiLvlStrRef"))
+    if not refs:
+        return ["no linked data ranges"]
+    try:
+        part = chart.part.chart_workbook.xlsx_part
+        if part is None:
+            return ["missing embedded workbook"]
+        with pywarnings.catch_warnings():
+            pywarnings.filterwarnings("ignore", message="Workbook contains no stylesheet", module="openpyxl.*")
+            book = load_workbook(BytesIO(part.blob), read_only=True, data_only=True, keep_links=False)
+    except (KeyError, ValueError, BadZipFile, InvalidFileException, ET.XMLSyntaxError):
+        return ["external or unreadable workbook"]
+    findings = []
+    try:
+        if any(not 0 <= int(n.get("val", "-1")) < 2**32
+               for n in chart.part._element.iter(C+"axId", C+"crossAx")):
+            findings.append("invalid axis ID; check signed IDs with compose.py --repair-axes")
+        for ref in refs:
+            formula = ref.findtext(C+"f") or ""
+            numeric = ref.tag == C+"numRef"
+            try:
+                expected = values(book, formula, numeric)
+                if not compare(ref.find(ref.tag.removesuffix("Ref")+"Cache"), expected, numeric):
+                    findings.append("inconsistent chart cache: "+formula)
+            except ValueError as exc:
+                findings.append(f"{formula}: {exc}")
+    finally:
+        book.close()
+    return findings
+
+
+def alternate_chart_issues(slide):
+    """The shapes API skips both branches. Check each referenced chart once."""
+    seen = set()
+    for group in slide.element.iter(MC+"AlternateContent"):
+        for node in group.iter(C+"chart"):
+            rid = node.get(RID+"id")
+            if rid in seen:
+                continue
+            seen.add(rid)
+            rel = slide.part.rels.get(rid)
+            if rel is None or rel.is_external or not rel.reltype.endswith("/chart"):
+                yield ["chart", rid, "missing or external chart relationship"]
+                continue
+            chart = getattr(rel.target_part, "chart", None)
+            if chart is None:
+                yield ["chart", rid, "unreadable chart part"]
+                continue
+            for error in check_chart(chart):
+                yield ["chart", rid, error]
+
+
+def supplemental_content(slide):
+    """Report recoverable text separately. It is not a rendering or a formula evaluation."""
+    for node in slide.element.iter(P+"sp", P+"graphicFrame"):
+        # Read one branch only, including inside nested compatibility groups.
+        if any(branch is not branch.getparent()[0] for branch in node.iterancestors(MC+"Choice", MC+"Fallback")):
+            continue
+        props = node.find("./*/"+P+"cNvPr")
+        sid = props.get("id") if props is not None else None
+        if next(node.iterancestors(MC+"AlternateContent"), None) is not None:
+            texts = [t.text for t in node.iter(A+"t") if t.text]
+            if texts:
+                yield dict(shape=sid, kind="alternate content", runs=texts)
+        for equation in node.iter(M+"oMath"):
+            yield dict(shape=sid, kind="equation", runs=[t.text for t in equation.iter(M+"t") if t.text])
+        for obj in node.iter(P+"oleObj"):
+            yield dict(shape=sid, kind="embedded object", program=obj.get("progId"))
+        for data in node.iter(DGM+"relIds"):
+            rel = slide.part.rels.get(data.get(RID+"dm"))
+            if rel is None or rel.is_external or not rel.reltype.endswith("/diagramData"):
+                yield dict(shape=sid, kind="SmartArt", error="missing or external diagram data")
+                continue
+            try:
+                model = parse(rel.target_part.blob)
+                points = model.findall(DGM+"ptLst/"+DGM+"pt")
+                labels = ["".join(t.text or "" for t in point.iter(A+"t")) for point in points
+                          if point.get("type", "node") in ("node", "asst")]
+                yield dict(shape=sid, kind="SmartArt", labels=[v for v in labels if v])
+            except (ValueError, ET.XMLSyntaxError, KeyError):
+                yield dict(shape=sid, kind="SmartArt", error="unreadable diagram data")
+
+
+def picture_geometry(shape):
+    # A placeholder may inherit its dimensions yet have no drawable geometry.
+    for _ in range(3):  # slide, layout, master
+        if shape is None:
+            break
+        props = shape.element.find(P+"spPr")
+        if props is not None and any(props.find(A+t) is not None for t in ("prstGeom", "custGeom")):
+            return True
+        shape = getattr(shape, "_base_placeholder", None)
+    return False
+
+
+def describe(shape, check=False):
+    obj = {"id": shape.shape_id, "name": shape.name, "type": getattr(shape.shape_type, "name", "UNKNOWN")}
+    props = shape.element.find("./*/{*}cNvPr")
+    if props is not None and props.get("descr"):
+        obj["alt"] = props.get("descr")
+    dims = (shape.left, shape.top, shape.width, shape.height)
+    if None not in dims:
+        obj["xywh"] = [round(v / Inches(1), 4) for v in dims]
+    if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+        obj["children"] = [describe(item, check) for item in shape.shapes]
+    elif shape.has_table:
+        obj["rows"] = [[cell.text for cell in row.cells] for row in shape.table.rows]
+    elif shape.has_chart:
+        chart = shape.chart
+        obj["series"] = []
+        for series in chart.series:
+            item = {"name": series.name, "values": list(series.values)}
+            for key in ("xVal", "bubbleSize"):
+                axis = series._element.find(C+key)
+                if axis is not None:
+                    item[key] = [p.findtext(C+"v") for p in axis.iter(C+"pt")]
+            obj["series"].append(item)
+        obj["categories"] = [str(k) for k in chart.plots[0].categories]
+        if check:
+            obj["data_issues"] = check_chart(chart)
+    elif shape.has_text_frame:
+        obj["text"] = shape.text
+    if shape.is_placeholder:
+        obj["placeholder"] = shape.placeholder_format.idx
+        ph = shape.element.find("./*/"+P+"nvPr/"+P+"ph")
+        if ph is not None:
+            obj["placeholder_type"] = ph.get("type", "obj")
+        if check and shape.element.tag == P+"pic":
+            obj["picture_geometry"] = picture_geometry(shape)
+    return obj
+
+
+def issues(objects, width, height):
+    boxes = []
+    for obj in objects:
+        for error in obj.get("data_issues", []):
+            yield ["chart", obj["id"], error]
+        if re.search(r"\b(?:TODO|Lorem ipsum|XXX)\b|\[insert\b", obj.get("text", ""), re.I):
+            yield ["placeholder", obj["id"]]
+        if "children" in obj:
+            # Compare siblings in their common coordinate system, never against page units.
+            yield from issues(obj["children"], None, None)
+        if obj.get("picture_geometry") is False or (
+                (obj["type"] == "PICTURE" or "picture_geometry" in obj)
+                and ("xywh" not in obj or min(obj["xywh"][2:]) <= 0)):
+            yield ["missing picture geometry", obj["id"]]
+        if "xywh" not in obj:
+            continue
+        x, y, w, h = obj["xywh"]
+        if width is not None and min(x, y, width-x-w, height-y-h) < -0.01:
+            yield ["outside", obj["id"]]
+        if obj.get("text", "").strip() or "rows" in obj or "series" in obj:
+            boxes.append(obj)
+    for a, b in combinations(boxes, 2):
+        x, y, w, h = a["xywh"]
+        u, v, s, t = b["xywh"]
+        dx = min(x+w, u+s) - max(x, u)
+        dy = min(y+h, v+t) - max(y, v)
+        if dx > 0.02 and dy > 0.02 and dx * dy > 0.05 * min(w*h, s*t):
+            yield ["overlap", a["id"], b["id"]]
+
+
+def render(source, directory, numbers, single=None):
+    from PIL import Image, ImageDraw
+    with ZipFile(source) as package:
+        check_conversion(package)
+    office = shutil.which("libreoffice") or shutil.which("soffice")
+    if not office or not shutil.which("pdftoppm"):
+        raise SystemExit("preview requires LibreOffice and pdftoppm on PATH")
+    directory.mkdir(parents=True, exist_ok=False)
+    with TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        profile = (folder / "profile").as_uri()
+        export = "pdf"
+        if single is not None:
+            numbers = [single]
+            export = "pdf:impress_pdf_Export:" + json.dumps({
+                "ExportHiddenSlides": {"type": "boolean", "value": "true"},
+                "PageRange": {"type": "string", "value": str(single)}})
+        subprocess.run([office, "-env:UserInstallation=" + profile, "--headless",
+                        "--convert-to", export, "--outdir", tmp, str(source.resolve())],
+                       check=True, timeout=120, stdout=subprocess.DEVNULL)
+        pdf = folder / (source.stem + ".pdf")
+        if not pdf.is_file():
+            raise SystemExit("LibreOffice did not produce a PDF")
+        subprocess.run(["pdftoppm", "-scale-to", "1440", "-png", str(pdf), str(directory / "slide")],
+                       check=True, timeout=180)
+    pages = sorted(directory.glob("slide-*.png"), key=lambda p: int(p.stem.split("-")[-1]))
+    if len(pages) != len(numbers):
+        raise SystemExit("page count mismatch; verify hidden slides and export settings")
+    # PDF page numbers exclude hidden slides. Restore original slide numbers on disk.
+    for path, number in reversed(list(zip(pages, numbers))):
+        dest = directory/f"slide-{number}.png"
+        if path != dest:
+            path.rename(dest)
+    pages = [directory/f"slide-{number}.png" for number in numbers]
+    if single is not None:
+        return
+    for start in range(0, len(pages), 12):
+        chunk = pages[start:start+12]
+        cols = min(3, len(chunk))
+        sheet = Image.new("RGB", (cols*408, math.ceil(len(chunk)/cols)*266), "#e8ebee")
+        draw = ImageDraw.Draw(sheet)
+        for i, path in enumerate(chunk):
+            x, y = i % cols * 408, i // cols * 266
+            with Image.open(path) as image:
+                image.thumbnail((394, 232))
+                sheet.paste(image, (x+(408-image.width)//2, y+6))
+            draw.text((x+8, y+240), "Slide " + str(numbers[start+i]), fill="#202933")
+        sheet.save(directory / f"overview-{start//12+1}.png")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--preview", type=Path, help="new directory for preview images")
+    parser.add_argument("--slide", type=int, help="limit inspection and preview to this one-based slide")
+    parser.add_argument("--check", action="store_true", help="flag geometry, placeholders and chart data issues")
+    parser.add_argument("--totals", type=Path, help="JSON list of native table totals to verify")
+    args = parser.parse_args()
+    if args.source.suffix.lower() == ".potx":
+        # Presentation() excludes templates, but the package reader supports them.
+        part = Package.open(args.source).main_document_part
+        if part.content_type != CT.PML_TEMPLATE_MAIN:
+            parser.error("expected a PowerPoint template")
+        deck = part.presentation
+    else:
+        deck = Presentation(args.source)
+    if args.slide is not None and not 1 <= args.slide <= len(deck.slides):
+        parser.error("slide out of range")
+    width, height = (round(v / Inches(1), 4) for v in (deck.slide_width, deck.slide_height))
+    layouts = [[layout.name for layout in master.slide_layouts] for master in deck.slide_masters]
+    structural = []
+    if args.check and args.slide is None:
+        from validate import audit
+        structural = audit(args.source)[0]
+    if args.totals:
+        from table_totals import load_rules, table_issues
+        rules = load_rules(args.totals, len(deck.slides), args.slide)
+    print(json.dumps(dict(inches=[width, height], slides=len(deck.slides), layouts=layouts,
+                          structural=structural), ensure_ascii=False))
+    visible = []
+    warnings = bool(structural)
+    wrong_sum = False
+    numbers = [args.slide] if args.slide else range(1, len(deck.slides)+1)
+    for i in numbers:
+        slide = deck.slides[i-1]
+        hidden = slide.element.get("show", "1") in ("0", "false", "off")
+        if not hidden:
+            visible.append(i)
+        objects = [describe(shape, args.check) for shape in slide.shapes]
+        flags = list(issues(objects, width, height))
+        if args.check:
+            flags.extend(alternate_chart_issues(slide))
+        if args.check and args.slide is not None:
+            from format_checks import chart_issues, slide_issues
+            flags.extend(slide_issues(slide.element))
+            for rel in slide.part.rels.values():
+                if not rel.is_external and rel.reltype.endswith("/chart"):
+                    flags.extend(chart_issues(rel.target_part._element))
+        if args.totals:
+            errors = list(table_issues(rules, i, objects))
+            wrong_sum |= bool(errors)
+            flags.extend(errors)
+        warnings |= bool(flags)
+        notes = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+        partial = list(partial_content(slide.element))
+        print(json.dumps(dict(slide=i, hidden=hidden, layout=slide.slide_layout.name,
+                              partial=partial, supplement=list(supplemental_content(slide)) if partial else [],
+                              notes=notes.text if notes is not None else "", objects=objects,
+                              review=flags), ensure_ascii=False))
+    if args.preview:
+        render(args.source, args.preview, visible, args.slide)
+    if wrong_sum or (args.check and warnings):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (BadZipFile, KeyError, OSError, ValueError, ET.XMLSyntaxError, subprocess.SubprocessError) as exc:
+        raise SystemExit(str(exc)) from None

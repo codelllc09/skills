@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { root } from "../../helpers.mjs";
+
+function suite(t, script) {
+	const required = process.env.OFFICE_TESTS === "1" || process.env.GITHUB_ACTIONS === "true";
+	const args = ["run", "--isolated", "--frozen", "--no-build", "--no-python-downloads",
+		"--project", path.join(root, "skills/pptx"), "python", "-B", "-X", "utf8",
+		path.join(import.meta.dirname, script)];
+	const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
+	if (!required) env.UV_OFFLINE = "1";
+	const r = spawnSync("uv", args, { env, timeout: 120000, encoding: "utf8" });
+	if (!required && (r.error?.code === "ENOENT" || /offline|not found in the cache/i.test(r.stderr))) {
+		return t.skip("offline dependencies unavailable");
+	}
+	assert.ifError(r.error);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+}
+
+test("pptx defense edits preserve originals and reject ambiguous text and stale caches",
+	t => suite(t, "checks.py"));
+test("pptx local edits, complex objects, picture inheritance and section order",
+	t => suite(t, "round2.py"));

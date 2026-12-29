@@ -1,0 +1,64 @@
+# 模板与图表
+
+`deck.py` 先定位页码和形状 ID。`compose.py input.potx output.pptx` 保留原尺寸和模板内容。`--slides 2,1,2` 重排并复制，清理失去引用的部件。普通分节随页移动，副本留在原节，整节删页时移除该节。拆散同一节、空节重排、自定义放映、批注、签名或指向删页的链接交给原生编辑器。
+
+## 文字与链接
+
+- 模板可直接用 `deck.py` 查看。用 `spot.py input.potx --slide 1 --title --bold -o revised.pptx` 改标题并另存演示稿，保留模板。
+- `--title` 选择唯一的标题占位符。普通文本框用 `--shape ID`，表格另加 `--cell 行,列`，从 1 起，合并区选左上角。`--level 0` 只改顶层段落。
+- `--text` 不跨段或换行。等长替换保留各段格式，不等长替换须格式和链接一致。已有点击动作不覆盖。给唯一短语加链接用 `--text 资料 --link https://example.org/`。
+- 多处已定位的修改用 `spot.py input.pptx --batch edits.json -o revised.pptx`。依次执行，全部成功才写一次。例中改第 2 页标题和备注。局部修改只回读目标，跨页批改按完整验收。
+
+```json
+[
+  ["--slide", "2", "--title", "--size", "32"],
+  ["--slide", "2", "--notes", "--text", "样本", "--replace", "样本来源"]
+]
+```
+
+## 改图表
+
+只改数值，按 `owners` 的实际页码和形状 ID 查部件与单元格。重排后页序和部件编号可能不同。保留其他工作表、样式与图表格式。
+
+```bash
+chart=("${py[@]}" "$S/scripts/chart_edit.py")
+"${chart[@]}" list input.pptx
+"${chart[@]}" set input.pptx revised.pptx ppt/charts/chart1.xml 'Sheet1!B5' 2.4
+```
+
+限独立内嵌 XLSX 的数值常量及单行或单列引用。共享部件、公式、外链交给原生编辑器。`replace_data` 会重建内嵌工作簿，可能丢失其他表。仅在确认原数据可完全重建、需要替换整个系列时用下例。
+
+```python
+from pptx import Presentation
+from pptx.chart.data import CategoryChartData
+
+deck = Presentation("input.pptx")
+slide = deck.slides[0]
+shape, = [s for s in slide.shapes if s.has_chart and s.shape_id == 5]
+data = CategoryChartData()
+data.categories = ["一月", "二月", "三月"]
+data.add_series("配送单数", (31, 48, 45))
+shape.chart.replace_data(data)
+deck.save("revised.pptx")
+```
+
+- 图表数值变更时同步标题、替代文字、旁注及备注。`--check` 核对内嵌表的单行或单列区域与缓存，含类别、系列名、散点坐标和气泡大小。兼容分支中的标准图表按关系 ID 报错，仍需复核 `partial`。外链、组合或多层类别另核。
+- 散点图用 `XyChartData`，气泡图用 `BubbleChartData`。若生成器写出负数轴 ID，用 `compose.py revised.pptx fixed.pptx --repair-axes` 同步修复轴和交叉引用。
+- 修改文字只改命中 run，整体覆盖 `shape.text` 会丢失格式。组内沿 `shape.shapes` 递归。修改共享媒体前检查全部引用。
+- 先判断 `slide.has_notes_slide` 再读 `slide.notes_slide.notes_text_frame`，以免新增备注页。新增页用 `deck.slides.add_slide(slide.slide_layout)`，按 `placeholder_format.idx` 填充。
+
+## 表格验算
+
+`"${deck[@]}" final.pptx --totals sums.json` 核对明确指定的原生表格合计。例中第 1 页形状 ID 为 5，核对第 2、3 行之和是否等于第 4 行。行列从 1 起，含标题。只比较同单位的明确数字或百分数，四舍五入差异另核。
+
+```json
+[{"slide":1,"shape":5,"rows":[2,3],"total":4,"columns":[2]}]
+```
+
+## 结构检查
+
+非默认起始页码另查 `firstSlideNum` 与幻灯片、备注的动态字段。LibreOffice 预览可能从 1 起算，最终显示以 PowerPoint 为准。
+
+共用主题的母版用 `"${py[@]}" "$S/scripts/compose.py" in.pptx out.pptx --repair-themes` 分离主题并恢复备注母版顺序。检查备注页缩略图、正文和页码。需原生兼容验收时，用指定 PowerPoint 版本打开、另存、重开并检查是否修复。仅渲染成功不能证明通过。
+
+`"${py[@]}" "$S/scripts/validate.py" final.pptx` 检查部件、内容类型、关系和 XML。加 `--original input.pptx` 分列新增问题和原有问题，默认仅新增问题返回失败。定稿加 `--final` 同时检查原有问题。按标准验收时加 `--schemas "$XSD_ZIP"`，传本地 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或内含的 Transitional XSD 压缩包。仅检查基础标记，扩展、跳过项和实际渲染另验。
