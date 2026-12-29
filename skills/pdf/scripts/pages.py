@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 from forms import (
-    check_signatures, fit_line, get, has_form, index, readback_pages, reconnect, shared_appearances,
+    fit_line, get, has_form, index, readback_pages, reconnect, shared_appearances, signature_markers,
     snapshot, states, verify, visibility_issue, write_native,
 )
 
@@ -34,13 +34,13 @@ def read(path, *, editing=False):
     reader = PdfReader(path)
     if reader.is_encrypted:
         raise ValueError("encrypted PDF: open a permitted working copy with its password first")
-    if editing:
-        check_signatures(reader)
+    if editing and signature_markers(reader):
+        raise ValueError("PDF has signature markers; use a dedicated editor")
     return reader
 
 
-def fields(reader, selected=None):
-    for name, item in index(reader).items():
+def fields(records, selected=None):
+    for name, item in records.items():
         if selected is None or any(n in selected for n, _ in item.widgets):
             yield name, item.describe()
 
@@ -385,14 +385,17 @@ def document(args):
         reader = read(args.source)
         if args.action == "inspect":
             info = dict(pages=len(reader.pages), xfa=xfa(reader))
+            selected = None
             if args.pages:
                 chosen = selection(args.pages, len(reader.pages))
                 info["selected"] = [dict(page=i+1, rotation=reader.pages[i].rotation,
                                          cropbox=list(map(float, reader.pages[i].cropbox)))
                                     for i in chosen]
-                info["fields"] = dict(fields(reader, {i+1 for i in chosen}))
-            else:
-                info["fields"] = dict(fields(reader))
+                selected = {i+1 for i in chosen}
+            records = index(reader)
+            if markers := signature_markers(reader, records.values()):
+                info["signature_markers"] = markers
+            info["fields"] = dict(fields(records, selected))
             emit(info)
         else:
             for i in selection(args.pages, len(reader.pages)):

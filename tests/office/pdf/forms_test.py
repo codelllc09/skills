@@ -607,12 +607,82 @@ class Applications(unittest.TestCase):
                 last = len(writer.pages)-1
                 self.assertIsNone(ImageChops.difference(render(src, last), render(dst, last)).getbbox())
 
+    def test_off_page_signature(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        field = writer.pages[0]["/Annots"][0].get_object()
+        field[Key("/FT")] = Key("/Sig")
+        for key in ("/V", "/DV"):
+            field.pop(key, None)
+        writer.write("pending.pdf")
+        field[Key("/V")] = writer._add_object(DictionaryObject({
+            Key("/Type"): Key("/Sig"), Key("/Reason"): TextStringObject("Private reason")}))
+        writer.write("value.pdf")
+        writer.root_object["/AcroForm"][Key("/SigFlags")] = NumberObject(3)
+        writer.write("flags.pdf")
+        for name, markers in [("pending", ["empty_field"]), ("value", ["signature_value"]),
+                              ("flags", ["SigFlags", "signature_value"])]:
+            with self.subTest(name=name):
+                src = name+".pdf"
+                info, = pages("inspect", src, "--pages", "2")
+                self.assertEqual(info.get("signature_markers"), markers)
+                self.assertEqual(list(info["fields"]), ["venue"])
+                self.assertNotIn("Private reason", str(info))
+                pages("rotate", src, "--pages", "2", "--degrees", "90", "-o", name+"-out.pdf", error="signature")
+
+    def test_append_only_flag(self):
+        writer = PdfWriter(clone_from="application.pdf")
+        writer.root_object[Key("/AcroForm")] = DictionaryObject({Key("/SigFlags"): NumberObject(2)})
+        writer.write("append-only.pdf")
+        original = Path("append-only.pdf").read_bytes()
+        pages("assemble", "append-only.pdf", "--pages", "2", "-o", "copy-page.pdf", error="signature")
+        info, = pages("inspect", "append-only.pdf", "--pages", "1")
+        self.assertEqual(info.get("signature_markers"), ["SigFlags"])
+        self.assertEqual(Path("append-only.pdf").read_bytes(), original)
+
+    @unittest.skipUnless(os.getenv("OFFICE_PDF_SIGN") == "1", "requires NSS certutil and pdfsig")
+    def test_signed_documents(self):
+        with TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
+                       XDG_CACHE_HOME=home, LC_ALL="C")
+
+            def run(*args):
+                return subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      text=True, check=True, timeout=20).stdout
+
+            noise = Path(home)/"seed"
+            noise.write_bytes(os.urandom(512))
+            db = ("-d", "sql:"+home)
+            run("certutil", "-N", *db, "--empty-password")
+            run("certutil", "-S", *db, "-n", "fixture", "-s", "CN=PDF fixture", "-x", "-t", ",,",
+                "-m", "1", "-v", "1", "-Z", "SHA256", "-k", "rsa", "-g", "2048", "-z", noise)
+            pdfsig = ("pdfsig", "-backend", "NSS", "-nssdir", home)
+            form = write("signed-edit.json", {"ticket": "C-305"})
+            box = write("signed-box.json", [dict(page=1, box=[20, 20, 110, 40], text="Entry")])
+            for source in ("handout.pdf", "ticket.pdf"):
+                path = Path("signed-"+source)
+                run(*pdfsig, "-nick", "fixture", "-add-signature", "-new-signature-field-name", "Proof",
+                    source, path)
+                original = path.read_bytes()
+                info, = pages("inspect", path, "--pages", "2")
+                self.assertIn("signature_value", info["signature_markers"])
+                for args in [("rotate", path, "--pages", "2", "--degrees", "90", "-o"),
+                             ("assemble", path, "--pages", "2", "-o"), ("overlay", path, box),
+                             ("fill", path, form), ("fill", path, form, "--final"),
+                             ("fill", path, form, "--flatten")]:
+                    pages(*args, "refused.pdf", error="signature")
+                    self.assertEqual(path.read_bytes(), original)
+                validation = run(*pdfsig, "-nocert", "-no-ocsp", path)
+                self.assertIn("Total document signed", validation)
+                self.assertIn("Signature is Valid", validation)
+
     def test_certification_marker(self):
         for source in ("application", "registration"):
             writer = PdfWriter(clone_from=source+".pdf")
             signature = DictionaryObject({Key("/Type"): Key("/Sig")})
             writer.root_object[Key("/Perms")] = DictionaryObject({Key("/DocMDP"): writer._add_object(signature)})
             writer.write(source+"-cert.pdf")
+            info, = pages("inspect", source+"-cert.pdf")
+            self.assertEqual(info.get("signature_markers"), ["DocMDP"])
         box = write("cert.json", [dict(page=2, box=[70, 56, 216, 86], text="Z")])
         for args in [("overlay", "application-cert.pdf", box), ("assemble", "application-cert.pdf", "-o"),
                      ("rotate", "registration-cert.pdf", "--degrees", "90", "-o"),

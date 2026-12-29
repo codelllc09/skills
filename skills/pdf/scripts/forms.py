@@ -56,11 +56,17 @@ def has_form(doc):
                 or get(form, "/XFA") is not None or next(widgets(doc), None))
 
 
-def check_signatures(doc):
+def signature_markers(doc, records=()):
+    """Report signature indicators without disclosing values or claiming validity."""
     form = get(doc.root_object, "/AcroForm", {})
     permissions = get(doc.root_object, "/Perms", {})
-    if int(get(form, "/SigFlags", 0)) & 1 or any(k in permissions for k in ("/DocMDP", "/UR", "/UR3")):
-        raise ValueError("PDF has signature markers; use a dedicated editor")
+    markers = {k[1:] for k in ("/DocMDP", "/UR", "/UR3") if k in permissions}
+    if int(get(form, "/SigFlags", 0)) & 3:  # SignaturesExist or AppendOnly (ISO 32000-1, table 219)
+        markers.add("SigFlags")
+    for record in records:
+        if record.kind == "/Sig":
+            markers.add("empty_field" if inherited(record.raw, "/V") is None else "signature_value")
+    return sorted(markers)
 
 
 def visibility_issue(page, widget):

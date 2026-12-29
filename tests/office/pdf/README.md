@@ -40,6 +40,8 @@
 | P22 · 改场地，已清空的编号不得重现 | `14fb6f2` 两种引擎均重现旧编号 OLD | 重建外观或打印前拦截残留文字。明确清空后打印无旧字，无外观的空栏仍可交付可编辑版 |
 | P23 · 报名表只把上午改成下午 | `c3c45b1` 仍加载排版库 | 直接切换已有外观，不加载 ReportLab。下午标记可见，地点和编号不变 |
 | P24 · 24 页表单，查首页编号，填 C-305，再改 C-306 | 每次启动都创建环境 | 同一任务复用私有环境。两次均核对编号、外观和另 23 栏，原件不变 |
+| P25 · 只看签名讲义和票据第 2 页 | `66b1ee9` 写入受阻，选页未提示 | 跨页提示签名值，另验空签名栏、目录认证标记。12 次写入均拒绝，原件和签名完整 |
+| P26 · 抽取仅有追加保存标记的第 2 页 | `66b1ee9` 仍输出副本 | 识别 [SigFlags 第二位](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf#page=440)，中止重写 |
 
 P17–P19 沿用共享回归。`OFFICE_TESSDATA` 需含英文识别数据。另验字段树和注释数组中的空节点不影响有效控件。重叠框非零退出，输出已存在或与输入同路径时保留原字节。
 
@@ -53,6 +55,8 @@ flock -s . env OFFICE_TESTS=1 node --test tests/office/pdf/forms.test.mjs
 ```
 
 第二条命令在 `node` 前加 `OFFICE_PDF_PRINT=1` 可离线模拟打印。实测 pdftops 26.08.0 转 PostScript，Ghostscript 10.07.1 按 144 dpi 成像。P4 两版零像素差，P22 编号框内无残字。
+
+另加 `OFFICE_PDF_SIGN=1` 验证 P25。Linux 下用 NSS certutil 3.134.0 和 pdfsig 26.08.0 临时自签两份样本，离线核对签名及覆盖范围，测试后删除临时证书库。
 
 可选计时。把基线版本的脚本放在仓外临时目录，`BASE` 指向其中的 `pages.py`。每版本预热一次，交替七次，计 Python 进程启动到命令退出，另验成品。共享机器的耗时不作 CI 门槛。
 
@@ -77,4 +81,4 @@ uv run --isolated --frozen --no-build --no-python-downloads --project skills/pdf
 
 原图按 144 dpi 封成单页 PDF，用虚构资料和看空表估出的框回放。生成后才读评分标注，按[论文 §6.2](https://aclanthology.org/2026.eacl-long.175.pdf)检查原文与文字中心，另验框内有墨迹、框外不变。仅抽测图像放置，未测自动找框、全表或扫描分支。
 
-本机 Poppler 26.05.0 渲染未嵌入的 Helvetica 时出现方框，已用系统版和 PDFium 交叉查看。签名仅测合成标记，桌面阅读器重存和纸质打印待验。
+本机 Poppler 26.05.0 渲染未嵌入的 Helvetica 时出现方框，已用系统版和 PDFium 交叉查看。签名未验信任链，桌面阅读器重存和纸质打印待验。
