@@ -9,8 +9,9 @@ from lxml import etree as ET
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
+from chart_edit import parse_range
 from deck import describe
-from format_checks import A, P14, partial_content, sections
+from format_checks import A, C, P, P14, partial_content, sections
 from package_io import RID
 
 
@@ -22,15 +23,52 @@ def shapes(group):
 
 
 def links(slide, page_order):
-    for link in slide.element.iter(A+"hlinkClick", A+"hlinkMouseOver"):
-        rel = slide.part.rels.get(link.get(RID+"id"))
+    """PowerPoint can split or merge text runs without moving a hyperlink."""
+    anchors = {}
+    shape, paragraph, offset = None, 0, 0
+    for node in slide.element.iter(P+"cNvPr", A+"p", A+"t", A+"br",
+                                   A+"hlinkClick", A+"hlinkMouseOver", A+"hlinkHover"):
+        if node.tag == P+"cNvPr":
+            shape, paragraph, offset = node.get("id"), 0, 0
+            continue
+        if node.tag == A+"p":
+            paragraph, offset = paragraph+1, 0
+            continue
+        if node.tag in (A+"t", A+"br"):
+            offset += 1 if node.tag == A+"br" else len(node.text or "")
+            continue
+        rel = slide.part.rels.get(node.get(RID+"id"))
         if rel is None:
             dest = None
         elif rel.is_external:
             dest = rel.target_ref
         else:
             dest = page_order.get(rel.target_part, rel.reltype)
-        yield link.tag, link.get("action"), dest, link.getparent().getparent().findtext(A+"t")
+        parent = node.getparent()
+        key = (shape, paragraph, parent.tag, node.tag, node.get("action"), dest)
+        spans = anchors.setdefault(key, [])
+        length = len(parent.getparent().findtext(A+"t") or "") if parent.tag == A+"rPr" else 0
+        if spans and spans[-1][1] == offset and length:
+            spans[-1][1] += length
+        else:
+            spans.append([offset, offset+length])
+    return anchors
+
+
+def chart_sources(chart):
+    """Equal cached values can point to different cells in the same workbook."""
+    for formula in chart._element.iter(C+"f"):
+        ref = formula.getparent()
+        try:
+            address = parse_range(formula.text or "")
+        except ValueError:
+            # Preserve complex formulas verbatim. Never evaluate them.
+            address = formula.text
+        # Native saves flatten a single category level to a plain string range.
+        kind = ref.tag
+        if kind == C+"multiLvlStrRef" and len(ref.findall(C+"multiLvlStrCache/"+C+"lvl")) == 1:
+            kind = C+"strRef"
+        yield ref.getparent().tag, kind, address
 
 
 def snapshot(path):
@@ -47,14 +85,15 @@ def snapshot(path):
     order = {s.part: n for n, s in enumerate(deck.slides, 1)}
     for n, slide in enumerate(deck.slides, 1):
         page = dict(id=slide.slide_id, hidden=slide.element.get("show") in ("false", "0", "off"),
-                    links=list(links(slide, order)), objects=[describe(s) for s in slide.shapes],
-                    notes=None, charts=[], workbooks=[], images=[])
+                    objects=[describe(s) for s in slide.shapes], notes=None,
+                    charts=[], chart_sources=[], workbooks=[], images=[])
         parts = [slide]
         if slide.has_notes_slide:
             notes = slide.notes_slide
             parts.append(notes)
             frame = notes.notes_text_frame
             page["notes"] = (notes_parts.setdefault(notes.part, n), frame.text if frame is not None else "")
+        page["links"] = [links(p, order) for p in parts]
         page["numbers"] = [[f.findtext(A+"t") for f in p.element.iter(A+"fld")
                             if f.get("type", "").lower() == "slidenum"] for p in parts]
         for image in slide.element.iter(A+"blip"):
@@ -68,6 +107,7 @@ def snapshot(path):
                 continue
             chart = shape.chart.part
             page["charts"].append(charts.setdefault(chart, len(charts)))
+            page["chart_sources"].append(list(chart_sources(chart)))
             book = chart.chart_workbook.xlsx_part
             if book is None:
                 review.append((n, "no embedded workbook"))

@@ -2,6 +2,7 @@
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from shutil import copyfile, which
 import subprocess
@@ -9,9 +10,10 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from lxml import etree as ET
+from pptx import Presentation
 
 from edit import SCRIPTS, batch, cli, copy_result, local
-from samples import pictures, sections, structured
+from samples import P14, pictures, sections, structured
 
 PAGES = {"a-generated": 1, "original": 3, "title": 3, "chart": 4, "mixed": 2, "picture": 1,
          "multi": 4, "section": 4, "reverse": 3, "select": 2, "negative": 3, "repaired": 4}
@@ -80,7 +82,27 @@ def prepare(out, tmp):
         cli("validate", out/(stem+".pptx"), "--final")
 
 
+def verify_state(path, state):
+    """Two identical native reads can both misinterpret the source."""
+    deck = Presentation(path)
+    start = int(deck._element.get("firstSlideNum", "1"))
+    assert state["first"] == start and state["masters"] == len(deck.slide_masters), path.name
+    groups = []
+    index = 1
+    for group in deck._element.iter(P14+"section"):
+        size = len(group.findall(P14+"sldIdLst/"+P14+"sldId"))
+        groups.append(dict(name=group.get("name"), first=index, count=size))
+        index += size
+    assert state["sections"] == groups, path.name
+    for i, (slide, seen) in enumerate(zip(deck.slides, state["pages"], strict=True), 1):
+        expected = dict(id=slide.slide_id, number=start+i-1, shapes=len(slide.shapes),
+                        hidden=slide.element.get("show") in ("0", "false", "off"))
+        for key, value in expected.items():
+            assert seen[key] == value, (path.name, i, key, value, seen[key])
+
+
 def verify(inputs, results):
+    schema = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
     report = json.loads((results/"report.json").read_text(encoding="utf-8-sig"))
     assert report["application"] == "Microsoft PowerPoint" and report["preview"]
     rows = {r["file"]: r for r in report["results"]}
@@ -90,11 +112,13 @@ def verify(inputs, results):
         row = rows[name]
         assert row["ok"] and row["sourceIntact"] and not row["unstable"], name
         assert row["before"] == row["after"] and len(row["before"]["pages"]) == count, name
+        verify_state(inputs/name, row["before"])
         for i, page in enumerate(row["before"]["pages"], 1):
             for phase in ("before", "after"):
                 png = results/(stem+"."+phase)/f"slide-{i}.png"
                 assert sha256(png.read_bytes()).hexdigest().upper() == page["png"], png
-        cli("validate", results/name, "--final")
+        for path in (inputs/name, results/name):
+            cli("validate", path, "--final", *schema)
         data, = cli("roundtrip", inputs/name, results/name)
         assert data["slides"] == [count, count], name
         print(name, "OK", flush=True)

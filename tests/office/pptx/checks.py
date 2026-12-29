@@ -10,9 +10,12 @@ from zipfile import ZipFile
 from lxml import etree as ET
 from openpyxl import load_workbook
 from pptx import Presentation
+from pptx.oxml.ns import qn
+from pptx.util import Inches
 
 from edit import cli, copy_result, local
 from fixture import defense
+from native import verify_state
 
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 
@@ -112,6 +115,20 @@ def check_copy(source, result):
 
 
 def resave_check(source, folder):
+    # Both native reads could agree on 1–4 even though the original starts at 7.
+    pages = [dict(id=s.slide_id, number=i, hidden=False, shapes=len(s.shapes))
+             for i, s in enumerate(Presentation(source).slides, 7)]
+    state = dict(first=7, masters=1, sections=[], pages=pages)
+    verify_state(source, state)
+    for page in pages:
+        page["number"] -= 6
+    try:
+        verify_state(source, state)
+    except AssertionError as error:
+        assert "number" in str(error)
+    else:
+        raise AssertionError("native page numbering disagrees with input")
+
     # Chart values and appearance survive, but an unrelated tab is silently altered.
     same = folder/"identical.pptx"
     same.write_bytes(source.read_bytes())
@@ -133,6 +150,73 @@ def resave_check(source, folder):
     assert report["changes"] == [[2, "workbooks"]], report
 
 
+def equal_columns(source, folder):
+    ppt = Presentation(source)
+    chart, = [s.chart.part for s in ppt.slides[1].shapes if s.has_chart]
+    part = chart.chart_workbook.xlsx_part
+    book = load_workbook(BytesIO(part.blob))
+    sheet = book["Sheet1"]
+    for row in range(2, 5):
+        sheet[f"C{row}"] = sheet[f"B{row}"].value
+    buf = BytesIO()
+    book.save(buf)
+    part.blob = buf.getvalue()
+    base = folder/"columns.pptx"
+    ppt.save(base)
+    formula = chart._element.find(".//{*}val/{*}numRef/{*}f")
+    assert formula.text == "Sheet1!$B$2:$B$4"
+    formula.text = "Sheet1!$C$2:$C$4"
+    other = folder/"switched.pptx"
+    ppt.save(other)
+    cli("deck", other, "--check")
+    report = json.loads(cli("roundtrip", base, other, fails=True))
+    assert report["changes"] == [[2, "chart_sources"]], report
+
+    # Quoted sheet name and a one-level category list keep the same source.
+    formula.text = "'Sheet1'!$B$2:$B$4"
+    ref = chart._element.find(".//{*}cat/{*}strRef")
+    cache = ref.find(qn("c:strCache"))
+    ref.tag, cache.tag = qn("c:multiLvlStrRef"), qn("c:multiLvlStrCache")
+    level = ET.SubElement(cache, qn("c:lvl"))
+    level.extend(cache.findall(qn("c:pt")))
+    equivalent = folder/"equivalent.pptx"
+    ppt.save(equivalent)
+    cli("deck", equivalent, "--check")
+    cli("roundtrip", base, equivalent)
+
+
+def link_spans(folder):
+    url = "https://example.org/report"
+    for variant in ("first", "moved", "split", "notes", "hover"):
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        box = slide.shapes.add_textbox(*map(Inches, [1, 1, 6, .8]))
+        para = box.text_frame.paragraphs[0]
+        pieces = ["查看", "报告", "和", "报告"]
+        linked = {3} if variant == "moved" else {1}
+        if variant == "split":
+            pieces[1:2], linked = ["报", "告"], {1, 2}
+        for i, text in enumerate(pieces):
+            run = para.add_run()
+            run.text = text
+            if i in linked:
+                run.hyperlink.address = url
+        note = slide.notes_slide.notes_text_frame.paragraphs[0].add_run()
+        note.text = "报告"
+        note.hyperlink.address = url + ("/other" if variant == "notes" else "/notes")
+        box.click_action.hyperlink.address = url + ("/other" if variant == "hover" else "/hover")
+        box.element.find("{*}nvSpPr/{*}cNvPr/{*}hlinkClick").tag = qn("a:hlinkHover")
+        path = folder/(variant+".pptx")
+        deck.save(path)
+        if variant == "first":
+            continue
+        if variant == "split":
+            cli("roundtrip", folder/"first.pptx", path)
+        else:
+            report = json.loads(cli("roundtrip", folder/"first.pptx", path, fails=True))
+            assert report["changes"] == [[1, "links"]], report
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -145,6 +229,8 @@ if __name__ == "__main__":
         copy_result(source, full)
         check_copy(source, full)
         resave_check(full, folder)
+        equal_columns(full, folder)
+        link_spans(folder)
         if os.getenv("OFFICE_SCHEMAS"):
             cli("validate", full, "--schemas", os.environ["OFFICE_SCHEMAS"], "--final")
         caches(full, folder)

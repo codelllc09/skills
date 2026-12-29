@@ -42,7 +42,10 @@
 - `98442d4` 将负轴 ID 加 2³²，得到 2226939960、2180972856。只改轴 ID 即可打开。实测 2147483647 可开，2147483648、2147483649、4294967295 拒绝，0 重存后换号。现分配未占用的正整数，同步交叉引用，其余部件不动。
 - 新建示例改用两端均有的轴标签字体，去除与系列相同的单点样式。首次导出和立即再导出分别检查，防止把不稳定渲染误判为存档差异。
 - CN2 重开后仍有两个独立工作簿。仅把附表 257 改成 258 时，图表缓存核对通过，重存比较报第 2 页工作簿变化。
+- 合成反例中，B、C 两列同值，图表改指 C 列。`cb00f1b` 漏报，现报第 2 页 `chart_sources`。工作表名加引号、单层分类改为普通字符串引用均通过。
+- 同名链接移位、备注或形状悬停地址变更均报 `links`。只拆分相邻同址文字通过。
 - 非交互会话中，连空白稿另存也报 `0x8007000E`。使用已登录桌面的无窗口模式。结论仅覆盖上述版本和样稿，未验证所有模板、字体或自动修正行为。
+- Linux WPS 12.1.2.28080 独立桌面首次启动要求确认协议。只读加载现有配置后 RPC 仍在打开文件前返回 `0x80000008`。未计入验收。
 
 ## 仓库根目录复跑
 
@@ -53,7 +56,7 @@ flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 -
 flock -s . uv run --isolated --frozen --no-build --no-python-downloads --project skills/pptx python -B -X utf8 tests/office/pptx/arena.py
 ```
 
-原生回归单独运行。先生成到新目录，需 npm 依赖。再将输入和脚本放到 Windows，输出目录须不存在。最后用对应原件和结果核对。
+原生回归单独运行。先生成到新目录，需 npm 依赖。再将输入和脚本放到 Windows，输出目录须不存在。最后对照原稿核对原生页码、隐藏状态、分节、母版数及对象数。`verify` 设置 `OFFICE_SCHEMAS` 时也检查重存前后的基础标记。
 
 ```bash
 native=(uv run --isolated --frozen --no-build --no-python-downloads --project skills/pptx python -B -X utf8 tests/office/pptx/native.py)
