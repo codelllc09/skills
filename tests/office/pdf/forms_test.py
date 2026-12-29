@@ -167,6 +167,24 @@ class Applications(unittest.TestCase):
             self.assertEqual(mark["box"], box)
             check_mark("marks/page-0001.png", original, box)
 
+    def test_retired_appearances(self):
+        for flag, path in (("--final", "finalized.pdf"), ("--flatten", "archived.pdf")):
+            with self.subTest(mode=flag):
+                pages("fill", "registration.pdf", self.values, flag, path)
+                doc = PdfReader(path)
+                # Check the serialized objects, including content unreachable from the catalog.
+                objects = [doc.get_object(n) for n in doc.xref[0] if n]
+                forms = [obj.get_data() for obj in objects
+                         if isinstance(obj, dict) and obj.get("/Subtype") == "/Form"]
+                self.assertTrue(any(b"East Wing" in stream for stream in forms))
+                self.assertFalse(any(b"West Hall" in stream for stream in forms))
+                if flag == "--flatten":
+                    self.assertFalse(any(isinstance(obj, dict) and "/FT" in obj for obj in objects))
+                else:
+                    site = doc.pages[0]["/Annots"][2].get_object()
+                    self.assertEqual((site["/V"], site["/DV"]), ("E", "W"))
+                    self.assertEqual(site["/Opt"][0], ["W", "West Hall"])
+
     def test_registration(self):
         pages("fill", "registration.pdf", self.values, "edit.pdf")
         pages("fill", "registration.pdf", self.values, "print.pdf", "--flatten")

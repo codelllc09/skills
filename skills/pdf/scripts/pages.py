@@ -60,7 +60,11 @@ def xfa(reader):
     return get(get(reader.root_object, "/AcroForm", {}), "/XFA") is not None
 
 
-def encode(writer, expected_pages):
+def encode(writer, expected_pages, *, prune=False):
+    if prune:
+        # Replaced appearances and detached field parents can survive serialization.
+        # Preserve distinct live widgets even when their streams happen to match.
+        writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)
     buf = BytesIO()
     writer.write(buf)
     buf.seek(0)
@@ -71,13 +75,13 @@ def encode(writer, expected_pages):
 
 
 def save(writer, args, expected_pages, *, review=None, static=False, proof_pages=None):
-    buf, check = encode(writer, expected_pages)
+    buf, check = encode(writer, expected_pages, prune=getattr(args, "final", False) and not static)
     if review:
         review(check)
     if static:
         from typeset import flatten
         flatten(writer)
-        buf, check = encode(writer, expected_pages)
+        buf, check = encode(writer, expected_pages, prune=True)
         if has_form(check):
             raise ValueError("form field remains after flattening")
     # Render the checked bytes, including any flattening. Only undo paths created here.
