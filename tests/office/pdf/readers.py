@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageChops
 import pymupdf
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NameObject as Key, NumberObject, RectangleObject, TextStringObject
 
 from forms_test import FONT, PRINT, pages, print_view, render, write
 import samples
@@ -31,9 +32,10 @@ def pdfium(path, index):
     return render(path, index, mode="lcd")
 
 
+READERS = [pdfium, poppler, mupdf] + ([print_view] if PRINT else [])
+
+
 def check_badges():
-    if not FONT:
-        raise SystemExit("set OFFICE_CJK_FONT to a Chinese TrueType font")
     samples.badges()
     entries = {f"{key}{angle}": value for angle in (0, 90, 180, 270)
                for key, value in (("member", "李明 A36"), ("site", "E"), ("pin", "12345"))}
@@ -56,7 +58,7 @@ def check_badges():
     for page in doc.pages:
         link, = [a.get_object() for a in page["/Annots"] if a.get_object()["/Subtype"] == "/Link"]
         assert link["/A"]["/URI"] == "https://example.org/"
-    for reader in [pdfium, poppler, mupdf] + ([print_view] if PRINT else []):
+    for reader in READERS:
         control = reader("edit.pdf", 0)
         gray = control.convert("L")
         for x in (234, 258):
@@ -79,6 +81,43 @@ def check_badges():
         print(reader.__name__, "4 pages match, resave changed only code90")
 
 
+def check_lists():
+    samples.workshops("workshops.pdf", multiple=True)
+    plan = write("course.json", {"course": ["TS12", "TS10"]})
+    for angle in (0, 90, 180, 270):
+        writer = PdfWriter(clone_from="workshops.pdf")
+        field = writer.pages[0]["/Annots"][0].get_object()
+        for n, option in enumerate(field["/Opt"][4:], 5):
+            option[1] = TextStringObject(f"第{n:02}场 课程 A")
+        field["/MK"][Key("/R")] = NumberObject(angle)
+        if angle % 180:
+            field[Key("/Rect")] = RectangleObject([110, 84, 172, 260])
+        writer.write("list.pdf")
+        edit, static = f"list-edit{angle}.pdf", f"list-static{angle}.pdf"
+        args = ["fill", "list.pdf", plan, "--font", FONT]
+        pages(*args, "--final", edit)
+        pages(*args, "--flatten", static)
+        doc = PdfReader(edit)
+        course = doc.pages[0]["/Annots"][0].get_object()
+        assert course["/V"] == ["TS10", "TS12"] and course["/I"] == [9, 11]
+        assert doc.get_fields()["code"]["/V"] == "KEEP"
+        text = PdfReader(static).pages[0].extract_text()
+        assert all(f"第{i:02}场 课程 A" in text for i in range(9, 13))
+        for reader in READERS:
+            before, after = reader(edit, 0), reader(static, 0)
+            assert not ImageChops.difference(before, after).getbbox(), (reader.__name__, angle)
+            box = before.crop((220, 40, 344, 392) if angle % 180 else (220, 196, 572, 320))
+            gray = box.rotate(-angle, expand=True).convert("L")
+            for n, y in enumerate((18, 48, 76, 105)):
+                assert (gray.getpixel((300, y)) < 115) == bool(n % 2), (reader.__name__, angle, n)
+                lo, hi = gray.crop((8, y-10, 26, y+10)).getextrema()
+                assert hi-lo > 100, (reader.__name__, angle, n)
+        print(angle, "list labels and highlights match in", len(READERS), "views")
+
+
 if __name__ == "__main__":
+    if not FONT:
+        raise SystemExit("set OFFICE_CJK_FONT to a Chinese TrueType font")
     with TemporaryDirectory() as tmp, chdir(tmp):
         check_badges()
+        check_lists()
