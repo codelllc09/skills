@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 test("pdf placement, widget previews and printed appearances", t => {
-	const env = { ...process.env, PYTHONUTF8: "1", PYTHONDONTWRITEBYTECODE: "1" };
+	// Share compiled imports between CLI runs in this test only.
+	const tmp = mkdtempSync(path.join(tmpdir(), "pdf-forms-"));
+	t.after(() => rmSync(tmp, { recursive: true, force: true }));
+	const env = { ...process.env, PYTHONUTF8: "1", TMPDIR: tmp, PYTHONPYCACHEPREFIX: path.join(tmp, "pyc") };
+	delete env.PYTHONDONTWRITEBYTECODE;
 	const required = env.OFFICE_TESTS === "1" || env.GITHUB_ACTIONS === "true";
 	if (!required) env.UV_OFFLINE = "1";
 	const dir = path.resolve(import.meta.dirname, "../../../skills/pdf");
