@@ -33,3 +33,5 @@ test("pptx font checks distinguish missing families, missing glyphs and rendered
 	t => suite(t, "typography.py"));
 test("pptx connectors retain both targets, connection sites and arrows after editing",
 	t => suite(t, "connectors.py"));
+test("pptx native drawing appends free coordinates and connects existing shapes on just one slide",
+	t => suite(t, "drawing.py"));

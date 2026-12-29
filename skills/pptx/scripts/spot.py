@@ -43,10 +43,13 @@ class Parts:
             raise ValueError("expected one existing "+role+" relationship")
         return paths[0]
 
-    def locate(self, args):
-        if not 1 <= args.slide <= len(self.ids):
+    def slide_path(self, number):
+        if not 1 <= number <= len(self.ids):
             raise ValueError("slide out of range")
-        page = target(MAIN, self.slides[self.ids[args.slide-1].get(RID+"id")])
+        return target(MAIN, self.slides[self.ids[number-1].get(RID+"id")])
+
+    def locate(self, args):
+        page = self.slide_path(args.slide)
         part = self.related(page, "notesSlide") if args.notes else page
         if args.notes and self.related(part, "slide") != page:
             raise ValueError("invalid notes backlink")
