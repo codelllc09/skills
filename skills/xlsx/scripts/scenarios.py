@@ -19,7 +19,7 @@ from charts import affected_series, chart_parts, save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, fill_blanks, repair_shared, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
-from text_runs import edit_run, shared_item
+from text_runs import edit_run, encode_text, shared_item
 
 
 def unique_mapping(pairs):
@@ -88,7 +88,7 @@ def literal(cell, value, rich=None):
         cell.set("t", "inlineStr")
         if inline is None:
             inline = ET.Element(X+"is")
-            ET.SubElement(inline, X+"t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}).text = value
+            ET.SubElement(inline, X+"t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}).text = encode_text(value)
         cell.insert(0, inline)
         return
     if type(value) not in (int, float, bool) or not math.isfinite(value):

@@ -14,6 +14,15 @@ from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter
 import xlsxwriter
 from xlsxwriter.exceptions import XlsxWriterException
+from xlsxwriter.worksheet import Worksheet
+
+from text_runs import decode_text, encode_text
+
+
+class LiteralSheet(Worksheet):
+    # In constant-memory mode the pinned writer escapes inline strings here.
+    # Its default pattern misses the second code in e.g. _x0041_x0042_.
+    _escape_control_characters = staticmethod(encode_text)
 
 
 def convert(text, numeric, address):
@@ -56,7 +65,7 @@ def records(args):
 def write(args, draft):
     options = dict(constant_memory=True, strings_to_formulas=False, strings_to_urls=False, tmpdir=str(draft.parent))
     with xlsxwriter.Workbook(draft, options) as book:
-        ws = book.add_worksheet(args.sheet)
+        ws = book.add_worksheet(args.sheet, worksheet_class=LiteralSheet)
         head = book.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": "#164152"})
         blank = book.add_format()
         ws.freeze_panes(1, 0)
@@ -83,7 +92,8 @@ def verify(args, draft):
             if expected is None or actual is None or len(expected) != len(actual):
                 raise ValueError(f"row {n}: output size changed")
             for i, (want, cell) in enumerate(zip(expected, actual), 1):
-                if cell.data_type in ("f", "e", "b") or cell.value != want:
+                value = decode_text(cell.value) if isinstance(cell.value, str) else cell.value
+                if cell.data_type in ("f", "e", "b") or value != want:
                     raise ValueError(f"{get_column_letter(i)}{n}: value changed during conversion")
         return {"sheet": args.sheet, "records": n-1, "columns": len(expected)}
     finally:
