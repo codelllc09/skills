@@ -49,6 +49,16 @@ def registration():
     c.save()
 
 
+def subscription():
+    c = Canvas("subscription.pdf", pagesize=(360, 200), invariant=1)
+    c.drawString(75, 110, "Subscribe to event updates")
+    c.rect(39, 105, 22, 22)
+    c.acroForm.checkbox(name="updates", checked=True, x=40, y=106, size=20, borderWidth=2, fieldFlags="")
+    c.acroForm.textfield(name="code", x=40, y=36, width=150, height=24, value="KEEP")
+    c.showPage()
+    c.save()
+
+
 def ticket(filename="ticket.pdf", *, pages=2, choices=2):
     c = Canvas(filename, pagesize=(380, 240), invariant=1)
     c.drawString(24, 210, "Ticket number")

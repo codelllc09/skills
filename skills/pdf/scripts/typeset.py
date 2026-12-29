@@ -77,19 +77,28 @@ def set_color(canvas, color, fill):
     return True
 
 
-def appearance(writer, widget, font, text, align, comb=0):
+def field_frame(widget, border=1):
     from reportlab.pdfgen.canvas import Canvas
     x, y, right, top = map(float, widget["/Rect"])
     w, h = right-x, top-y
-    style = widget.get("/MK", DictionaryObject()).get_object()
+    style = get(widget, "/MK", {})
     if w <= 0 or h <= 0 or style.get("/R", 0) % 360:
         raise ValueError("unsupported field rectangle or rotation")
     buffer = BytesIO()
     canvas = Canvas(buffer, pagesize=(w, h))
-    fill = set_color(canvas, style.get("/BG"), True)
-    stroke = set_color(canvas, style.get("/BC"), False)
+    fill = set_color(canvas, get(style, "/BG"), True)
+    stroke = border != 0 and set_color(canvas, get(style, "/BC"), False)
     if fill or stroke:
-        canvas.rect(0.5, 0.5, w-1, h-1, fill=int(fill), stroke=int(stroke))
+        if not 0 <= border < min(w, h)/2:
+            raise ValueError("invalid field border width")
+        if stroke:
+            canvas.setLineWidth(border)
+        canvas.rect(border/2, border/2, w-border, h-border, fill=int(fill), stroke=int(stroke))
+    return canvas, buffer, w, h
+
+
+def appearance(writer, widget, font, text, align, comb=0):
+    canvas, buffer, w, h = field_frame(widget)
     canvas.addLiteral("/Tx BMC")
     if comb:
         if comb < len(text) or comb <= 0 or align not in (0, 1, 2):
@@ -117,6 +126,31 @@ def form_stream(writer, canvas, buffer, w, h):
     return stream
 
 
+def button_appearance(writer, widget, state):
+    ap = get(widget, "/AP", {})
+    normal = get(ap, "/N", {})
+    existing = get(normal, state)
+    if existing is not None:
+        return existing
+    # Check boxes can omit the off state (ISO 32000-1, 12.7.4.2.3).
+    # Give readers and print copies the same undecorated frame, without
+    # changing any shared states or inventing a missing selection mark.
+    if (state != "/Off" or not states(widget) or inherited(widget, "/FT") != "/Btn"
+            or int(inherited(widget, "/Ff", 0)) & (32768 | 65536)):
+        raise ValueError("missing button appearance")
+    border = get(widget, "/BS")
+    legacy = get(widget, "/Border", [0, 0, 1]) if border is None else [0, 0, 1]
+    if get(border, "/S", "/S") != "/S" or len(legacy) != 3 or any(legacy[:2]):
+        raise ValueError("missing off appearance for a styled checkbox")
+    canvas, buffer, w, h = field_frame(widget, float(get(border, "/W", legacy[2])))
+    frame = form_stream(writer, canvas, buffer, w, h)
+    ap, normal = DictionaryObject(ap), DictionaryObject(normal)
+    normal[Key("/Off")] = writer._add_object(frame)
+    ap[Key("/N")] = normal
+    widget[Key("/AP")] = ap
+    return frame
+
+
 def custom_fields(writer, fields, updates, path):
     font = font_name(path)
     for name, value in updates.items():
@@ -131,8 +165,7 @@ def custom_fields(writer, fields, updates, path):
             field[Key("/V")] = Key(value)
             for _, widget in record.widgets:
                 state = value if value in states(widget) else "/Off"
-                if state not in widget["/AP"]["/N"]:
-                    raise ValueError("missing button appearance")
+                button_appearance(writer, widget, state)
                 widget[Key("/AS")] = Key(state)
             continue
         comb = 0
@@ -193,7 +226,7 @@ def flatten(writer):
                 raise ValueError(issue+"; review before printing")
             normal = widget["/AP"]["/N"]
             if not hasattr(normal, "get_data"):
-                normal = normal[widget.get("/AS", "/Off")]
+                normal = button_appearance(writer, widget, widget.get("/AS", "/Off"))
             if list(normal.get("/Matrix", [1, 0, 0, 1, 0, 0])) != [1, 0, 0, 1, 0, 0]:
                 raise ValueError("transformed appearance requires a form editor")
             x, y, r, t = map(float, widget["/Rect"])

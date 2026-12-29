@@ -95,6 +95,7 @@ class Applications(unittest.TestCase):
     def setUpClass(cls):
         samples.application()
         samples.registration()
+        samples.subscription()
         samples.orientations()
         samples.ticket()
         samples.handout()
@@ -231,6 +232,46 @@ class Applications(unittest.TestCase):
         self.assertNotIn("Hall 1", result.stderr)
         self.assertEqual(PdfReader("screen-final.pdf").get_fields()["venue"]["/V"], "Hall 1")
         pages(*args, "--flatten", "screen-ticket-print.pdf", error="printing disabled on pages 2")
+
+    def test_optional_checkbox_off(self):
+        writer = PdfWriter(clone_from="subscription.pdf")
+        box = writer.pages[0]["/Annots"][0].get_object()
+        for key in ("/N", "/D", "/R"):
+            box["/AP"][key].pop("/Off", None)
+        writer.write("no-off.pdf")
+        original = Path("no-off.pdf").read_bytes()
+        plan = write("off.json", {"updates": "/Off"})
+        pages("fill", "subscription.pdf", plan, "expected-off.pdf")
+        pages("fill", "no-off.pdf", plan, "--final", "unchecked.pdf")
+        pages("fill", "no-off.pdf", plan, "--flatten", "unchecked-flat.pdf")
+        doc = PdfReader("unchecked.pdf")
+        self.assertEqual(doc.get_fields()["updates"]["/V"], "/Off")
+        self.assertEqual(doc.pages[0]["/Annots"][0].get_object()["/AS"], "/Off")
+        self.assertEqual(doc.get_fields()["code"]["/V"], "KEEP")
+        self.assertIsNone(PdfReader("unchecked-flat.pdf").get_fields())
+        for path in ("unchecked.pdf", "unchecked-flat.pdf"):
+            page = render(path).convert("L")
+            self.assertGreater(page.crop((86, 154, 114, 182)).getextrema()[0], 180)
+            self.assertLess(page.getpixel((83, 168)), 80)  # Original 2 pt border.
+            if PRINT:
+                self.assertIsNone(ImageChops.difference(print_view("expected-off.pdf"), print_view(path)).getbbox())
+        pages("fill", "unchecked.pdf", write("on.json", {"updates": "/Yes"}), "checked.pdf")
+        self.assertIsNone(ImageChops.difference(render("no-off.pdf"), render("checked.pdf")).getbbox())
+        box[Key("/V")] = box[Key("/AS")] = Key("/Off")
+        writer.write("already-off.pdf")
+        pages("fill", "already-off.pdf", write("other-code.json", {"code": "NEXT"}), "--flatten", "other-code.pdf")
+        region = (76, 144, 124, 192)
+        self.assertIsNone(ImageChops.difference(render("other-code.pdf").crop(region),
+                                               render("expected-off.pdf").crop(region)).getbbox())
+        box.pop("/BS")
+        box[Key("/Border")] = ArrayObject(map(NumberObject, (0, 0, 2)))
+        writer.write("legacy-box.pdf")
+        pages("fill", "legacy-box.pdf", plan, "legacy-off.pdf")
+        self.assertIsNone(ImageChops.difference(render("unchecked.pdf"), render("legacy-off.pdf")).getbbox())
+        box[Key("/Border")][0] = NumberObject(2)
+        writer.write("rounded-box.pdf")
+        pages("fill", "rounded-box.pdf", plan, "rounded-off.pdf", error="styled checkbox")
+        self.assertEqual(Path("no-off.pdf").read_bytes(), original)
 
     def test_refusals(self):
         for kind in ("ambiguous", "hidden", "empty"):
