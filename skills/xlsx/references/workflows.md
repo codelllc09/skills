@@ -47,7 +47,7 @@ book.save("draft.xlsx")
 
 仅用于已审核的可信 XLSX。将 `{"校准!F2":"=SUM(D2:D4)"}` 写入 `formulas.json`，运行 `"${book[@]}" formula input.xlsx formulas.json fixed.xlsx`。自动移除失效计算链，在副本重算并回填，不必再跑 `recalc`。
 
-- 可替换普通公式或填已有空格。确需把常量改成公式才加 `--replace-values`。未建格、共享组和数组区内不写。
+- 默认只替换普通公式或填已有空格。模板省略了空格时加 `--fill-missing`，限已声明范围内的既有行。把常量改成公式才加 `--replace-values`。共享组和数组区内不写。
 - 用本工作簿 A1 引用及[支持的函数](../scripts/formulas.py)。不接受名称、结构化引用或外部引用。核对依赖结果，关键公式再试算。外来文字始终用 `edit`。
 
 ## 输入试算

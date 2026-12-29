@@ -15,7 +15,7 @@ ARITY = {
     for low, high, names in (
         (0, 0, "FALSE TRUE"),
         (1, 1, "ABS COUNTBLANK DAY INT ISBLANK ISERROR ISNUMBER ISTEXT LEN MONTH NOT TRIM VALUE YEAR"),
-        (1, 2, "LEFT RIGHT"),
+        (1, 2, "IRR LEFT RIGHT"),
         (1, 255, "AND AVERAGE COUNT COUNTA MAX MIN OR SUM SUMPRODUCT"),
         (2, 2, "COUNTIF IFERROR MOD ROUND ROUNDDOWN ROUNDUP TEXT"),
         (2, 3, "AVERAGEIF DAYS360 FIND IF INDEX MATCH SUMIF"),
@@ -103,6 +103,42 @@ def replace(cell, value, sheets, replace_values):
         cell.remove(node)
     cell.attrib.pop("t", None)
     cell.insert(0, formula)
+
+
+def fill_blanks(root, missing, sheets):
+    """Insert omitted cell elements only in existing, unambiguous template rows."""
+    dim = root.find(X+"dimension")
+    if dim is None:
+        raise ValueError("template has no declared range")
+    left, top, right, bottom = bounds(dim.get("ref", ""))
+    pending = {}
+    for key, value in missing.items():
+        x, y, _, _ = bounds(key)
+        if not (left <= x <= right and top <= y <= bottom):
+            raise ValueError(f"{key}: outside the template range")
+        pending.setdefault(y, {})[x] = (key, value)
+    seen = set()
+    for row in root.findall(X+"sheetData/"+X+"row"):
+        y = int(row.get("r", "0"))
+        if y not in pending:
+            continue
+        if y in seen:
+            raise ValueError(f"duplicate template row {y}")
+        seen.add(y)
+        cells = {}
+        for cell in row.findall(X+"c"):
+            x, row_id, _, _ = bounds(cell.get("r", ""))
+            if row_id != y or x in cells or x in pending[y]:
+                raise ValueError(f"ambiguous cells in row {y}")
+            cells[x] = cell
+        for x, (key, value) in pending[y].items():
+            cell = ET.Element(X+"c", r=key)
+            replace(cell, value, sheets, False)
+            cells[x] = cell
+        row[:] = [cells[x] for x in sorted(cells)] + [node for node in row if node.tag != X+"c"]
+        row.attrib.pop("spans", None)
+    if seen != pending.keys():
+        raise ValueError("cannot insert missing template rows")
 
 
 def drop_chain(book, parts):

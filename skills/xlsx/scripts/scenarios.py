@@ -17,7 +17,7 @@ from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, to
 from cells import get_style
 from charts import save_with_charts
 from format_checks import X, array_cells, bounds
-from formulas import drop_chain, replace
+from formulas import drop_chain, fill_blanks, replace
 from package_io import check_conversion, relpath, save, xml
 
 
@@ -133,7 +133,7 @@ def local_validation(book, part, root):
     return "charts" if any(p.startswith("xl/charts/") for p in other) else "local"
 
 
-def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_values=False):
+def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_values=False, fill_missing=False):
     if not isinstance(changes, dict) or not changes:
         raise ValueError("supply a nonempty input mapping")
     by_sheet = defaultdict(dict)
@@ -178,7 +178,10 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
                 literal(cell, value)
             seen.add(key)
         if seen != values.keys():
-            raise ValueError(f"{name}: edit existing inputs only, missing {sorted(values.keys()-seen)}")
+            missing = {k: v for k, v in values.items() if k not in seen}
+            if not (formulas and fill_missing):
+                raise ValueError(f"{name}: edit existing cells only, missing {sorted(missing)}")
+            fill_blanks(root, missing, sheets)
         parts[part] = root
         if local:
             summary = [dict(sheet=name, state=state, cells=count, formulas=0, missing=0, errors=0,
@@ -249,7 +252,8 @@ def run(book, args, worksheets, recalc):
             raise ValueError("supply expected results")
         patch = args.action == "formula"
         parts, local = edit(book, sheets, case["set"], allow_local=args.action == "edit",
-                            formulas=patch, replace_values=patch and args.replace_values)
+                            formulas=patch, replace_values=patch and args.replace_values,
+                            fill_missing=patch and args.fill_missing)
         if local is not None and local[0]["validation"] == "local":
             # save reopens and compares the changed part byte-for-byte.
             save(book, args.output, parts)

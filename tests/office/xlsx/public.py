@@ -1,4 +1,4 @@
-"""Read-only local checks for two pinned tasks. Never open a calculation engine."""
+"""Read-only local checks for pinned tasks. Never open a calculation engine."""
 import argparse
 from hashlib import sha256
 from math import isclose
@@ -17,6 +17,9 @@ INPUTS = {
     },
     "v2": {
         "05_01_input.xlsx": "70d7ba7d0df2fa246846acf7aee99e5fb69e9449a33a5e52c593f0cab554ceba",
+    },
+    "v2-bond": {
+        "01_01_input.xlsx": "3e82f50dc6a2f66cfa086b9888e750d5a85583bfb51d466462849fb0ff96c17a",
     },
 }
 
@@ -56,6 +59,44 @@ def deferred_tax(sheet):
                 yield f"{col}{row}", value
 
 
+def bond(sheet):
+    # Infer yield by bisection, then value the remaining payments independently
+    # at each anniversary. Settlement is included in the sixth period.
+    price, coupon, face = (sheet[k].value for k in ("K4", "K5", "K8"))
+    def present(rate, years):
+        return sum(-coupon/(1+rate)**i for i in range(1, years+1)) + face/(1+rate)**years
+    low, high = 0, 1
+    for _ in range(60):
+        rate = (low+high)/2
+        if present(rate, 6) > price:
+            low = rate
+        else:
+            high = rate
+    yield "K7", rate
+    yield "N3", price
+    for i, col in enumerate("CDEFGH"):
+        final = i == 5
+        yield f"N{i+4}", coupon-(face if final else 0)
+        opening, close = present(rate, 6-i), present(rate, 5-i)
+        discount = close-opening
+        rate_tax = sheet[col+"13"].value
+        operating = sheet[col+"5"].value-sheet[col+"6"].value-sheet[col+"8"].value
+        loss = price-face if final else 0
+        tax = (operating-discount)*rate_tax
+        cash_tax = (operating+loss)*rate_tax
+        end = 0 if final else close
+        rows = {
+            7: discount, 9: operating-discount, 10: tax, 11: cash_tax, 12: tax-cash_tax,
+            16: opening, 17: end-opening, 18: end, 20: (opening-price)*rate_tax,
+            21: cash_tax-tax, 22: 0 if final else (end-price)*rate_tax, 24: 0, 26: 0,
+            29: -face if final else 0, 31: price, 32: -price if final else 0,
+            33: 0 if final else price, 35: 0, 36: loss, 37: loss,
+        }
+        for row, value in rows.items():
+            if sheet[f"{col}{row}"].value is None:
+                yield f"{col}{row}", value
+
+
 def same(a, b):
     if type(a) in (int, float) and type(b) in (int, float):
         return isclose(a, b, abs_tol=1e-8, rel_tol=0)
@@ -81,10 +122,16 @@ def check(version, src, dst, digest, *, changed=False):
         raise ValueError(f"{src.name}: changed sheets or tables")
     if version == "v1" and shared(src) != shared(dst):
         raise ValueError(f"{dst.name}: changed shared formulas")
+    if version == "v2-bond":
+        note = after.active["B7"].comment
+        if not note or note.text != before.active["B7"].comment.text:
+            raise ValueError(f"{dst.name}: lost source comment")
     if changed:
-        key, value = ("C2", raw.active["H11"].value) if version == "v1" else ("I3", 0.25)
+        key, value = {"v1": ("C2", raw.active["H11"].value), "v2": ("I3", 0.25),
+                      "v2-bond": ("K4", 23100)}[version]
         before.active[key] = raw.active[key] = value
-    expected = dict((iterations if version == "v1" else deferred_tax)(raw.active))
+    judge = {"v1": iterations, "v2": deferred_tax, "v2-bond": bond}[version]
+    expected = dict(judge(raw.active))
     errors = []
     for row in before.active.iter_rows():
         for cell in row:

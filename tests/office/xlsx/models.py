@@ -1,5 +1,8 @@
 """Synthetic models for date conversion, fixed arrays and formula repairs."""
 from datetime import datetime
+from openpyxl import Workbook
+from openpyxl.comments import Comment
+from openpyxl.worksheet.datavalidation import DataValidation
 import xlsxwriter
 
 
@@ -62,3 +65,19 @@ def defect_rate(folder):
         ws.write_row("A1", ["总数", "不合格", "不合格率"])
         ws.write_row("A2", [0, 0])
         ws.write_formula("C2", "=B2/A2", wb.add_format({"num_format": "0.0%"}), "#DIV/0!")
+
+
+def template(folder):
+    wb = Workbook()
+    wb.template = True
+    ws = wb.active
+    ws.title = "验收"
+    ws.append(["上限", "实测", "结果", "库区", "超出量", "备注"])
+    ws.append([8, 5, None, "甲", None, "冷藏"])
+    ws.append([10, 11, None, "乙", None, "复查"])
+    ws["A5"] = "签字"
+    ws["C1"].comment = Comment("等于上限算通过", "质控")
+    validation = DataValidation(type="list", formula1='"甲,乙"')
+    ws.add_data_validation(validation)
+    validation.add("D2:D3")
+    wb.save(folder/"accept.xltx")

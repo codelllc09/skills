@@ -1,6 +1,6 @@
 # XLSX 第二轮
 
-基线 `31ccba0`。沿用[首轮](README.md)环境，新增题均为虚构数据。测试按题生成输入，验收独立于写入脚本。反例和同题变体不另计。
+基线 `31ccba0`。沿用[首轮](README.md)环境及公开数据许可。L 系列为虚构数据，按题生成输入，验收独立于写入脚本。反例和同题变体不另计。
 
 | 任务 | 必须保留与验收 | 基线 → 当前 |
 |---|---|---|
@@ -15,6 +15,8 @@
 | L11 按状态汇总带单引号的表名 | 保留原表。合格数 17，切换复验并改数量得 12 | 需手改公式 → 通过 |
 | L12 修正温控告警缓存 | 定位 3 个旧值，区分数值 0 和布尔假。保留隐藏参数表，超限一次 | 通过 → 通过 |
 | L13 零分母时不显示不合格率 | 0 件返回空串，8 件中 0、1 件不合格分别显示 0.0%、12.5% | 需手改公式 → 通过 |
+| L14 从 XLTX 生成验收单，补结果和超出量 | 两行分别通过、超限 1。保留原件、批注、下拉和列顺序，不新增行 | 无补格命令 → 通过 |
+| [V2 Verified](https://huggingface.co/datasets/KAKA22/SpreadsheetBench-v2/tree/639f0bb8ddcc547cc35d40b8270458935cc8da64) Template 01_01，补六年债券表 | 二分求收益率，逐年折现剩余付款。保留给定费用和 B7 批注 | 缺格被拒 → 两组各 116 格通过 |
 
 ## 重跑
 
@@ -27,3 +29,5 @@ flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 t
 `formula.py` 验证仅移除旧计算链及其声明。共享组内写入、缺参数的 `ROUND`、重复地址、外部引用、隐式覆盖常量均拒绝。LibreOffice 26.8.3.1 可算出 `ROUND(D2)`，但 [Excel 要求第二个参数](https://support.microsoft.com/en-us/excel/functions/round-function)。
 
 [公开题](README.md)改用 `formula`，V1 加 `--replace-values`。三份均保留 H4:H11 的 8 个共享公式。C2 改为 H11 对应日期后均返回 10。V2 原税率及 25% 两组各 67 格通过。变体命名为 `<原文件名去扩展名>.changed.xlsx`，与成品同目录，用 `public.py` 原命令加 `--changed` 核对。
+
+V2 新题用 `--fill-missing`。假设发行款计入期初，末期还本并确认折价损失。仅按此口径验算，未用官方评分器。将 `01_01_input.xlsx` 的成品及 K4 改为 23100 的变体放入输出目录，运行 `"${py[@]}" tests/office/xlsx/public.py v2-bond "$INPUTS" "$OUTPUTS" --changed`。

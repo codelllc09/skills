@@ -101,10 +101,40 @@ def defects(folder):
     assert [r["actual"] for r in rows] == [r["expect"] for r in rules]
 
 
+def template(folder, live):
+    models.template(folder)
+    src, draft, out = folder/"accept.xltx", folder/"book.xlsx", folder/"accepted.xlsx"
+    original = src.read_bytes()
+    cli("package_io.py", src, draft, local=True)
+    assert src.read_bytes() == original and not load_workbook(draft).template
+    changes = {}
+    for i in (2, 3):
+        changes[f"验收!E{i}"] = f"=MAX(0,B{i}-A{i})"
+        changes[f"验收!C{i}"] = f'=IF(B{i}<=A{i},"通过","超限")'
+    if not live:
+        rejected("missing", "workbook.py", "formula", draft, payload(folder, changes), out)
+        for key, error in (("C4", "missing template rows"), ("G2", "outside"), ("C6", "outside")):
+            data = payload(folder, {"验收!"+key: "=A2"})
+            rejected(error, "workbook.py", "formula", "--fill-missing", draft, data, out)
+        return
+    cli("workbook.py", "formula", draft, payload(folder, changes), out, "--fill-missing")
+    cli("validate.py", out, "--final")
+    with ZipFile(draft) as before, ZipFile(out) as after:
+        assert set(before.namelist()) == set(after.namelist())
+        assert {n for n in before.namelist() if before.read(n) != after.read(n)} == {PART}
+        row = ET.fromstring(after.read(PART)).find('.//{*}row[@r="2"]')
+        assert [c.get("r") for c in row.findall("{*}c")] == [col+"2" for col in "ABCDEF"]
+    ws = load_workbook(out, data_only=True).active
+    assert (ws["C2"].value, ws["E2"].value, ws["C3"].value, ws["E3"].value) == ("通过", 0, "超限", 1)
+    assert ws["C1"].comment.text == "等于上限算通过" and ws["A5"].value == "签字"
+    assert str(ws.data_validations.dataValidation[0].sqref) == "D2:D3"
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
         dates(folder, sys.argv[1] == "live")
+        template(folder, sys.argv[1] == "live")
         if sys.argv[1] == "live":
             for check in (dilution, quality, alarms, defects):
                 check(folder)

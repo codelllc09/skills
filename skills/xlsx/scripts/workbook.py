@@ -175,6 +175,7 @@ def main():
             cmd.add_argument("data", type=Path, help="trial cases, input values or explicit formulas in JSON")
         if action == "formula":
             cmd.add_argument("--replace-values", action="store_true", help="also allow replacing existing constants")
+            cmd.add_argument("--fill-missing", action="store_true", help="fill omitted cells inside existing template rows")
         if action in ("recalc", "edit", "formula"):
             cmd.add_argument("output", type=Path)
         if action in ("verify", "recalc", "trial", "edit", "formula"):
