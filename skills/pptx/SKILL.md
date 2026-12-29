@@ -35,6 +35,8 @@ deck=("${py[@]}" "$S/scripts/deck.py")
 
 未指定风格时，默认严肃、沉稳、简洁。文字只用黑、灰，特殊强调才用红，链接和图表标签也遵守。同页少用彩色。表格默认用学术三线表。用户指定活泼、清新等风格时按其要求设计。指定模板按模板，修改旧稿沿用原稿。
 
+页面标题和正文在 Windows 上中文首选微软雅黑，英文与数字首选 Arial，其次 Helvetica。Linux 或相应字体缺失时，中文用思源黑体，英文与数字用 Nimbus Sans。表格、结构图、流程图、框图和数据图表内，中文用宋体，英文与数字用 Times New Roman。
+
 用 Node 22 和 PptxGenJS 建可编辑对象。将[示例](scripts/create.cjs)复制到空目录，替换数据、标题、注脚和备注。默认稿用[默认版式](references/design.md#默认版式)的 `save.report()`，指定风格可自行建稿。两者都用 `await save(deck, "deck.pptx")` 保存。
 
 ```bash

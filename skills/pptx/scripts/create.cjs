@@ -1,5 +1,7 @@
 // Copy into the build directory and replace the example content before delivery.
 const { writeFileSync } = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const { join } = require("node:path");
 const { DOMParser, XMLSerializer } = require("@xmldom/xmldom");
 const JSZip = require("jszip");
 const PptxGenJS = require("pptxgenjs");
@@ -9,6 +11,38 @@ const colors = Object.freeze({
   paper: "FFFFFF", ink: "171717", muted: "585858", faint: "BDBDBD", emphasis: "AF2323",
 });
 const series = ["333333", "868686", colors.faint, colors.muted, "A4A4A4", "D4D4D4"];
+
+// Probe only when creating a default report. A substituted match is not proof of installation.
+let inventory;
+function installedFonts() {
+  if (inventory !== undefined) return inventory;
+  try {
+    const options = { encoding: "utf8", windowsHide: true, timeout: 4000, stdio: ["ignore", "pipe", "ignore"] };
+    const names = process.platform === "win32"
+      ? execFileSync(join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+          ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.Drawing; " +
+           "[System.Drawing.FontFamily]::Families | ForEach-Object { $_.GetName(1033) }"], options)
+      : execFileSync("fc-list", ["-f", "%{family}\\n"], options);
+    inventory = names.trim() ? names.trim().split(/[,\r\n]+/) : null;
+  } catch {
+    inventory = null;
+  }
+  return inventory;
+}
+
+function bodyFonts(lang, { platform = process.platform, families = platform === process.platform ? installedFonts() : null } = {}) {
+  const available = families && new Set(families.map(name => name.trim().toLowerCase()));
+  const has = name => available?.has(name.toLowerCase()) ?? (platform === "win32");
+  const traditional = /^zh-(TW|HK|MO|Hant)/i.test(lang);
+  const regions = traditional ? ["TC", "TW", "HC", "HK", "SC", "CN"] : ["SC", "CN", "TC", "TW", "HC", "HK"];
+  const han = [...regions.map(region => "Source Han Sans " + region), "Source Han Sans"];
+  const east = platform !== "linux" && has("Microsoft YaHei") ? "Microsoft YaHei" : han.find(has) || han[0];
+  const latin = platform !== "linux" && ["Arial", "Helvetica"].find(has) || "Nimbus Sans";
+  return { east, latin };
+}
+
+// PptxGenJS writes one face for every script. Mark the defaults until save() splits them.
+const BODY = "+mn-lt", FIGURE = "+mj-lt";
 
 function academicTable(rows, options) {
   const none = { type: "none", pt: 0 };
@@ -37,32 +71,37 @@ function academicTable(rows, options) {
 }
 
 // Only the default builder opts into the neutral theme. Preserve caller-supplied decks.
-function report({ title = "", lang = "zh-CN", fontFace } = {}) {
+function report({ title = "", lang = "zh-CN", fontFace, target } = {}) {
   const deck = new PptxGenJS();
   deck.layout = "LAYOUT_WIDE";
   deck.title = title;
   deck.author = "";
   deck.company = "";
-  const font = fontFace || (/^zh-(TW|HK|MO|Hant)/i.test(lang) ? "Microsoft JhengHei" : "Microsoft YaHei");
+  const body = fontFace ? { east: fontFace, latin: fontFace } : bodyFonts(lang, target);
+  const figure = fontFace ? body : { east: "SimSun", latin: "Times New Roman" };
   const { paper, ink, muted } = colors;
-  deck.theme = { headFontFace: font, bodyFontFace: font };
-  reports.set(deck, font);
+  deck.theme = { headFontFace: body.latin, bodyFontFace: body.latin };
+  reports.set(deck, { body, figure });
   deck.defineSlideMaster({
     title: "REPORT", background: { color: paper },
-    slideNumber: { x: 12, y: 6.88, w: 0.6, h: 0.32, align: "right", fontFace: font, fontSize: 12, color: muted },
+    slideNumber: { x: 12, y: 6.88, w: 0.6, h: 0.32, align: "right", fontFace: BODY, fontSize: 12, color: muted },
   });
 
   function text(slide, content, x, y, w, h, fontSize, options = {}) {
     slide.addText(content, {
-      x, y, w, h, isTextBox: true, lang, fontFace: font, fontSize, margin: 0, color: ink, valign: "middle",
+      x, y, w, h, isTextBox: !options.shape, lang, fontFace: options.shape ? FIGURE : BODY,
+      fontSize, margin: 0, color: ink, valign: "middle",
       paraSpaceAfter: 0, ...options,
     });
+  }
+  function figureText(slide, content, x, y, w, h, fontSize, options = {}) {
+    text(slide, content, x, y, w, h, fontSize, { fontFace: FIGURE, ...options });
   }
   function page() {
     const slide = deck.addSlide({ masterName: "REPORT" });
     const addTable = slide.addTable.bind(slide);
     slide.addTable = (rows, options = {}) => addTable(academicTable(rows, options), {
-      autoPage: false, fontFace: font, margin: [.06, .09, .06, .09],
+      autoPage: false, fontFace: FIGURE, margin: [.06, .09, .06, .09],
       valign: "middle", fill: {color: paper}, ...options,
     });
     // PptxGenJS uses its own chart colors even when the theme is neutral.
@@ -74,18 +113,19 @@ function report({ title = "", lang = "zh-CN", fontFace } = {}) {
         : slices ? data[0].values.length : data.length;
       const defaults = {
         chartColors: Array.from({length: count}, (_, i) => series[i % series.length]),
-        catAxisLabelFontFace: font, valAxisLabelFontFace: font, dataLabelFontFace: font,
-        titleFontFace: font, legendFontFace: font,
+        catAxisLabelFontFace: FIGURE, valAxisLabelFontFace: FIGURE, serAxisLabelFontFace: FIGURE,
+        catAxisTitleFontFace: FIGURE, valAxisTitleFontFace: FIGURE, serAxisTitleFontFace: FIGURE,
+        titleFontFace: FIGURE, legendFontFace: FIGURE, dataLabelFontFace: FIGURE,
       };
       return combo ? add(type, { ...defaults, ...(data || options) }) : add(type, data, { ...defaults, ...options });
     };
     return slide;
   }
-  return { deck, page, text, font, colors };
+  return { deck, page, text, figureText, font: body.east, latinFont: body.latin, colors };
 }
 
 function example() {
-  const { deck, page, text: label, font } = report({ title: "配送時效", lang: "zh-TW" });
+  const { deck, page, text: label } = report({ title: "配送時效", lang: "zh-TW" });
   const { ink, muted, faint, emphasis } = colors;
 
   const slide = page();
@@ -98,7 +138,7 @@ function example() {
     x: 0.65, y: 2.72, w: 7.15, h: 3.6, barDir: "col", showLegend: false,
     altText: "平均配送時間從一月的 3.5 天縮短至四月的 2.5 天。",
     chartColors: [faint, faint, faint, emphasis],
-    catAxisLabelFontFace: font, catAxisLabelFontSize: 15, catAxisLabelColor: ink,
+    catAxisLabelFontSize: 15, catAxisLabelColor: ink,
     valGridLine: { style: "none" }, valAxisMinVal: 0, valAxisMaxVal: 4, valAxisMajorUnit: 1,
     valAxisLabelFontSize: 12, valAxisLabelColor: muted, valAxisLineShow: false, valAxisMajorTickMark: "none",
     catAxisLineColor: muted, catAxisMajorTickMark: "none",
@@ -123,7 +163,39 @@ async function save(deck, output) {
   const read = async path => parser.parseFromString(await zip.file(path).async("string"), "application/xml");
   const put = (path, doc) => zip.file(path, serializer.serializeToString(doc));
   const types = await read("[Content_Types].xml");
-  if (reports.has(deck)) {
+  const fonts = reports.get(deck);
+  function splitFonts(doc, chart = false) {
+    if (!fonts) return false;
+    // The shared pie/ring label style ignores dataLabelFontFace even when each point uses it.
+    if (chart) for (const tag of ["c:pieChart", "c:doughnutChart"]) {
+      for (const labels of all(doc, tag).flatMap(plot => all(plot, "c:dLbls"))) {
+        const point = children(labels, "c:dLbl")[0], common = children(labels, "c:txPr")[0];
+        if (common && point && all(point, "a:latin")[0]?.getAttribute("typeface") === FIGURE)
+          for (const face of all(common, "a:latin")) face.setAttribute("typeface", FIGURE);
+      }
+    }
+    let changed = false;
+    for (const latin of all(doc, "a:latin")) {
+      const marker = latin.getAttribute("typeface");
+      if (marker !== BODY && marker !== FIGURE) continue;
+      const props = latin.parentNode;
+      let east = children(props, "a:ea")[0];
+      // Keep real theme references (+mn-ea, +mj-ea) and explicit run overrides.
+      if (east ? east.getAttribute("typeface") !== marker : !chart) continue;
+      const pair = marker === BODY ? fonts.body : fonts.figure;
+      if (!east) {
+        east = doc.createElementNS(latin.namespaceURI, "a:ea");
+        props.insertBefore(east, latin.nextSibling);
+      }
+      latin.setAttribute("typeface", pair.latin);
+      east.setAttribute("typeface", pair.east);
+      const complex = children(props, "a:cs")[0];
+      if (complex?.getAttribute("typeface") === marker) complex.setAttribute("typeface", "+mn-cs");
+      changed = true;
+    }
+    return changed;
+  }
+  if (fonts) {
     // New text and charts inserted later in PowerPoint also use the report palette.
     const path = "ppt/theme/theme1.xml";
     const theme = await read(path);
@@ -140,11 +212,16 @@ async function save(deck, output) {
     }
     for (const tag of ["a:majorFont", "a:minorFont"]) {
       const family = all(theme, tag)[0];
+      children(family, "a:ea")[0].setAttribute("typeface", fonts.body.east);
       for (const face of children(family, "a:font")) {
-        if (["Hans", "Hant"].includes(face.getAttribute("script"))) face.setAttribute("typeface", reports.get(deck));
+        if (["Hans", "Hant"].includes(face.getAttribute("script"))) face.setAttribute("typeface", fonts.body.east);
       }
     }
     put(path, theme);
+    for (const file of zip.file(/^ppt\/slide(?:Layouts|Masters)\/slide(?:Layout|Master)\d+\.xml$/)) {
+      const doc = await read(file.name);
+      if (splitFonts(doc)) put(file.name, doc);
+    }
   }
   // The generator writes an extra master declaration for every additional slide.
   for (const item of all(types, "Override")) {
@@ -165,7 +242,7 @@ async function save(deck, output) {
       ...["a:stCxn", "a:endCxn"].flatMap(k => all(doc, k).map(n => n.getAttribute("id"))),
     ]);
     let id = props.reduce((max, n) => Math.max(max, Number(n.getAttribute("id"))), 0);
-    let changed = false;
+    let changed = splitFonts(doc);
     // PptxGenJS can repeat paragraph properties before each formatted run.
     for (const paragraph of all(doc, "a:p")) {
       const [first, ...repeated] = children(paragraph, "a:pPr");
@@ -222,6 +299,7 @@ async function save(deck, output) {
   put("[Content_Types].xml", types);
   for (const file of zip.file(/^ppt\/(presentation|charts\/chart\d+)\.xml$/)) {
     const doc = await read(file.name);
+    if (file.name.startsWith("ppt/charts/")) splitFonts(doc, true);
     const notes = all(doc, "p:notesMasterIdLst")[0];
     const slides = all(doc, "p:sldIdLst")[0];
     if (notes && slides) slides.parentNode.insertBefore(notes, slides);

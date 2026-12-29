@@ -13,6 +13,43 @@ from pptx import Presentation
 
 from edit import SCRIPTS, cli
 
+FIGURE = ("SimSun", "Times New Roman")
+
+FONTS = """
+const save = require('./create.cjs');
+const assert = require('node:assert/strict');
+const win = ['Microsoft YaHei','Arial','Helvetica'];
+const open = ['Source Han Sans CN','Source Han Sans TW','Nimbus Sans'];
+function make(platform, families, lang='zh-CN') {
+  return save.report({lang, target:{platform,families}});
+}
+for (const [families,east,latin] of [
+  [['Microsoft YaHei','Helvetica'],'Microsoft YaHei','Helvetica'],
+  [['Arial'],'Source Han Sans CN','Arial'],
+  [['Microsoft YaHei'],'Microsoft YaHei','Nimbus Sans'],
+  [[], 'Source Han Sans CN','Nimbus Sans'],
+]) {
+  const {font,latinFont} = make('win32', [...families,...open]);
+  assert.deepEqual([font,latinFont],[east,latin]);
+}
+assert.equal(make('linux', open, 'zh-TW').font,'Source Han Sans TW');
+async function build(platform) {
+  const {deck,page,text,figureText} = make(platform,[...win,...open]);
+  const s = page();
+  text(s, '正文 ABC 123', .7,.4,8,.7,24);
+  figureText(s, '输入 A 12', .7,1.5,3,.6,18, {shape:deck.ShapeType.rect});
+  figureText(s, '输出 B 34', 4.2,1.5,3,.6,18);
+  text(s, 'Custom 56', 8,1.5,3,.6,18, {fontFace:'Courier New'});
+  s.addTable([['指标','分组 A'],['数量',12]], {x:.7,y:3,w:5,h:2});
+  s.addChart(deck.ChartType.line,[{name:'指标',labels:['甲','乙'],values:[1,2]}],{
+    x:6.5,y:2.6,w:6,h:4,showTitle:true,title:'结果 A',showLegend:true,showValue:true,
+    showCatName:false,showCatAxisTitle:true,catAxisTitle:'批次',showValAxisTitle:true,valAxisTitle:'件数'});
+  await save(deck,platform+'.pptx');
+}
+(async()=>{for(const platform of ['win32','linux'])await build(platform)})()
+  .catch(error=>{console.error(error);process.exitCode=1});
+"""
+
 SAMPLES = """
 const save = require('./create.cjs');
 const Deck = require('pptxgenjs');
@@ -61,6 +98,35 @@ def generate(tmp):
     code = doc.split("```js\n", 1)[1].split("\n```", 1)[0]
     for js in (code, SAMPLES):
         subprocess.run(["node", "-e", js], cwd=tmp, check=True, timeout=30)
+
+
+def font_pairs(root):
+    return {(latin.getparent().find("{*}ea").get("typeface"), latin.get("typeface"))
+            for latin in root.iter("{*}latin")}
+
+
+def check_fonts(tmp, schemas):
+    subprocess.run(["node", "-e", FONTS], cwd=tmp, check=True, timeout=30)
+    for name, body in (("win32", ("Microsoft YaHei", "Arial")), ("linux", ("Source Han Sans CN", "Nimbus Sans"))):
+        path = tmp/(name+".pptx")
+        cli("validate", path, "--final", *schemas)
+        with ZipFile(path) as archive:
+            def part(name):
+                return ET.fromstring(archive.read("ppt/"+name+".xml"))
+            for i in (1, 2):
+                theme = part("theme/theme"+str(i))
+                assert font_pairs(theme) == {body}
+                assert {f.get("typeface") for f in theme.iter("{*}font")
+                        if f.get("script") in ("Hans", "Hant")} == {body[0]}
+            assert font_pairs(part("slideLayouts/slideLayout2")) == {body}
+            slide = part("slides/slide1")
+            shapes = [s for s in slide.iter("{*}sp") if s.find(".//{*}r/{*}t") is not None]
+            assert [font_pairs(s) for s in shapes] == [{body}, {FIGURE}, {FIGURE}, {("Courier New",)*2}]
+            assert font_pairs(slide.find(".//{*}tbl")) == {FIGURE}
+            chart, = [ET.fromstring(archive.read(n)) for n in archive.namelist()
+                      if n.startswith("ppt/charts/chart") and n.endswith(".xml")]
+            assert font_pairs(chart) == {FIGURE}
+            assert len(chart.findall(".//{*}title")) == 3
 
 
 def check_default(path):
@@ -141,6 +207,7 @@ if __name__ == "__main__":
         install(tmp)
         generate(tmp)
         schemas = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
+        check_fonts(tmp, schemas)
         for stem in ("report", "numbers", "labels", "brand", "explicit"):
             path = tmp/(stem+".pptx")
             cli("validate", path, "--final", *schemas)

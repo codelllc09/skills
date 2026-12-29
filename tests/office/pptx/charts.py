@@ -8,7 +8,7 @@ from zipfile import ZipFile
 from lxml import etree as ET
 
 from edit import cli
-from styles import install
+from styles import FIGURE, font_pairs, install
 
 KINDS = ("bar", "line", "area", "radar", "pie", "doughnut", "combo", "scatter", "bubble", "bubble3d", "bar3d")
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
@@ -54,6 +54,7 @@ def check_chart(path, schemas):
         assert not any(f.is_dir() for f in archive.infolist())
         part, = [n for n in archive.namelist() if n.startswith("ppt/charts/chart") and n.endswith(".xml")]
         root = ET.fromstring(archive.read(part))
+        assert font_pairs(root) == {FIGURE}, (path, font_pairs(root))
         for color in root.iter("{*}srgbClr"):
             val = color.get("val")
             assert val[:2] == val[2:4] == val[4:], (part, val)
