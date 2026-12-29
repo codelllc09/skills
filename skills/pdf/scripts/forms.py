@@ -27,8 +27,10 @@ def inherited(obj, key, default=None):
     return default
 
 
-def widgets(doc):
-    for n, page in enumerate(doc.pages, 1):
+def widgets(doc, selected=None):
+    numbers = range(1, len(doc.pages)+1) if selected is None else sorted(selected)
+    for n in numbers:
+        page = doc.pages[n-1]
         for ref in get(page, "/Annots", []):
             widget = ref.get_object()
             if widget.get("/Subtype") == "/Widget":
@@ -117,7 +119,7 @@ class Field:
                     pages=sorted({n for n, _ in self.widgets}), widgets=boxes, issues=self.issues)
 
 
-def index(doc):
+def index(doc, *, selected=None):
     fields, by_widget, seen = {}, {}, set()
 
     def register(name, raw, linked):
@@ -154,10 +156,18 @@ def index(doc):
             by_widget[identity(w)] = entry
 
     form = get(doc.root_object, "/AcroForm", {})
-    for ref in get(form, "/Fields", []):
+    roots = get(form, "/Fields", [])
+    annotations = widgets(doc, selected)
+    if selected is not None:
+        # Only for reading back flat widgets after a full input identity check.
+        # Filtering indirect references first avoids parsing other pages' options.
+        annotations = list(annotations)
+        local = {identity(w) for _, _, w in annotations}
+        roots = [ref for ref in roots if identity(ref) in local]
+    for ref in roots:
         visit(ref.get_object())
     attached = set()
-    for n, page, widget in widgets(doc):
+    for n, page, widget in annotations:
         key = identity(widget)
         row = by_widget.get(key)
         if row is None:
@@ -192,11 +202,21 @@ def reconnect(writer, fields, selected):
 
 
 def snapshot(record):
-    return (get(record.raw, "/V"), tuple(widget.get("/AS") for _, widget in record.widgets))
+    return (inherited(record.raw, "/V"), tuple((n, widget.get("/AS")) for n, widget in record.widgets))
 
 
-def verify(doc, changes, untouched, *, final=False):
-    fields = index(doc)
+def readback_pages(original, changes):
+    """Shared widgets and parent fields can affect pages outside a local edit."""
+    touched = {n for name in changes for n, _ in original[name].widgets}
+    for record in original.values():
+        for n, widget in record.widgets:
+            if n in touched and ("/Parent" in widget or "/Kids" in widget or not record.linked):
+                return None
+    return touched
+
+
+def verify(doc, changes, untouched, *, final, pages):
+    fields = index(doc, selected=pages)
     checked = dict(changes)
     for name, expected in untouched.items():
         record = fields.get(name)

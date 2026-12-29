@@ -10,7 +10,9 @@ import re
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
-from forms import check_signatures, get, has_form, index, reconnect, snapshot, states, verify, visibility_issue
+from forms import (
+    check_signatures, get, has_form, index, readback_pages, reconnect, snapshot, states, verify, visibility_issue,
+)
 
 
 def selection(spec, count):
@@ -48,21 +50,26 @@ def xfa(reader):
     return bool(form and "/XFA" in form.get_object())
 
 
-def save(writer, output, expected_pages, *, changes=None, static=False, untouched=None, final=False):
+def encode(writer, expected_pages):
     buf = BytesIO()
     writer.write(buf)
     buf.seek(0)
     check = PdfReader(buf)
     if len(check.pages) != expected_pages:
         raise ValueError("page count changed")
-    if changes:
-        verify(check, changes, untouched or {}, final=final or static)
-    if static and changes:
+    return buf, check
+
+
+def save(writer, output, expected_pages, *, review=None, static=False):
+    buf, check = encode(writer, expected_pages)
+    if review:
+        review(check)
+    if static:
         from typeset import flatten
         flatten(writer)
-        return save(writer, output, expected_pages, static=True)
-    if static and has_form(check):
-        raise ValueError("form field remains after flattening")
+        buf, check = encode(writer, expected_pages)
+        if has_form(check):
+            raise ValueError("form field remains after flattening")
     with output.open("xb") as f:
         f.write(buf.getbuffer())
 
@@ -91,7 +98,6 @@ def fill(args):
     # Some writers match both the full name and its last component. Avoid
     # updating dept.code while filling an unrelated top-level field called code.
     shadowed = {k.rsplit(".", 1)[1] for k in original if "." in k}
-    untouched = {k: snapshot(row) for k, row in original.items() if k not in values}
     custom = {k: v for k, v in values.items() if original[k].kind == "/Btn" or
               (original[k].kind == "/Tx" and (args.font or original[k].flags & 16777216 or "." in k or k in shadowed)) or
               (original[k].kind == "/Ch" and original[k].flags & 131072)}
@@ -102,6 +108,13 @@ def fill(args):
     # A simple text edit can preserve it and leave unrelated pages alone.
     regenerate = get(get(reader.root_object, "/AcroForm", {}), "/NeedAppearances")
     final = args.final or args.flatten or (bool(custom) and getattr(regenerate, "value", False))
+    selected = None if final else readback_pages(original, values)
+    untouched = {k: snapshot(row) for k, row in original.items() if k not in values and
+                 (selected is None or any(n in selected for n, _ in row.widgets))}
+
+    def review(doc):
+        verify(doc, values, untouched, final=final, pages=selected)
+
     writer = PdfWriter(clone_from=reader)
     if custom or any(not original[k].linked for k in values):
         items = index(writer)
@@ -124,8 +137,7 @@ def fill(args):
             custom_fields(writer, items, custom, args.font)
     finally:
         logger.removeHandler(guard)
-    save(writer, args.output, len(reader.pages), changes=values, static=args.flatten,
-         untouched=untouched, final=final)
+    save(writer, args.output, len(reader.pages), review=review, static=args.flatten)
 
 
 def assemble(args):

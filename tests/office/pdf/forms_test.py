@@ -7,6 +7,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageChops
 import pypdfium2 as pdfium
@@ -231,6 +232,65 @@ class Applications(unittest.TestCase):
         if FONT:
             changes = write("custom.json", {"ticket": "中文"})
             pages("fill", "automatic.pdf", changes, "--font", FONT, "custom-loss.pdf", error="empty appearance")
+
+    def test_repeated_field(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        first, second = writer.pages
+        ref = first["/Annots"][0]
+        widget = ref.get_object()
+        parent = DictionaryObject()
+        for key in ("/T", "/FT", "/V", "/DV", "/Ff", "/DA", "/MaxLen"):
+            if key in widget:
+                parent[Key(key)] = widget.pop(key)
+        parent_ref = writer._add_object(parent)
+        widget[Key("/Parent")] = parent_ref
+        repeat = DictionaryObject(widget)
+        repeat[Key("/P")] = second.indirect_reference
+        repeat[Key("/Rect")] = RectangleObject([30, 60, 250, 85])
+        duplicate = writer._add_object(repeat)
+        parent[Key("/Kids")] = ArrayObject([ref, duplicate])
+        writer.root_object["/AcroForm"]["/Fields"][0] = parent_ref
+        second["/Annots"].append(duplicate)
+        writer.write("repeat.pdf")
+        info, = pages("inspect", "repeat.pdf", "--pages", "1")
+        self.assertEqual(info["fields"]["ticket"]["pages"], [1, 2])
+        changes = write("repeat.json", {"ticket": "C-305"})
+        pages("fill", "repeat.pdf", changes, "both.pdf")
+        after = PdfReader("both.pdf")
+        self.assertEqual(after.get_fields()["ticket"]["/V"], "C-305")
+        self.assertEqual(after.get_fields()["venue"]["/V"], "Hall 1")
+        for i, top in enumerate([134, 310]):
+            diff = ImageChops.difference(render("repeat.pdf", i), render("both.pdf", i))
+            x, y, r, b = diff.getbbox()
+            self.assertTrue(60 <= x < r <= 500 and top <= y < b <= top+50)
+        # Same name on an unrelated field must not be mistaken for another widget.
+        second["/Annots"][0].get_object()[Key("/T")] = TextStringObject("ticket")
+        writer.write("collision.pdf")
+        pages("fill", "collision.pdf", changes, "collision-out.pdf", error="ambiguous")
+
+    def test_readback_scope(self):
+        # Count actual widget reads, not elapsed time on a shared CI worker.
+        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+            import pages as cli
+        samples.ticket("packet.pdf", pages=24, choices=200)
+        plan = write("packet.json", {"ticket": "C-305"})
+        read = PdfReader.get_object
+
+        def observe(reader, *args, **kwargs):
+            obj = read(reader, *args, **kwargs)
+            if isinstance(obj, dict) and obj.get("/Subtype") == "/Widget":
+                seen.setdefault(reader, set()).add(obj["/T"])
+            return obj
+
+        for dest, flags, count in [("one.pdf", [], 1), ("all.pdf", ["--final"], 24)]:
+            seen = {}
+            args = [str(SCRIPT), "fill", "packet.pdf", plan, dest, *flags]
+            with patch.object(PdfReader, "get_object", observe), patch.object(sys, "argv", args):
+                cli.main()
+            self.assertEqual([len(names) for names in seen.values()], [24, count])
+            values = {k: v["/V"] for k, v in PdfReader(dest).get_fields().items()}
+            self.assertEqual(values.pop("ticket"), "C-305")
+            self.assertEqual(list(values.values()), ["Hall 1"] * 23)
 
     def test_selected_preview(self):
         plan = write("subset.json", [dict(page=1, box=[40, 70, 180, 90], text="Draft"),
