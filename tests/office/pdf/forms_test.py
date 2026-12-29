@@ -253,6 +253,31 @@ class Applications(unittest.TestCase):
         pages("fill", "ticket.pdf", changes, "--final", "complete.pdf")
         self.assertEqual(PdfReader("complete.pdf").get_fields()["venue"]["/V"], "Hall 1")
 
+    def test_stale_appearance_text(self):
+        writer = PdfWriter(clone_from="ticket.pdf")
+        writer.root_object["/AcroForm"][Key("/NeedAppearances")] = BooleanObject(True)
+        venue = writer.pages[1]["/Annots"][0].get_object()
+        venue[Key("/V")] = TextStringObject("Hall 2")
+        venue[Key("/I")] = ArrayObject([NumberObject(1)])
+        self.assertIn(b"(Hall 1)", venue["/AP"]["/N"].get_data())
+        writer.write("stale.pdf")
+        edit = write("edit-ticket.json", {"ticket": "C-307"})
+        pages("fill", "stale.pdf", edit, "draft-ticket.pdf")
+        self.assertIsNone(ImageChops.difference(render("stale.pdf", 1), render("draft-ticket.pdf", 1)).getbbox())
+        for mode in ("--final", "--flatten"):
+            pages("fill", "stale.pdf", edit, mode, mode[2:]+"-stale.pdf", error="appearance text")
+        confirmed = write("confirmed.json", {"ticket": "C-307", "venue": "Hall 2"})
+        pages("fill", "stale.pdf", confirmed, "--flatten", "confirmed.pdf")
+        text = PdfReader("confirmed.pdf").pages[1].extract_text()
+        self.assertIn("Hall 2", text)
+        self.assertNotIn("Hall 1", text)
+
+        writer = PdfWriter(clone_from="registration.pdf")
+        serial = writer.pages[0]["/Annots"][3].get_object()
+        serial[Key("/V")] = TextStringObject("KEEP-008")
+        writer.write("stale-code.pdf")
+        pages("fill", "stale-code.pdf", self.values, "--final", "wrong-code.pdf", error="appearance text")
+
     def test_viewer_generated_appearances(self):
         writer = PdfWriter(clone_from="ticket.pdf")
         writer.root_object["/AcroForm"][Key("/NeedAppearances")] = BooleanObject(True)
