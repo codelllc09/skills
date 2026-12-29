@@ -16,7 +16,7 @@ from calc_text import CalcText, escaped_results, excel_result
 from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
 from format_checks import array_cells, qualified_shared
-from table_refs import SheetTables, sheet_tables
+from table_refs import SheetTables, prepare_tables
 from text_runs import decode_text
 
 X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -132,6 +132,7 @@ def copy_book(book, dest, calculated=None, stale=None, text_lookup=None):
     sheets = {path: name for path, name, _ in worksheets(book)}
     results = {} if calculated is None else {name: path for path, name, _ in worksheets(calculated)}
     inputs = CalcText(book) if calculated is None else None
+    qualified = False
     with ZipFile(dest, "x") as out:
         for info in book.infolist():
             path = info.filename
@@ -140,8 +141,10 @@ def copy_book(book, dest, calculated=None, stale=None, text_lookup=None):
                 continue
             root = xml(book, path)
             if inputs is not None:
-                sheet_tables(book, path, root)
+                qualified |= prepare_tables(book, path, root)
                 inputs.prepare(root)
+                if qualified and inputs.inspects:
+                    raise ValueError("formulas inspecting table expressions need the original spreadsheet engine")
             if root.find(".//"+X+"f") is None:
                 out.writestr(copy(info), book.read(info))
                 continue

@@ -11,6 +11,8 @@ import xlsxwriter
 
 from local import PART, rejected
 from round1 import change_cell, cli
+from scenarios import compare
+from workbook import copy_book
 
 TABLE = "xl/tables/table1.xml"
 
@@ -89,6 +91,54 @@ def guards(folder):
         rejected("table header", "workbook.py", "edit", src, data, folder/"bad.xlsx")
 
 
+def preparation(folder):
+    src, temp = folder/"original.xlsx", folder/"temp.xlsx"
+    fixture(src)
+    mixed, inspect = folder/"mixed.xlsx", folder/"reads-formula.xlsx"
+    text = 'IF([@数量]=0,  "[@数量]",  [@[单价]]+SUM(Plan[数量]))'
+    change_cell(src, mixed, 1, "D4", lambda c: setattr(c.find("{*}f"), "text", text))
+    with ZipFile(mixed) as book:
+        copy_book(book, temp)
+    with ZipFile(temp) as book:
+        xml = ET.fromstring(book.read(PART))
+        assert xml.findtext(".//{*}c[@r='D4']/{*}f") == (
+            'IF(Lines[[#This Row],[数量]]=0,  "[@数量]",  Lines[[#This Row],[单价]]+SUM(Plan[数量]))')
+        assert xml.findtext(".//{*}c[@r='D8']/{*}f") == "SUBTOTAL(109,Lines[小计])"
+    change_cell(src, inspect, 2, "B4", lambda c: setattr(c.find("{*}f"), "text", "FORMULATEXT(收样!D4)"))
+    rejected("inspecting table", "workbook.py", "recalc", inspect, folder/"bad.xlsx")
+
+
+def recalc(folder):
+    src, out, data = folder/"orders.xlsx", folder/"filled.xlsx", folder/"input.json"
+    fixture(src)
+    original = src.read_bytes()
+    data.write_text(json.dumps({"收样!B4": 5}), encoding="utf-8")
+    cli("workbook.py", "edit", src, data, out)
+    assert src.read_bytes() == original
+    assert compare(out, {"收样!A4": "0012345678901234560", "收样!D4": 25, "收样!D7": 0, "收样!D8": 90,
+                         "汇总!B2": 90, "汇总!B3": 12, "汇总!B4": 15, "汇总!B5": "Lines[数量]"}, 0)["passed"]
+    with ZipFile(src) as before, ZipFile(out) as after:
+        assert before.namelist() == after.namelist()
+        for part in before.namelist():
+            if part in (PART, "xl/worksheets/sheet2.xml"):
+                formulas = [[f.text for f in ET.fromstring(z.read(part)).iter("{*}f")] for z in (before, after)]
+                assert formulas[0] == formulas[1]
+            else:
+                assert before.read(part) == after.read(part), part
+    cli("workbook.py", "verify", out)
+    compact = folder/"compact.xlsx"
+
+    def shorthand(root):
+        for f in root.iter("{*}f"):
+            f.text = f.text.replace("],[数量]]", "],数量]").replace("],[单价]]", "],单价]")
+    alter(src, compact, PART, shorthand)
+    cases = [{"set": {"收样!B4": value}, "expect": {"收样!D4": price, "收样!D8": 65+price,
+              "汇总!B2": 65+price, "汇总!B3": 7+(value or 0)}} for value, price in ((3, 15), (0, 0), (None, 0))]
+    data.write_text(json.dumps(cases), encoding="utf-8")
+    results, = cli("workbook.py", "trial", compact, data)
+    assert len(results) == 3 and all(row["passed"] for row in results)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as temp:
-        {"guards": guards}[sys.argv[1]](Path(temp))
+        {"guards": guards, "prepare": preparation, "recalc": recalc}[sys.argv[1]](Path(temp))

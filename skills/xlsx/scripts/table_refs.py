@@ -1,4 +1,7 @@
 """Bind Excel tables to worksheets by relationship, including hidden header rows."""
+import re
+
+from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
 from openpyxl.utils.cell import get_column_letter
 
 from format_checks import R, X, bounds
@@ -107,6 +110,71 @@ def sheet_tables(book, path, root):
         for cell in root.iter(X+"c"):
             sheet.read(cell)
     return sheet.check(book, root.find(X+"tableParts"))
+
+
+def containing(tables, address):
+    x, y, _, _ = bounds(address)
+    found = [t for t in tables if t.left <= x <= t.right and t.top <= y <= t.bottom]
+    if len(found) > 1:
+        raise ValueError(f"{address}: overlapping Excel tables")
+    return found[0] if found else None
+
+
+def map_references(text, transform):
+    """Change range tokens only. Preserve literals, escapes and the original spacing."""
+    if not text or "[" not in text:
+        return text
+    try:
+        tokens = Tokenizer("="+text).items
+    except (TokenizerError, IndexError) as exc:
+        raise ValueError("cannot parse table references") from exc
+    pieces, start = [], 0
+    for token in tokens:
+        if token.type == "WHITE-SPACE":
+            continue
+        pos = text.find(token.value, start)
+        if pos < 0 or text[start:pos].strip():
+            raise ValueError("ambiguous table reference")
+        pieces.append(text[start:pos])
+        value = token.value
+        if token.type == "OPERAND" and token.subtype == "RANGE" and "[" in value:
+            value = transform(value)
+        pieces.append(value)
+        start = pos+len(token.value)
+    if text[start:].strip():
+        raise ValueError("incomplete table reference")
+    return "".join(pieces)+text[start:]
+
+
+def calc_reference(table, ref):
+    """Calc needs the table name and full brackets for a current-row reference."""
+    name, _, rest = ref.partition("[")
+    if name and name.casefold() != table.name.casefold():
+        return ref
+    if not re.fullmatch(r"[^\W\d][\w.]*", table.name):
+        raise ValueError(f"{table.name}: unsupported table identifier")
+    selector = "["+rest
+    current = re.fullmatch(r"\[(?:\[#This Row\],|@)(?:\[([^\[\]]+)\]|([^\[\]]+))\]", selector, re.I)
+    if current:
+        label = current[1] or current[2]
+        selector = "[[#This Row],["+label+"]]"
+    return (name or table.name)+selector
+
+
+def prepare_tables(book, path, root):
+    tables = sheet_tables(book, path, root)
+    changed = False
+    if tables:
+        for node in root.iter(X+"f"):
+            if not node.text or "[" not in node.text:
+                continue
+            table = containing(tables, node.getparent().get("r", ""))
+            if table is not None:
+                result = map_references(node.text, lambda ref: calc_reference(table, ref))
+                if result != node.text:
+                    node.text = result
+                    changed = True
+    return changed
 
 
 class TableChecks:
