@@ -385,6 +385,7 @@ def main():
             cmd.add_argument("output", type=Path)
             if action == "overlay":
                 cmd.add_argument("--font", type=Path, action="append", help="TrueType font, repeat for fallbacks")
+                cmd.add_argument("--fit", action="store_true", help="fit dense static boxes, checking placed text for overlap")
             else:
                 cmd.add_argument("--font", type=Path, help="TrueType font for plain text and choice labels")
             cmd.add_argument("--proof", type=Path, metavar="DIR",
@@ -453,7 +454,7 @@ def document(args):
             raise ValueError("use fill for interactive forms")
         writer = PdfWriter(clone_from=reader, keep_initial_header=True)
         items = read_plan(args.values)
-        overlay(writer, items, args.font)
+        overlay(writer, items, args.font, fit=args.fit)
         proof_pages = sorted({item["page"]-1 for item in items}) if args.proof else None
         save(writer, args, len(reader.pages), proof_pages=proof_pages)
     elif args.action == "preview":

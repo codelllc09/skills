@@ -143,6 +143,42 @@ class Applications(unittest.TestCase):
         l, t, r, b = ink.getbbox()
         self.assertTrue(140 <= l < r <= 432 and 112 <= t < b <= 172)
 
+    def test_tight_static_entries(self):
+        import reportlab
+        latin = Path(reportlab.__file__).parent/"fonts/Vera.ttf"
+        entries = [dict(page=2, box=[73, 58, 147, 66], text="Été 014", align=1),
+                   dict(page=2, box=[134, 58, 210, 66], text="ID-23", align=1),
+                   dict(page=2, box=[76, 67, 211, 84], text="Ref 120-A\nReceipt 245", align=1)]
+        plan = write("compact.json", entries)
+        pages("overlay", "application.pdf", plan, "--font", latin, "strict.pdf", error="overlapping")
+        pages("overlay", "application.pdf", plan, "tight.pdf", "--font", latin, "--fit", "--proof", "tight")
+        check_proof("tight", "tight.pdf", 2)
+        text = PdfReader("tight.pdf").pages[1].extract_text()
+        for word in ("Été 014", "ID-23", "Ref 120-A", "Receipt 245"):
+            self.assertIn(word, text)
+        for view in [render] + ([print_view] if PRINT else []):
+            before, after = view("application.pdf", 1), view("tight.pdf", 1)
+            ink = ImageChops.difference(before, after)
+            l, t, r, b = ink.getbbox()
+            self.assertTrue(145 <= l < r <= 423 and 115 <= t < b <= 169, (l, t, r, b))
+            for region in ((150, 116, 266, 132), (296, 116, 420, 132),
+                           (152, 134, 422, 151), (152, 151, 422, 168)):
+                self.assertIsNotNone(ink.crop(region).getbbox())
+        self.assertIsNone(ImageChops.difference(render("application.pdf"), render("tight.pdf")).getbbox())
+
+    def test_tight_static_failures(self):
+        item = dict(page=1, box=[30, 30, 130, 44], text="Code", align=1)
+        for items, message in (([item, item], "overlapping"), ([dict(item, size=6)], "7 pt"),
+                               ([dict(item, text="W"*90)], "overflow"),
+                               ([dict(item, text="名字")], "--font"),
+                               ([dict(item, box=[-1, 30, 130, 44])], "outside"),
+                               ([dict(page=1, box=item["box"])], "missing text")):
+            with self.subTest(error=message):
+                plan = write("invalid-tight.json", items)
+                pages("overlay", "application.pdf", plan, "--fit", "--proof", "reject-proof",
+                      "reject.pdf", error=message)
+                self.assertFalse(Path("reject-proof").exists())
+
     def test_application(self):
         layout, = pages("layout", "application.pdf", "--pages", "2")
         box, = layout["rectangles"]

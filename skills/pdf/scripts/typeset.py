@@ -13,7 +13,7 @@ from forms import (
     appearance_placement, dictionaries, get, inherited, orient_appearance, states,
     text_style, visibility_issue, widget_layout,
 )
-from placement import entries_by_page, sheet
+from placement import entries_by_page, overlaps, sheet
 
 
 def font_name(path, name="Entry"):
@@ -65,7 +65,10 @@ def put_text(canvas, font, text, rect, align=0, requested=None, *, selected=Fals
         raise ValueError("unsupported alignment")
     x += inset + (w-2*inset-length*size) * (align/2)
     y += (h - (ascent+descent)*size)/2
-    ink = int(selected)
+    draw_line(canvas, spans, size, x, y, int(selected))
+
+
+def draw_line(canvas, spans, size, x, y, ink=0):
     canvas.setFillColorRGB(ink, ink, ink)
     line = canvas.beginText(x, y)
     for name, value in spans:
@@ -339,18 +342,140 @@ def flatten(writer):
     writer.root_object.pop("/AcroForm", None)
 
 
-def overlay(writer, items, paths):
+def glyph_metrics(font, paths):
+    """Cache single-glyph advances and ink bounds for this overlay only."""
+    from functools import lru_cache
+    from PIL import ImageFont
+    from reportlab.pdfbase import pdfmetrics
+    face = character_font(font)
+    em = 256
+    fonts = {name: ImageFont.truetype(str(p), em, layout_engine=ImageFont.Layout.BASIC)
+             for name, p in zip(font, paths or ())}
+
+    @lru_cache(maxsize=2048)
+    def measure(c):
+        name = face(c)
+        advance = pdfmetrics.stringWidth(c, name, 1)
+        if c.isspace():
+            return name, advance, None
+        if name not in fonts:
+            ascent, descent = pdfmetrics.getAscentDescent(name, 1)
+            return name, advance, (0, descent, advance, ascent)
+        # Measure ink from the baseline, including overhangs and excluding side bearings.
+        mask, (x, y) = fonts[name].getmask2(c, mode="L", anchor="ls")
+        bounds = mask.getbbox()
+        if not bounds:
+            raise ValueError("entry contains an invisible glyph")
+        l, t, r, b = bounds
+        return name, advance, ((x+l)/em, -(y+b)/em, (x+r)/em, -(y+t)/em)
+
+    return measure
+
+
+def line_ink(value, metrics):
+    left = right = pos = 0
+    first = True
+    for c in value:
+        _, advance, ink = metrics[c]
+        if ink:
+            left = pos+ink[0] if first else min(left, pos+ink[0])
+            right = max(right, pos+ink[2])
+            first = False
+        pos += advance
+    return left, right
+
+
+def fit_entry(canvas, entry, rect, measure, occupied):
+    """Try smaller sizes before wrapping or condensing. Commit only a collision-free plan."""
+    x, y, w, h = rect
+    text = entry["text"]
+    align = entry.get("align", 0)
+    if not isinstance(text, str) or any(ord(c) < 32 and c != "\n" for c in text):
+        raise ValueError("expected plain text")
+    if align not in (0, 1, 2):
+        raise ValueError("unsupported alignment")
+    if not text.strip():
+        return
+    metrics = {c: measure(c) for c in dict.fromkeys(text) if c != "\n"}
+    widths = {c: m[1] for c, m in metrics.items()}
+    inks = [m[2] for m in metrics.values() if m[2]]
+    ascent = max(i[3] for i in inks)
+    descent = min(i[1] for i in inks)
+    depth = ascent-descent
+    pitch = max(1.15, depth+0.15)
+    requested = entry.get("size")
+    if requested is not None:
+        if type(requested) not in (float, int) or not math.isfinite(requested) or requested < 7:
+            raise ValueError("expected a font size of at least 7 pt")
+        sizes = [requested]
+    else:
+        sizes = [n/2 for n in range(24, 13, -1)]
+    collision = False
+    for wrap, min_scale in ((False, 1), (True, 1), (False, .8), (True, .8)):
+        for size in sizes:
+            capacity = 1+math.floor((h/size-depth)/pitch)
+            if capacity < (2 if wrap else 1):
+                continue
+            lines = (wrapped_lines(text, widths, w/(size*min_scale), capacity)
+                     if wrap else text.split("\n"))
+            if not lines or len(lines) > capacity:
+                continue
+            baseline = y+(h+((len(lines)-1)*pitch-ascent-descent)*size)/2
+            plan = []
+            for i, value in enumerate(lines):
+                if not value.strip():
+                    continue
+                l, r = line_ink(value, metrics)
+                length = (r-l)*size
+                if length <= 0 or length*min_scale > w:
+                    break
+                width = min(w, length)
+                scale = width/length
+                left = x+(w-width)*align/2
+                base = baseline-i*pitch*size
+                box = left, base+descent*size, left+width, base+ascent*size
+                if overlaps(box, occupied):
+                    collision = True
+                    break
+                plan.append((value, left-l*size*scale, base, scale, box))
+            else:
+                for value, start, base, scale, box in plan:
+                    occupied.append(box)
+                    canvas.saveState()
+                    canvas.translate(start, base)
+                    canvas.scale(scale, 1)
+                    runs = groupby(value, key=lambda c: metrics[c][0])
+                    draw_line(canvas, [(name, "".join(chars)) for name, chars in runs], size, 0, 0)
+                    canvas.restoreState()
+                return
+    if collision:
+        raise ValueError("overlapping entries after fitting")
+    raise ValueError("entry would overflow or require type smaller than 7 pt")
+
+
+def overlay(writer, items, paths, *, fit=False):
     """Use cropped, displayed page coordinates, in points from the top left."""
     from reportlab.pdfgen.canvas import Canvas
     font = tuple(font_name(p, f"Entry{i}") for i, p in enumerate(paths or ()))
-    for number, entries in entries_by_page(writer, items).items():
+    if fit:
+        measure = glyph_metrics(font, paths)
+    for number, entries in entries_by_page(writer, items, defer_overlap=fit).items():
         page = writer.pages[number-1]
         width, height, matrix = sheet(page)
         buffer = BytesIO()
         canvas = Canvas(buffer, pagesize=(width, height))
-        for entry in entries:
+        occupied = []
+        for index, entry in enumerate(entries, 1):
             l, top, r, bottom = map(float, entry["box"])
-            put_text(canvas, font, entry["text"], (l, height-bottom, r-l, bottom-top),
-                     entry.get("align", 0), entry.get("size"))
+            if "text" not in entry:
+                raise ValueError(f"page {number}, entry {index}: missing text")
+            rect = l, height-bottom, r-l, bottom-top
+            if fit:
+                try:
+                    fit_entry(canvas, entry, rect, measure, occupied)
+                except ValueError as exc:
+                    raise ValueError(f"page {number}, entry {index}: {exc}") from exc
+            else:
+                put_text(canvas, font, entry["text"], rect, entry.get("align", 0), entry.get("size"))
         layer = form_stream(writer, canvas, buffer, width, height)
         paint(writer, page, [(layer, matrix)])

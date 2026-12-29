@@ -94,15 +94,20 @@ def layout(page, *, suggest=False):
     return result
 
 
-def entries_by_page(doc, items, selected=None):
-    """Use identical box validation for previews and final overlays."""
+def overlaps(box, boxes):
+    l, top, r, bottom = box
+    return any(max(l, x) < min(r, u) and max(top, y) < min(bottom, v) for x, y, u, v in boxes)
+
+
+def entries_by_page(doc, items, selected=None, *, defer_overlap=False):
+    """Validate page bounds and check overlap here unless typesetting checks the ink."""
     if not isinstance(items, list) or not items:
         raise ValueError("provide a nonempty JSON array of entries")
     groups = {}
     for item in items:
         if not isinstance(item, dict) or set(item) - {"page", "box", "text", "size", "align"}:
             raise ValueError("unexpected overlay key")
-        number = item["page"]
+        number = item.get("page")
         if type(number) is not int or not 1 <= number <= len(doc.pages):
             raise ValueError("page out of range")
         if selected is not None and number not in selected:
@@ -117,7 +122,7 @@ def entries_by_page(doc, items, selected=None):
             l, top, r, bottom = map(float, entry["box"])
             if not (0 <= l < r <= width and 0 <= top < bottom <= height):
                 raise ValueError(f"page {number}: box outside visible page")
-            if any(max(l, x) < min(r, u) and max(top, y) < min(bottom, v) for x, y, u, v in boxes):
+            if not defer_overlap and overlaps((l, top, r, bottom), boxes):
                 raise ValueError(f"page {number}: overlapping entries")
             boxes.append((l, top, r, bottom))
     return groups
