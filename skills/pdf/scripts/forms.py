@@ -329,6 +329,8 @@ def verify_saved_text(doc, fields):
     """A viewer can regenerate the right value while the saved stream prints an old one."""
     for name, record in fields.items():
         value = inherited(record.raw, "/V")
+        if value is None:
+            value = ""  # Clearing a field may remove /V but leave its old appearance.
         if not isinstance(value, str):
             continue
         if record.kind == "/Ch" and record.flags & 131072:
@@ -361,7 +363,12 @@ def verify(doc, changes, untouched, *, final, pages):
             choices = value if isinstance(value, list) else [value]
             if not record.flags & 262144 and any(v and v not in labels for v in choices):
                 raise ValueError("unknown saved choice: "+name)
-        if value and not (record.kind == "/Btn" and record.flags & 65536):
+        if record.kind == "/Btn":
+            if record.flags & 65536:
+                continue  # Push buttons have no persistent selection.
+            if not value and any(get(w, "/AS") not in (None, "/Off") for _, w in record.widgets):
+                raise ValueError("button appearance without a value: "+name)
+        if value:
             checked[name] = value
     for name, expected in checked.items():
         record = fields.get(name)

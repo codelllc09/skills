@@ -389,6 +389,35 @@ class Applications(unittest.TestCase):
         pages("fill", "blank-field.pdf", edit, "--final", "blank-final.pdf")
         self.assertEqual(PdfReader("blank-final.pdf").get_fields()["ticket"]["/V"], "")
 
+    def test_missing_value_with_old_appearance(self):
+        for name, number in [("serial", 3), ("site", 2), ("slot", 0)]:
+            writer = PdfWriter(clone_from="registration.pdf")
+            widget = writer.pages[0]["/Annots"][number].get_object()
+            field = widget["/Parent"] if name == "slot" else widget
+            for key in ("/V", "/DV", "/I"):
+                field.pop(key, None)
+            src = name+"-missing-value.pdf"
+            writer.write(src)
+            plan = write("other.json", {"slot": "/PM"} if name == "serial" else {"serial": "NEW"})
+            pages("fill", src, plan, name+"-draft.pdf")
+            for flag in ("--final", "--flatten"):
+                with self.subTest(field=name, flag=flag):
+                    pages("fill", src, plan, flag, name+flag+".pdf", error="appearance")
+
+    def test_missing_value_with_empty_appearance(self):
+        writer = PdfWriter(clone_from="registration.pdf")
+        am = writer.pages[0]["/Annots"][0].get_object()
+        am["/Parent"].pop("/V")
+        am[Key("/AS")] = Key("/Off")
+        serial = writer.pages[0]["/Annots"][3].get_object()
+        serial[Key("/V")] = NullObject()
+        serial.pop("/DV")
+        serial.pop("/AP")
+        writer.write("unfilled.pdf")
+        plan = write("site-only.json", {"site": "E"})
+        pages("fill", "unfilled.pdf", plan, "--final", "unfilled-final.pdf")
+        self.assertEqual(PdfReader("unfilled-final.pdf").get_fields()["site"]["/V"], "E")
+
     def test_viewer_generated_appearances(self):
         writer = PdfWriter(clone_from="ticket.pdf")
         writer.root_object["/AcroForm"][Key("/NeedAppearances")] = BooleanObject(True)
