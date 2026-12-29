@@ -63,4 +63,6 @@ c.save()
 - 交互表单的 `--font` 重建普通单行字段的显示外观。继续编辑时字形取决于阅读器。`--flatten` 把当前外观写到页面并删除表单控件，保留可编辑原件。
 - 无框表格先用 pdfplumber 裁区域，试 `extract_tables({"vertical_strategy":"text","horizontal_strategy":"text"})`，核对跨页和合计。
 - 图片用 `PdfReader` 的 `page.images`，以页码和序号命名。水印按原页尺寸制作透明叠层，`page.merge_page(overlay)` 前核对旋转和裁切框。
-- 授权密码通过安全输入传给 `PdfReader`。加密输出可用 `writer.encrypt(password, algorithm="AES-256")`，用授权密码重开。
+- 元数据读 `reader.metadata`。裁边在副本中改 `page.cropbox.lower_left` 和 `upper_right`，用原页坐标。裁边不会删除内容。
+- 通过安全输入取得授权密码，用 `PdfReader(path, password=password)` 打开。需要加密副本时，写入前用 `writer.encrypt(password, algorithm="AES-256")`，再用授权密码重开。
+- 网页渐进加载用 `qpdf --linearize input.pdf web.pdf`，再用 `qpdf --check-linearization web.pdf` 检查。结构有误时保留原件，只对可恢复的静态页尝试另存，逐页核对。
