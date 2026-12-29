@@ -34,3 +34,7 @@ flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 t
 [公开题](README.md)改用 `formula`，V1 加 `--replace-values`。三份均保留 H4:H11 的 8 个共享公式。C2 改为 H11 对应日期后均返回 10。V2 原税率及 25% 两组各 67 格通过。变体命名为 `<原文件名去扩展名>.changed.xlsx`，与成品同目录，用 `public.py` 原命令加 `--changed` 核对。
 
 V2 新题用 `--fill-missing`。假设发行款计入期初，末期还本并确认折价损失。仅按此口径验算，未用官方评分器。将 `01_01_input.xlsx` 的成品及 K4 改为 23100 的变体放入输出目录，运行 `"${py[@]}" tests/office/xlsx/public.py v2-bond "$INPUTS" "$OUTPUTS" --changed`。
+
+## 原生验收
+
+Windows 装有 Excel 和 PowerShell 时运行 `uv run --isolated --frozen --no-build --no-python-downloads --project skills/xlsx python tests/office/xlsx/native.py`。只生成临时样表，禁宏、不更新链接。全量重算后改倍率、另存再开，检查结果 54 和 18、长编号、字重、图表和文本框，另报共享格数。不具备环境返回 77。本轮仅验 PowerShell 7.7.0 语法及样表读写，Excel 待验。
