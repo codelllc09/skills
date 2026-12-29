@@ -17,7 +17,7 @@ from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, to
 from cells import get_style
 from charts import affected_series, chart_parts, save_with_charts
 from format_checks import X, array_cells, bounds
-from formulas import drop_chain, fill_blanks, replace, reusable_formula_count
+from formulas import drop_chain, fill_blanks, repair_shared, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
 
 
@@ -259,17 +259,18 @@ def compare(path, expected, tolerance):
 def run(book, args, worksheets, recalc):
     if args.source.suffix.lower() != ".xlsx" or args.timeout < 1:
         raise ValueError("use trusted XLSX and a positive timeout")
-    data = json.loads(args.data.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_mapping)
     entries = list(worksheets(book))
     sheets = {name: (path, state) for path, name, state in entries}
     if (any(not name for name in sheets) or len({name.casefold() for name in sheets}) != len(entries)
             or len({row[0] for row in entries}) != len(entries)):
         raise ValueError("ambiguous worksheet names or parts")
     testing = args.action == "trial"
-    if testing and (not isinstance(data, list) or not data):
-        raise ValueError("expected a nonempty list of trial cases")
     if not testing and (args.output.suffix.lower() != ".xlsx" or args.output.exists()):
         raise ValueError("choose a new XLSX output path")
+    repairing = args.action == "repair-shared"
+    data = None if repairing else json.loads(args.data.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_mapping)
+    if testing and (not isinstance(data, list) or not data):
+        raise ValueError("expected a nonempty list of trial cases")
     results = []
     for n, case in enumerate(data if testing else [{"set": data}], 1):
         if not isinstance(case, dict) or set(case)-{"set", "expect", "tolerance"} or "set" not in case:
@@ -280,9 +281,12 @@ def run(book, args, worksheets, recalc):
         if testing and not case.get("expect"):
             raise ValueError("supply expected results")
         patch = args.action == "formula"
-        parts, local = edit(book, sheets, case["set"], allow_local=args.action == "edit",
-                            formulas=patch, replace_values=patch and args.replace_values,
-                            fill_missing=patch and args.fill_missing)
+        if repairing:
+            parts, local = repair_shared(book, sheets), None
+        else:
+            parts, local = edit(book, sheets, case["set"], allow_local=args.action == "edit",
+                                formulas=patch, replace_values=patch and args.replace_values,
+                                fill_missing=patch and args.fill_missing)
         selected = None
         if local is not None and local[0]["validation"] == "charts":
             selected = affected_series(book, sheets, local[0]["sheet"], local[0]["changed"])
@@ -295,7 +299,7 @@ def run(book, args, worksheets, recalc):
             return 0
         with TemporaryDirectory() as tmp:
             draft = Path(tmp)/"edited.xlsx"
-            keep = drop_chain(book, parts) if patch else None
+            keep = drop_chain(book, parts) if patch or repairing else None
             save(book, draft, parts, keep=keep)
             del parts
             if local is not None:

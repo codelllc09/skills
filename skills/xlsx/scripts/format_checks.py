@@ -1,5 +1,8 @@
 """Validate worksheet identities, shared formula groups and fixed-size results."""
 from collections import Counter
+import re
+
+from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
 X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -13,7 +16,19 @@ def bounds(span):
     return left, top, right, bottom
 
 
-def formula_groups(sheet):
+def qualified_shared(node):
+    """Some Excel builds reject even a reference to the current sheet by name."""
+    if node.get("t") != "shared" or "!" not in (node.text or ""):
+        return False
+    try:
+        tokens = Tokenizer("="+node.text).items
+    except (TokenizerError, IndexError) as exc:
+        raise ValueError("malformed shared formula") from exc
+    return any(t.type == "OPERAND" and t.subtype == "RANGE" and
+               re.search(r"!\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::|$)", t.value) for t in tokens)
+
+
+def formula_groups(sheet, *, allow_qualified=False):
     groups, members = {}, []
     for node in sheet.iter(X+"f"):
         if node.get("t") != "shared":
@@ -23,6 +38,8 @@ def formula_groups(sheet):
         if key is None:
             raise ValueError(f"{cell}: shared formula has no group ID")
         if node.text:
+            if not allow_qualified and qualified_shared(node):
+                raise ValueError(f"{cell}: sheet-qualified shared formula, see repair-shared")
             if key in groups:
                 raise ValueError(f"{cell}: duplicate shared formula leader")
             groups[key] = bounds(node.get("ref", ""))
@@ -34,6 +51,7 @@ def formula_groups(sheet):
         x, y, end_x, end_y = groups[key]
         if not (x <= col <= end_x and y <= row <= end_y):
             raise ValueError(f"{cell}: shared formula outside its range")
+    return groups
 
 
 def array_cells(sheet):

@@ -71,31 +71,47 @@ def cross(folder):
         rejected("LibreOffice is required", "workbook.py", "edit", other, data, folder/"wrong.xlsx")
 
 
-def follower(folder, live=False):
-    # The edited string is read only by the last follower, via a relative reference.
-    src = summary(folder, "relative", "=LEN('A''组'!A2)")
-    grouped = folder/"grouped.xlsx"
+def grouped_book(folder, *, broken=False):
+    # Valid group in C2:C4, with ordinary references on the hidden sheet.
+    # A broken second group deliberately reuses the sheet-local group number.
+    src, grouped = folder/"relative.xlsx", folder/("broken.xlsx" if broken else "grouped.xlsx")
+    with xlsxwriter.Workbook(src) as wb:
+        ws = wb.add_worksheet("A'组")
+        ws.write("A1", "本周收阳")
+        ws.write_column("A2", ["甲", "乙", "丙"])
+        ws.write_column("B2", [4, 5, 6])
+        other = wb.add_worksheet("核对")
+        other.hide()
+        other.write("A1", "独立")
+        other.write_formula("B1", "=LEN(A1)", None, 2)
+        for i in (2, 3, 4):
+            ws.write_formula(f"C{i}", f"=LEN(A{i})", None, 1)
+            formula = f"=LEN('A''组'!A{i})" if broken else f"='A''组'!C{i}"
+            other.write_formula(f"B{i}", formula, None, 1)
+    groups = {"xl/worksheets/sheet1.xml": "C"}
+    if broken:
+        groups["xl/worksheets/sheet2.xml"] = "B"
     with ZipFile(src) as original, ZipFile(grouped, "x") as out:
         for part in original.namelist():
             raw = original.read(part)
-            if part == "xl/worksheets/sheet2.xml":
+            if part in groups:
+                col = groups[part]
                 root = ET.fromstring(raw)
-                root.find("{*}dimension").set("ref", "A1:B4")
-                data = root.find("{*}sheetData")
-                leader = data.find('{*}row[@r="2"]')
-                f = leader.find("{*}c/{*}f")
-                f.attrib.update({"t": "shared", "si": "4", "ref": "B2:B4"})
-                leader.find("{*}c/{*}v").text = "1"
-                for i in (3, 4):
-                    row = deepcopy(leader)
-                    row.set("r", str(i))
-                    row.find("{*}c").set("r", f"B{i}")
-                    f = row.find("{*}c/{*}f")
-                    f.text = None
-                    del f.attrib["ref"]
-                    data.append(row)
+                for i in (2, 3, 4):
+                    node = root.find(f'.//{{*}}c[@r="{col}{i}"]/{{*}}f')
+                    node.attrib.update({"t": "shared", "si": "4"})
+                    if i == 2:
+                        node.set("ref", f"{col}2:{col}4")
+                    else:
+                        node.text = None
                 raw = ET.tostring(root)
             out.writestr(part, raw)
+    return grouped
+
+
+def follower(folder, live=False):
+    # Only the last follower reads the modified text. Its result feeds a hidden sheet.
+    grouped = grouped_book(folder)
     if not live:
         changed_label(folder, grouped, "'A''组'", "A1", "本周收样")
     data = request(folder, "'A''组'!$A$4", "复核样")
@@ -107,7 +123,7 @@ def follower(folder, live=False):
     sheet = load_workbook(dst, data_only=True)["核对"]
     assert [sheet[f"B{i}"].value for i in range(2, 5)] == [1, 1, 3]
     with ZipFile(dst) as z:
-        xml = ET.fromstring(z.read("xl/worksheets/sheet2.xml"))
+        xml = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
         assert len(xml.findall('.//{*}f[@t="shared"]')) == 3
 
 

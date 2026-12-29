@@ -12,7 +12,7 @@ from zipfile import BadZipFile, ZipFile
 from lxml import etree as ET
 from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
-from format_checks import array_cells
+from format_checks import array_cells, qualified_shared
 
 X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -43,9 +43,12 @@ def audit(book):
                 error = None
                 if formula is not None:
                     stats["formulas"] += 1
+                    if qualified_shared(formula):
+                        stats["incompatible_shared"] = stats.get("incompatible_shared", 0)+1
+                        error = "sheet-qualified shared formula, see repair-shared"
                     if value is None or (not value.text and kind != "str"):
                         stats["missing"] += 1
-                        error = "no cached result"
+                        error = error or "no cached result"
                 if kind == "e":
                     stats["errors"] += 1
                     error = cell.findtext(X+"v", "error")
@@ -168,7 +171,7 @@ def recalc(book, output, timeout, stale=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("inspect", "check", "verify", "recalc", "trial", "edit", "formula"):
+    for action in ("inspect", "check", "verify", "recalc", "trial", "edit", "formula", "repair-shared"):
         cmd = commands.add_parser(action)
         cmd.add_argument("source", type=Path)
         if action in ("trial", "edit", "formula"):
@@ -176,13 +179,13 @@ def main():
         if action == "formula":
             cmd.add_argument("--replace-values", action="store_true", help="also allow replacing existing constants")
             cmd.add_argument("--fill-missing", action="store_true", help="fill omitted cells inside existing template rows")
-        if action in ("recalc", "edit", "formula"):
+        if action in ("recalc", "edit", "formula", "repair-shared"):
             cmd.add_argument("output", type=Path)
-        if action in ("verify", "recalc", "trial", "edit", "formula"):
+        if action not in ("inspect", "check"):
             cmd.add_argument("--timeout", type=int, default=90)
     args = parser.parse_args()
     with ZipFile(args.source) as book:
-        if args.action in ("trial", "edit", "formula"):
+        if args.action in ("trial", "edit", "formula", "repair-shared"):
             from scenarios import run
             raise SystemExit(run(book, args, worksheets, recalc))
         if args.action == "verify":
@@ -207,7 +210,7 @@ def main():
         issues = audit_charts(args.source)
         if issues:
             print(json.dumps(dict(charts=issues), ensure_ascii=False))
-        if issues or any(s["errors"] or s["missing"] for s in stats):
+        if issues or any(s["errors"] or s["missing"] or s.get("incompatible_shared") for s in stats):
             raise SystemExit(1)
 
 

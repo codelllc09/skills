@@ -1,4 +1,5 @@
 """Write ordinary formulas in existing XLSX cells. Never infer formulas from text input."""
+from collections import Counter
 from math import isfinite
 import re
 
@@ -6,7 +7,7 @@ from lxml import etree as ET
 from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
 from openpyxl.formula.translate import Translator, TranslatorError
 
-from format_checks import X, bounds
+from format_checks import X, bounds, formula_groups, qualified_shared
 from package_io import TYPES, relpath, target, xml
 
 # Only local A1 references and common scalar functions. This does not make an
@@ -126,7 +127,7 @@ def reusable_formula_count(nodes, sheets, owner, exclude):
                 if not (left <= x <= right and top <= y <= bottom):
                     return None
                 continue
-            if group in groups or not node.get("ref"):
+            if group in groups or not node.get("ref") or qualified_shared(node):
                 return None
             groups[group] = bounds(node.get("ref"))
             left, top, right, bottom = groups[group]
@@ -140,6 +141,54 @@ def reusable_formula_count(nodes, sheets, owner, exclude):
         except (ValueError, TranslatorError):
             return None
     return count
+
+
+def repair_shared(book, sheets):
+    """Expand only complete groups with sheet-qualified A1 references."""
+    parts = {}
+    for name, (path, _) in sheets.items():
+        root = xml(book, path)
+        leaders = [node for node in root.iter(X+"f") if qualified_shared(node)]
+        if not leaders:
+            continue
+        if root.find(X+"sheetProtection") is not None:
+            raise ValueError(f"{name}: protected worksheet")
+        groups = formula_groups(root, allow_qualified=True)
+        translators = {}
+        for node in leaders:
+            key, addr = node.get("si"), node.getparent().get("r")
+            if bounds(addr)[:2] != groups[key][:2]:
+                raise ValueError(f"{name}!{addr}: expected a top-left shared formula leader")
+            expression("="+node.text, sheets)
+            translators[key] = Translator("="+node.text, origin=addr)
+        counts, seen = Counter(), set()
+        for cell in root.iter(X+"c"):
+            addr = cell.get("r", "")
+            if not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]*", addr) or addr in seen or len(cell.findall(X+"f")) > 1:
+                raise ValueError(f"{name}!{addr}: ambiguous cell")
+            seen.add(addr)
+            node = cell.find(X+"f")
+            if node is None or node.get("t") != "shared":
+                continue
+            key = node.get("si")
+            counts[key] += 1
+            if key not in translators:
+                continue
+            if (not key.isdecimal() or cell.get("cm") or cell.get("vm") or len(node)
+                    or set(node.attrib)-{"t", "si", "ref"} or (not node.text and "ref" in node.attrib)):
+                raise ValueError(f"{name}!{addr}: unsupported shared formula metadata")
+            try:
+                node.text = expression(translators[key].translate_formula(dest=addr), sheets)
+            except TranslatorError as exc:
+                raise ValueError(f"{name}!{addr}: invalid translated reference") from exc
+            node.attrib.clear()
+        for key, (left, top, right, bottom) in groups.items():
+            if counts[key] != (right-left+1)*(bottom-top+1):
+                raise ValueError(f"{name}: incomplete shared formula group {key}")
+        parts[path] = root
+    if not parts:
+        raise ValueError("no sheet-qualified shared formula to repair")
+    return parts
 
 
 def replace(cell, value, sheets, replace_values):
