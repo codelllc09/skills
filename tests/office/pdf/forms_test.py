@@ -273,6 +273,28 @@ class Applications(unittest.TestCase):
         pages("fill", "rounded-box.pdf", plan, "rounded-off.pdf", error="styled checkbox")
         self.assertEqual(Path("no-off.pdf").read_bytes(), original)
 
+    def test_explicit_third_button_state(self):
+        writer = PdfWriter(clone_from="subscription.pdf")
+        normal = writer.pages[0]["/Annots"][0].get_object()["/AP"]["/N"]
+        dash = DecodedStreamObject()
+        dash[Key("/Type")] = Key("/XObject")
+        dash[Key("/Subtype")] = Key("/Form")
+        dash[Key("/BBox")] = RectangleObject([0, 0, 20, 20])
+        dash.set_data(b"q 1 g 0 0 20 20 re f 0 G 0.5 0.5 19 19 re S 0 g 4 9 12 2 re f Q")
+        normal[Key("/Later")] = writer._add_object(dash)
+        writer.write("three-states.pdf")
+        info, = pages("inspect", "three-states.pdf")
+        self.assertCountEqual(info["fields"]["updates"]["options"], ["/Yes", "/Off", "/Later"])
+        plan = write("later.json", {"updates": "/Later"})
+        pages("fill", "three-states.pdf", plan, "--final", "later.pdf")
+        doc = PdfReader("later.pdf")
+        self.assertEqual(doc.get_fields()["updates"]["/V"], "/Later")
+        self.assertEqual(doc.pages[0]["/Annots"][0].get_object()["/AS"], "/Later")
+        self.assertEqual(doc.get_fields()["code"]["/V"], "KEEP")
+        for view in ([render, print_view] if PRINT else [render]):
+            page = view("later.pdf").convert("L")
+            self.assertEqual([page.getpixel((100, y)) for y in (159, 168, 177)], [255, 0, 255])
+
     def test_refusals(self):
         for kind in ("ambiguous", "hidden", "empty"):
             with self.subTest(kind=kind):
