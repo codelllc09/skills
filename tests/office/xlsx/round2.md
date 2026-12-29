@@ -29,6 +29,8 @@ flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 t
 
 `local.py` 禁用外部命令。L3 另测改标题，旧版要求重算，现保留两处无关公式及缓存。直接或范围引用、间接寻址、缺缓存及跨表依赖仍重算。保护表、无效列号和列宽不生成文件。`repro.py chart` 现返回 0，把缓存 002 改成 2 仍报错。
 
+L8 另把图表移到 `xl/drawings/charts/`，第三个时点缓存故意写成 9，原值为 3。`3af81f6` 的 `check` 漏报。现按部件类型识别，`Override`、`Default` 两种声明均报错，改值后仅工作表与对应图表变化。
+
 `formula.py` 验证仅移除旧计算链及其声明。共享组内写入、缺参数的 `ROUND`、重复地址、外部引用、隐式覆盖常量均拒绝。LibreOffice 26.8.3.1 可算出 `ROUND(D2)`，但 [Excel 要求第二个参数](https://support.microsoft.com/en-us/excel/functions/round-function)。
 
 [公开题](README.md)改用 `formula`，V1 加 `--replace-values`。三份均保留 H4:H11 的 8 个共享公式。C2 改为 H11 对应日期后均返回 10。V2 原税率及 25% 两组各 67 格通过。变体命名为 `<原文件名去扩展名>.changed.xlsx`，与成品同目录，用 `public.py` 原命令加 `--changed` 核对。

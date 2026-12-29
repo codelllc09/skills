@@ -185,6 +185,51 @@ def charts(folder):
     assert issues["charts"][0]["issue"] == "chart cache differs from cells"
 
 
+def nested(folder):
+    fixtures.charts(folder)
+    old = "xl/charts/chart1.xml"
+    links = "xl/drawings/_rels/drawing1.xml.rels"
+    data = folder/"time.json"
+    data.write_text(json.dumps({"测量!A4": 4, "测量!B2": None}), encoding="utf-8")
+    for ext in ("xml", "plot"):
+        chart = "xl/drawings/charts/trace."+ext
+        src, dst = folder/(ext+".xlsx"), folder/(ext+"-fixed.xlsx")
+        with ZipFile(folder/"scatter.xlsx") as original, ZipFile(src, "x") as out:
+            for part in original.namelist():
+                raw = original.read(part)
+                if part == "[Content_Types].xml":
+                    types = ET.fromstring(raw)
+                    item = types.find(f'{{*}}Override[@PartName="/{old}"]')
+                    if ext == "xml":
+                        item.set("PartName", "/"+chart)
+                    else:
+                        types.remove(item)
+                        default = types.find("{*}Default").tag
+                        ET.SubElement(types, default, Extension=ext, ContentType=item.get("ContentType"))
+                    raw = ET.tostring(types)
+                elif part == links:
+                    raw = raw.replace(b"../charts/chart1.xml", ("/"+chart).encode())
+                elif part == old:
+                    part = chart
+                    root = ET.fromstring(raw)
+                    root.find('.//{*}xVal//{*}pt[@idx="2"]/{*}v').text = "9"
+                    raw = ET.tostring(root)
+                out.writestr(part, raw)
+        cli("validate.py", src, local=True)
+        _, issues = cli("workbook.py", "check", src, fails=True, local=True)
+        assert [finding["part"] for finding in issues["charts"]] == [chart]
+        (stats,), = cli("workbook.py", "edit", src, data, dst, local=True)
+        assert stats["validation"] == "charts"
+        cli("workbook.py", "check", dst, local=True)
+        with ZipFile(src) as before, ZipFile(dst) as after:
+            assert before.namelist() == after.namelist()
+            assert {n for n in before.namelist() if before.read(n) != after.read(n)} == {PART, chart}
+            root = ET.fromstring(after.read(chart))
+            assert root.findtext('.//{*}xVal//{*}pt[@idx="2"]/{*}v') == "4"
+            assert [p.get("idx") for p in root.findall(".//{*}yVal//{*}pt")] == ["1", "2"]
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
-        {"text": text, "labels": labels, "width": width, "guards": guards, "charts": charts}[sys.argv[1]](Path(tmp))
+        cases = {"text": text, "labels": labels, "width": width, "guards": guards, "charts": charts, "nested": nested}
+        cases[sys.argv[1]](Path(tmp))

@@ -2,13 +2,30 @@
 import json
 import re
 import shutil
+from urllib.parse import unquote
 from zipfile import ZipFile
 
 from lxml import etree as ET
 from openpyxl import load_workbook
 
 from chart_data import C, compare, values
-from package_io import save
+from package_io import CT, TYPES, save, xml
+
+
+def chart_parts(archive):
+    """Chart names and folders vary. Resolve the declared type of each part."""
+    types = xml(archive, TYPES)
+    overrides = {unquote(e.get("PartName", "").lstrip("/")): e.get("ContentType", "")
+                 for e in types.findall(CT+"Override")}
+    defaults = {e.get("Extension", "").lower(): e.get("ContentType", "")
+                for e in types.findall(CT+"Default")}
+    parts = set()
+    for path in archive.namelist():
+        kind = overrides.get(path, defaults.get(path.rsplit(".", 1)[-1].lower(), ""))
+        if (kind.lower().endswith((".drawingml.chart+xml", ".chartex+xml"))
+                or re.fullmatch(r"xl/charts/chart(?:Ex)?\d+\.xml", path)):
+            parts.add(path)
+    return parts
 
 
 def source(book, ref, formula, numeric):
@@ -52,16 +69,15 @@ def audit_charts(path, refreshed=None):
     findings = []
     changes = {}
     with ZipFile(path) as archive:
-        parts = [p for p in archive.namelist() if re.fullmatch(r"xl/charts/[^/]+\.xml", p)]
+        parts = chart_parts(archive)
         if not parts:
             return findings
         book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
         try:
-            for part in parts:
-                root = ET.fromstring(archive.read(part), ET.XMLParser(resolve_entities=False, no_network=True))
+            for part in sorted(parts):
+                root = xml(archive, part)
                 if root.tag != C+"chartSpace":
-                    if "chartEx" in part:
-                        findings.append(dict(part=part, issue="unsupported extended chart"))
+                    findings.append(dict(part=part, issue="unsupported chart format"))
                     continue
                 for ref in root.iter(C+"numRef", C+"strRef", C+"multiLvlStrRef"):
                     formula = ref.findtext(C+"f") or ""

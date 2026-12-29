@@ -15,7 +15,7 @@ from openpyxl.utils.cell import get_column_letter, range_to_tuple
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, to_excel
 
 from cells import get_style
-from charts import save_with_charts
+from charts import chart_parts, save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, fill_blanks, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
@@ -124,14 +124,15 @@ def local_validation(book, part, root, sheets, values):
              "xl/styles.xml", "xl/sharedStrings.xml", "xl/theme/theme1.xml", part,
              "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"}
     other = set(book.namelist())-plain-{relpath(part)}
-    if any(not re.fullmatch(r"xl/(?:charts/chart\d+\.xml|drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels))",
-                            path) for path in other):
+    charts = chart_parts(book) if other else set()
+    if any(not re.fullmatch(r"xl/drawings/(?:drawing\d+\.xml|_rels/drawing\d+\.xml\.rels)", path)
+           for path in other-charts):
         return None, 0
     count = reusable_formula_count(root, sheets, values)
     if count is None:
         return None, 0
     check_conversion(book)
-    return ("charts" if any(p.startswith("xl/charts/") for p in other) else "local"), count
+    return ("charts" if charts else "local"), count
 
 
 def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_values=False, fill_missing=False):
