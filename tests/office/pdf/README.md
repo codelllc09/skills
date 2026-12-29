@@ -26,6 +26,7 @@
 | P8 · 阅读器生成外观，只改首页编号 | `ec22943` 关闭全局开关，次页场地值仍在却消失 | 保持原开关，两种引擎渲染次页均无像素变化。重建外观时检查整表 |
 | P9 · 同一编号显示在两页 | 已能同步 | 局部回读优化后两页仍同时更新，场地不变。独立字段跨页重名须拒绝 |
 | P10 · 24 页各一栏，改首页编号 | `07cfb83` 写后重读 24 个控件 | 输入均查 24 个。写后小改读 1 个，定稿读 24 个。另验其余 23 个值不变 |
+| P11 · 24 页日程，预览第 17 页 | `2e2d5b4` 加载编辑库，选错页留下空目录 | 只生成 1 张 1000×600 PNG，像素与原版相同。页码错误可原路径重试 |
 
 ## 复跑
 
@@ -34,6 +35,15 @@
 ```bash
 flock -s . env OFFICE_TESTS=1 node --test --test-name-pattern='^(pdf |standalone skills )' tests/office.test.mjs
 flock -s . env OFFICE_TESTS=1 node --test tests/office/pdf/forms.test.mjs
+```
+
+可选计时。把基线版本的脚本放在仓外临时目录，`BASE` 指向其中的 `pages.py`。每版本预热一次，交替七次，计 Python 进程启动到命令退出，另验成品。共享机器的耗时不作 CI 门槛。
+
+对照 `7ec0e9e`，单核实测中位数（范围），单位 ms。P10 省去排版库和无关页回读，523（509–564）降至 389（386–459）。P11 省去编辑库，418（398–433）降至 165（157–176）。均无失败。
+
+```bash
+uv run --isolated --frozen --no-build --no-python-downloads --project skills/pdf \
+  python -B tests/office/pdf/timing.py "$BASE"
 ```
 
 P1、P2 取自 [FormGym 541d276](https://github.com/mtoles/FormGym/tree/541d2761326d9738dc82444d8ebffba49aa4b0b4)。[MIT 许可](https://github.com/mtoles/FormGym/blob/541d2761326d9738dc82444d8ebffba49aa4b0b4/LICENSE.md)适用于软件和文档，原表权利另计。只在仓外私有目录按题取 `pngs/$id.png`、`annotations/$id.json`、`targets/${id}_targets.json`，用后清理。

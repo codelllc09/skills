@@ -63,6 +63,17 @@ def ticket(filename="ticket.pdf", *, pages=2, choices=2):
     c.save()
 
 
+def schedule():
+    c = Canvas("schedule.pdf", pagesize=(360, 216), invariant=1)
+    for n in range(1, 25):
+        c.setFont("Helvetica", 21)
+        c.drawString(32, 151, f"Schedule / session {n:02}")
+        c.setFillColorRGB(0, 0.35, 0.76)
+        c.rect(20+12*n, 80, 10, 16, stroke=0, fill=1)
+        c.showPage()
+    c.save()
+
+
 def orientations():
     data = BytesIO()
     c = Canvas(data, pagesize=(360, 480), invariant=1)

@@ -301,6 +301,22 @@ class Applications(unittest.TestCase):
         pages("preview", "application.pdf", "--boxes", plan, "whole", error="page 2")
         pages("overlay", "application.pdf", plan, "bad-plan.pdf", error="page 2")
 
+    def test_one_page_render(self):
+        samples.schedule()
+        pages("render", "schedule.pdf", "--pages", "25", "one-page", error="invalid range")
+        result = subprocess.run([sys.executable, "-X", "importtime", SCRIPT, "render", "schedule.pdf",
+                                 "one-page", "--pages", "17", "--dpi", "200"],
+                                capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr[-400:])
+        imports = {line.split("|")[-1].strip().split(".")[0] for line in result.stderr.splitlines()}
+        self.assertFalse(imports & {"pypdf", "reportlab", "tesserocr"})
+        path, = Path("one-page").iterdir()
+        self.assertEqual(path.name, "page-0017.png")
+        with Image.open(path) as image:
+            self.assertEqual(image.size, (1000, 600))
+            red, green, blue = image.convert("RGB").getpixel((636, 357))
+            self.assertTrue(red < 10 and 80 < green < 100 and 185 < blue < 205)
+
     def test_shared_contents(self):
         for action in ("overlay", "fill"):
             with self.subTest(action=action):

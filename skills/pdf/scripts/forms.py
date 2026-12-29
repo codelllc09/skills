@@ -1,6 +1,5 @@
 """Cross-check AcroForm field identities with actual page annotations."""
 from dataclasses import dataclass, field as member
-from pypdf.generic import ArrayObject, DictionaryObject, NameObject as Key
 from placement import bounds, visible
 
 
@@ -188,6 +187,7 @@ def index(doc, *, selected=None):
 
 
 def reconnect(writer, fields, selected):
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject as Key
     orphans = [row for name, row in fields.items() if name in selected and row.recoverable]
     if not orphans:
         return

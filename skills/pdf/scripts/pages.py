@@ -8,8 +8,6 @@ import os
 from pathlib import Path
 import re
 
-from pypdf import PdfReader, PdfWriter
-from pypdf.errors import PdfReadError
 from forms import (
     check_signatures, get, has_form, index, readback_pages, reconnect, snapshot, states, verify, visibility_issue,
 )
@@ -31,6 +29,7 @@ def selection(spec, count):
 
 
 def read(path, *, editing=False):
+    from pypdf import PdfReader
     reader = PdfReader(path)
     if reader.is_encrypted:
         raise ValueError("encrypted PDF: open a permitted working copy with its password first")
@@ -54,7 +53,7 @@ def encode(writer, expected_pages):
     buf = BytesIO()
     writer.write(buf)
     buf.seek(0)
-    check = PdfReader(buf)
+    check = read(buf)
     if len(check.pages) != expected_pages:
         raise ValueError("page count changed")
     return buf, check
@@ -75,6 +74,7 @@ def save(writer, output, expected_pages, *, review=None, static=False):
 
 
 def fill(args):
+    from pypdf import PdfWriter
     reader = read(args.source, editing=True)
     original = index(reader)
     if xfa(reader) or any(row.kind == "/Sig" for row in original.values()):
@@ -141,6 +141,7 @@ def fill(args):
 
 
 def assemble(args):
+    from pypdf import PdfWriter
     writer = PdfWriter()
     count = 0
     for source in args.sources:
@@ -160,7 +161,11 @@ def images(args, selected=None):
     import pypdfium2 as pdfium
     if not 36 <= args.dpi <= 600:
         raise ValueError("dpi must be between 36 and 600")
-    with pdfium.PdfDocument(args.source) as doc:
+    try:
+        doc = pdfium.PdfDocument(args.source)
+    except pdfium.PdfiumError as exc:
+        raise ValueError(f"cannot render PDF: {exc}") from None
+    with doc:
         doc.init_forms()
         pages = selection(args.pages, len(doc)) if selected is None else selected
         for i in dict.fromkeys(pages):
@@ -177,6 +182,14 @@ def images(args, selected=None):
                 image.close()
                 bitmap.close()
                 page.close()
+
+
+def output_images(args, selected=None):
+    # Invalid selections must not leave a directory that blocks a retry.
+    for i, frame in enumerate(images(args, selected)):
+        if i == 0:
+            args.directory.mkdir(parents=True, exist_ok=False)
+        yield frame
 
 
 def preview(args):
@@ -207,8 +220,7 @@ def preview(args):
             emit(dict(page=i+1, boxes=[], skipped=skipped[i]))
     if not selected:
         raise ValueError("no visible widgets or boxes on selected pages; use --boxes for static PDFs")
-    args.directory.mkdir(parents=True, exist_ok=False)
-    for number, image in images(args, selected):
+    for number, image in output_images(args, selected):
         width, height, _ = sheet(reader.pages[number-1])
         boxes = marks[number-1]
         draw_marks(image, width, height, boxes)
@@ -283,23 +295,8 @@ def main():
         if action not in ("fill", "overlay"):
             cmd.add_argument("--pages", help="1-based selection, e.g. 3,1-2; applied per input")
     args = parser.parse_args()
-    if args.action == "assemble":
-        assemble(args)
-    elif args.action == "fill":
-        fill(args)
-    elif args.action == "overlay":
-        from typeset import overlay
-        reader = read(args.source, editing=True)
-        if has_form(reader):
-            raise ValueError("use fill for interactive forms")
-        writer = PdfWriter(clone_from=reader)
-        overlay(writer, json.loads(args.values.read_text(encoding="utf-8-sig")), args.font)
-        save(writer, args.output, len(reader.pages))
-    elif args.action == "preview":
-        preview(args)
-    elif args.action == "render":
-        args.directory.mkdir(parents=True, exist_ok=False)
-        for number, image in images(args):
+    if args.action == "render":
+        for number, image in output_images(args):
             image.save(args.directory / f"page-{number:04}.png")
     elif args.action == "ocr":
         ocr(args)
@@ -314,6 +311,30 @@ def main():
                     from placement import layout
                     emit(layout(page))
                 page.close()
+    else:
+        from pypdf.errors import PdfReadError
+        try:
+            document(args)
+        except PdfReadError as exc:
+            raise ValueError(str(exc)) from None
+
+
+def document(args):
+    if args.action == "assemble":
+        assemble(args)
+    elif args.action == "fill":
+        fill(args)
+    elif args.action == "overlay":
+        from pypdf import PdfWriter
+        from typeset import overlay
+        reader = read(args.source, editing=True)
+        if has_form(reader):
+            raise ValueError("use fill for interactive forms")
+        writer = PdfWriter(clone_from=reader)
+        overlay(writer, json.loads(args.values.read_text(encoding="utf-8-sig")), args.font)
+        save(writer, args.output, len(reader.pages))
+    elif args.action == "preview":
+        preview(args)
     else:
         reader = read(args.source)
         if args.action == "inspect":
@@ -335,5 +356,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, TypeError, KeyError, PdfReadError) as exc:
+    except (OSError, ValueError, TypeError, KeyError) as exc:
         raise SystemExit(str(exc)) from None
