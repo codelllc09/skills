@@ -83,6 +83,29 @@ def print_enabled(widget):
     return bool(int(get(widget, "/F", 0)) & 4)  # Annotation Print flag, ISO 32000-1 table 165.
 
 
+def appearance_placement(widget, normal):
+    """Map the transformed appearance bounds to /Rect (ISO 32000-1, 12.5.5)."""
+    matrix = get(normal, "/Matrix", (1, 0, 0, 1, 0, 0))
+    if not isinstance(matrix, (list, tuple)) or len(matrix) != 6:
+        raise ValueError("invalid appearance matrix")
+    a, b, c, d, e, f = map(float, matrix)
+    det = a*d - b*c
+    if not det or not all(map(math.isfinite, (det, e, f))):
+        raise ValueError("invalid appearance matrix")
+    u, v, p, q = bounds(normal["/BBox"])
+    if u == p or v == q:
+        raise ValueError("invalid appearance rectangle")
+    corners = [(a*x+c*y+e, b*x+d*y+f) for x in (u, p) for y in (v, q)]
+    xs, ys = zip(*corners)
+    width, height = max(xs)-min(xs), max(ys)-min(ys)
+    if not width or not height or not all(map(math.isfinite, (width, height))):
+        raise ValueError("invalid appearance matrix")
+    left, bottom, right, top = bounds(widget["/Rect"])
+    sx, sy = (right-left)/width, (top-bottom)/height
+    # The form XObject applies its own /Matrix when painted.
+    return sx, 0, 0, sy, left-sx*min(xs), bottom-sy*min(ys)
+
+
 def states(widget):
     normal = get(get(widget, "/AP", {}), "/N")
     if isinstance(normal, dict) and not hasattr(normal, "get_data"):
@@ -393,6 +416,7 @@ def verify(doc, changes, untouched, *, final, pages):
                 raise ValueError("missing appearance: "+name)
             if expected and not normal.get_data().strip():
                 raise ValueError("empty appearance: "+name)
+            appearance_placement(widget, normal)
             if name in changes and record.kind == "/Tx" and expected and not record.flags & 4096:
                 from pypdf.generic import ContentStream
                 ops = ContentStream(normal, doc).operations

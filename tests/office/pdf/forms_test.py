@@ -41,10 +41,10 @@ def loaded_modules(*args):
     return {line.split("|")[-1].strip().split(".")[0] for line in result.stderr.splitlines()}
 
 
-def render(path, index=0):
+def render(path, index=0, *, mode=None):
     with pdfium.PdfDocument(path) as doc:
         doc.init_forms()
-        return doc[index].render(scale=2).to_pil().convert("RGB")
+        return doc[index].render(scale=2, optimize_mode=mode).to_pil().convert("RGB")
 
 
 def check_proof(folder, path, *numbers):
@@ -57,11 +57,12 @@ def check_proof(folder, path, *numbers):
             assert actual.size == reference.size and not ImageChops.difference(actual, reference).getbbox()
 
 
-def print_view(path):
-    """Rasterize page one via PostScript without accessing a print queue."""
+def print_view(path, index=0):
+    """Rasterize one page via PostScript without accessing a print queue."""
     with TemporaryDirectory() as folder:
         ps, png = Path(folder)/"page.ps", Path(folder)/"page.png"
-        subprocess.run(["pdftops", "-f", "1", "-l", "1", "-origpagesizes", "-level3", path, ps],
+        page = str(index+1)
+        subprocess.run(["pdftops", "-f", page, "-l", page, "-origpagesizes", "-level3", path, ps],
                        check=True, timeout=20)
         subprocess.run(["gs", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-q", "-sDEVICE=png16m",
                         "-r144", f"-sOutputFile={png}", ps], check=True, timeout=20)
@@ -96,6 +97,7 @@ class Applications(unittest.TestCase):
         samples.application()
         samples.registration()
         samples.subscription()
+        samples.badges()
         samples.orientations()
         samples.ticket()
         samples.handout()
@@ -711,6 +713,41 @@ class Applications(unittest.TestCase):
         marks, = pages("preview", "turned.pdf", "turned-marks", "--pages", "2")
         self.assertEqual(marks["boxes"][0]["box"], [148, 30, 173, 250])
         pages("rotate", "ticket.pdf", "--pages", "3", "--degrees", "90", "-o", "bad-turn.pdf", error="range")
+
+    def test_print_rotated_appearances(self):
+        plan = write("rotated-code.json", {"code90": "WS-007"})
+        pages("fill", "badges.pdf", plan, "--final", "badge-edit.pdf")
+        pages("fill", "badges.pdf", plan, "--flatten", "badge-flat.pdf")
+        flat = PdfReader("badge-flat.pdf")
+        self.assertIsNone(flat.get_fields())
+        for i, page in enumerate(flat.pages):
+            self.assertEqual(page.rotation, i*90)
+            link, = page["/Annots"]
+            self.assertEqual(link.get_object()["/A"]["/URI"], "https://example.org/")
+            # Match PDFium's LCD antialiasing for form text and regular page text.
+            edited = render("badge-edit.pdf", i, mode="lcd")
+            printed = render("badge-flat.pdf", i, mode="lcd")
+            self.assertIsNone(ImageChops.difference(edited, printed).getbbox())
+            change = ImageChops.difference(edited, render("badges.pdf", i, mode="lcd")).getbbox()
+            if i == 1:
+                self.assertIn("WS-007", page.extract_text())
+                x, y, r, b = change
+                self.assertTrue(230 <= x < r <= 530 and 172 <= y < b <= 224)
+            else:
+                self.assertIsNone(change)
+            if PRINT:
+                proof = ImageChops.difference(print_view("badge-edit.pdf", i), print_view("badge-flat.pdf", i))
+                self.assertIsNone(proof.getbbox())
+
+    def test_singular_appearance(self):
+        writer = PdfWriter(clone_from="registration.pdf")
+        normal = writer.pages[0]["/Annots"][3].get_object()["/AP"]["/N"]
+        normal[Key("/Matrix")] = ArrayObject(map(NumberObject, [1, 1, 1, 1, 0, 0]))
+        writer.write("singular.pdf")
+        pages("fill", "singular.pdf", self.values, "singular-draft.pdf")
+        for mode in ("--final", "--flatten"):
+            with self.subTest(mode=mode):
+                pages("fill", "singular.pdf", self.values, mode, "singular"+mode+".pdf", error="appearance matrix")
 
     def test_fill_after_rotation(self):
         plan = write("turn-code.json", {"ticket": "Workshop-0012"})

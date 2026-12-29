@@ -2,7 +2,7 @@
 from io import BytesIO
 
 from pypdf import PdfWriter
-from pypdf.generic import NameObject as Key, RectangleObject
+from pypdf.generic import ArrayObject, NameObject as Key, NumberObject, RectangleObject
 from reportlab.pdfgen.canvas import Canvas
 
 
@@ -57,6 +57,46 @@ def subscription():
     c.acroForm.textfield(name="code", x=40, y=36, width=150, height=24, value="KEEP")
     c.showPage()
     c.save()
+
+
+def badges():
+    """The page and widgets turn in opposite directions. All four badges should look alike."""
+    data = BytesIO()
+    c = Canvas(data, pagesize=(360, 360), invariant=1)
+    angles = (0, 90, 180, 270)
+    for angle in angles:
+        c.translate(180, 180)
+        c.rotate(angle)
+        c.translate(-180, -180)
+        c.drawString(32, 317, "Workshop / Badge")
+        for label, y in (("Code", 248), ("Member", 196), ("Location", 144), ("PIN", 92)):
+            c.drawString(32, y+8, label)
+        f = c.acroForm
+        rect = dict(x=115, width=150, height=26)
+        f.textfield(name=f"code{angle}", y=248, value="OLD", **rect)
+        f.textfield(name=f"member{angle}", y=196, value="", **rect)
+        f.choice(name=f"site{angle}", y=144, options=[("West Hall", "W"), ("East Wing", "E")],
+                 value="W", **rect)
+        f.textfield(name=f"pin{angle}", y=92, fieldFlags="comb", maxlen=5, value="00000", **rect)
+        c.linkURL("https://example.org/", (30, 32, 115, 52))
+        c.showPage()
+    c.save()
+    writer = PdfWriter(clone_from=data)
+    for page, angle in zip(writer.pages, angles, strict=True):
+        page.rotate(angle)
+        for ref in page["/Annots"]:
+            widget = ref.get_object()
+            x, y, r, t = widget["/Rect"]
+            for _ in range(angle//90):
+                x, y, r, t = 360-t, x, 360-y, r
+            widget[Key("/Rect")] = RectangleObject([x, y, r, t])
+            if widget["/Subtype"] == "/Widget":
+                widget["/MK"][Key("/R")] = NumberObject(angle)
+                a, b = {0: (1, 0), 90: (0, 1), 180: (-1, 0), 270: (0, -1)}[angle]
+                # Deliberately translate the appearance away from the origin.
+                matrix = (a, b, -b, a, 37, -19)
+                widget["/AP"]["/N"][Key("/Matrix")] = ArrayObject(map(NumberObject, matrix))
+    writer.write("badges.pdf")
 
 
 def ticket(filename="ticket.pdf", *, pages=2, choices=2):

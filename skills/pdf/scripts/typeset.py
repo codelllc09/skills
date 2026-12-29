@@ -9,7 +9,7 @@ from pypdf.generic import (
     ArrayObject, DecodedStreamObject, DictionaryObject, NameObject as Key, NumberObject, RectangleObject,
     TextStringObject,
 )
-from forms import dictionaries, get, inherited, states, visibility_issue
+from forms import appearance_placement, dictionaries, get, inherited, states, visibility_issue
 from placement import entries_by_page, sheet
 
 
@@ -227,14 +227,7 @@ def flatten(writer):
             normal = widget["/AP"]["/N"]
             if not hasattr(normal, "get_data"):
                 normal = button_appearance(writer, widget, widget.get("/AS", "/Off"))
-            if list(normal.get("/Matrix", [1, 0, 0, 1, 0, 0])) != [1, 0, 0, 1, 0, 0]:
-                raise ValueError("transformed appearance requires a form editor")
-            x, y, r, t = map(float, widget["/Rect"])
-            u, v, a, b = map(float, normal["/BBox"])
-            if a <= u or b <= v or r <= x or t <= y:
-                raise ValueError("invalid appearance rectangle")
-            sx, sy = (r-x)/(a-u), (t-y)/(b-v)
-            layers.append((normal, (sx, 0, 0, sy, x-u*sx, y-v*sy)))
+            layers.append((normal, appearance_placement(widget, normal)))
         if layers:
             paint(writer, page, layers)
     writer.remove_annotations(subtypes="/Widget")
