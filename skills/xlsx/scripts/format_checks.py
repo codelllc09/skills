@@ -95,9 +95,15 @@ def array_cells(sheet):
 
 class Checks:
     def __init__(self):
+        from table_refs import TableChecks
         self.sheets = []
+        self.tables = TableChecks()
 
     def scan(self, name, root):
+        try:
+            self.tables.scan(name, root)
+        except ValueError as exc:
+            yield (name, str(exc))
         if root.tag == X+"workbook":
             sheets = root.findall(X+"sheets/"+X+"sheet")
             for attr in ("name", "sheetId", R+"id"):
@@ -113,6 +119,7 @@ class Checks:
                 yield (name, str(exc))
 
     def finish(self, links):
+        yield from self.tables.finish(links)
         for name, rid in self.sheets:
             if not links.get(name, {}).get(rid, (None, None))[1]:
                 yield (name, "missing worksheet", rid)

@@ -16,6 +16,7 @@ from calc_text import CalcText, escaped_results, excel_result
 from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
 from format_checks import array_cells, qualified_shared
+from table_refs import SheetTables, sheet_tables
 from text_runs import decode_text
 
 X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -37,9 +38,19 @@ def audit(book):
     summary = []
     for path, name, state in worksheets(book):
         stats = dict(sheet=name, state=state, cells=0, formulas=0, missing=0, errors=0, examples=[])
+        tables, parts = None, None
+        try:
+            tables = SheetTables(book, path)
+        except ValueError as exc:
+            stats["invalid_tables"] = str(exc)
         with book.open(path) as stream:
-            for _, cell in ET.iterparse(stream, tag=X+"c", events=("end",),
+            for _, cell in ET.iterparse(stream, tag=(X+"c", X+"tableParts"), events=("end",),
                                         resolve_entities=False, no_network=True):
+                if cell.tag == X+"tableParts":
+                    parts = cell
+                    continue
+                if tables and tables.headers:
+                    tables.read(cell)
                 stats["cells"] += 1
                 value = cell.find(X+"v")
                 kind = cell.get("t", "n")
@@ -62,6 +73,11 @@ def audit(book):
                 row.remove(cell)
                 while row.getprevious() is not None:
                     del row.getparent()[0]
+        if tables:
+            try:
+                tables.check(book, parts)
+            except ValueError as exc:
+                stats["invalid_tables"] = str(exc)
         summary.append(stats)
     if not summary:
         raise ValueError("no supported worksheets")
@@ -124,6 +140,7 @@ def copy_book(book, dest, calculated=None, stale=None, text_lookup=None):
                 continue
             root = xml(book, path)
             if inputs is not None:
+                sheet_tables(book, path, root)
                 inputs.prepare(root)
             if root.find(".//"+X+"f") is None:
                 out.writestr(copy(info), book.read(info))
@@ -183,7 +200,7 @@ def recalc(book, output, timeout, stale=None):
             copy_book(book, draft, calc, stale, text_lookup)
         with ZipFile(draft) as result:
             stats = audit(result)
-        if any(s["errors"] or s["missing"] for s in stats):
+        if any(s["errors"] or s["missing"] or s.get("invalid_tables") for s in stats):
             raise ValueError(json.dumps(stats, ensure_ascii=False))
         save_with_charts(draft, output)
         return stats
@@ -231,7 +248,7 @@ def main():
         issues = audit_charts(args.source)
         if issues:
             print(json.dumps(dict(charts=issues), ensure_ascii=False))
-        if issues or any(s["errors"] or s["missing"] or s.get("incompatible_shared") for s in stats):
+        if issues or any(s["errors"] or s["missing"] or s.get("incompatible_shared") or s.get("invalid_tables") for s in stats):
             raise SystemExit(1)
 
 
