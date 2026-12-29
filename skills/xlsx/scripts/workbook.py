@@ -16,7 +16,7 @@ from calc_text import CalcText, escaped_results, excel_result
 from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
 from format_checks import array_cells, qualified_shared
-from spills import check_markers, dynamic, metadata
+from spills import check_markers, dynamic, metadata, unpaired_markers
 from spill_values import inspect_spills
 from table_columns import check_definitions, check_references
 from table_refs import SheetTables, prepare_tables
@@ -85,7 +85,7 @@ def audit(book):
                     if value is None or (not value.text and kind != "str"):
                         stats["missing"] += 1
                         error = error or "no cached result"
-                elif cell.get("cm") is not None:
+                if cell.get("cm") is not None and (formula is None or formula.get("t") != "array"):
                     markers[cell.get("r")] = cell.get("cm")
                 if kind == "e":
                     stats["errors"] += 1
@@ -114,6 +114,11 @@ def audit(book):
     if not summary:
         raise ValueError("no supported worksheets")
     return summary
+
+
+def has_faults(stats):
+    faults = ("errors", "missing", "incompatible_shared", "invalid_tables", "invalid_spills", "stale_spills")
+    return any(row.get(key) for row in stats for key in faults)
 
 
 def transfer(sheet, original, calculated, stale=None, text_lookup=None):
@@ -173,6 +178,9 @@ def copy_book(book, dest, calculated=None, stale=None, text_lookup=None):
                 continue
             root = xml(book, path)
             if inputs is not None:
+                markers = unpaired_markers(root)
+                if markers:
+                    check_markers(markers, metadata(book)[1])
                 qualified |= prepare_tables(book, path, root)
                 inputs.prepare(root)
                 if qualified and inputs.inspects:
@@ -235,7 +243,7 @@ def recalc(book, output, timeout, stale=None):
             copy_book(book, draft, calc, stale, text_lookup)
         with ZipFile(draft) as result:
             stats = audit(result)
-        if any(s["errors"] or s["missing"] or s.get("invalid_tables") for s in stats):
+        if has_faults(stats):
             raise ValueError(json.dumps(stats, ensure_ascii=False))
         save_with_charts(draft, output)
         return stats
@@ -283,8 +291,7 @@ def main():
         issues = audit_charts(args.source)
         if issues:
             print(json.dumps(dict(charts=issues), ensure_ascii=False))
-        faults = ("errors", "missing", "incompatible_shared", "invalid_tables", "invalid_spills", "stale_spills")
-        if issues or any(row.get(key) for row in stats for key in faults):
+        if issues or has_faults(stats):
             raise SystemExit(1)
 
 

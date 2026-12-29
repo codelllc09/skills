@@ -74,9 +74,9 @@ def structure(folder):
         bad = folder/f"constant-{addr}.xlsx"
         change_cell(src, bad, 1, addr, lambda c: c.remove(c.find("{*}f")))
         (row,), = cli("workbook.py", "check", bad, fails=True, local=True)
-        assert addr in row["invalid_spills"] and "without a formula" in row["invalid_spills"]
+        assert addr in row["invalid_spills"] and "without an array formula" in row["invalid_spills"]
         cli("validate.py", bad, "--final", fails=True, local=True)
-        rejected("without a formula", "workbook.py", "edit", bad, data, folder/"stale.xlsx")
+        rejected("without an array formula", "workbook.py", "edit", bad, data, folder/"stale.xlsx")
     one = folder/"one.xlsx"
     with xlsxwriter.Workbook(one) as book:
         sheet = book.add_worksheet()
@@ -86,7 +86,22 @@ def structure(folder):
     change_cell(one, constant, 1, "B1", lambda c: c.remove(c.find("{*}f")))
     (row,), = cli("workbook.py", "check", constant, fails=True, local=True)
     assert row["formulas"] == 0 and "B1" in row["invalid_spills"]
-    cli("validate.py", constant, "--final", fails=True, local=True)
+    scalar, clean = folder/"scalar.xlsx", folder/"ordinary.xlsx"
+
+    def replace(cell):
+        formula = cell.find("{*}f")
+        formula.attrib.clear()
+        formula.text = "1*1"
+    change_cell(one, scalar, 1, "B1", replace)
+    for bad in (constant, scalar):
+        (row,), = cli("workbook.py", "check", bad, fails=True, local=True)
+        assert "B1" in row["invalid_spills"]
+        cli("validate.py", bad, "--final", fails=True, local=True)
+        cli("workbook.py", "verify", bad, fails=True, local=True)
+        rejected("without an array formula", "workbook.py", "recalc", bad, folder/"rebuilt.xlsx")
+    change_cell(scalar, clean, 1, "B1", lambda c: c.attrib.pop("cm"))
+    cli("workbook.py", "check", clean, local=True)
+    cli("validate.py", clean, "--final", local=True)
     rejected("dynamic", "workbook.py", "recalc", src, folder/"unsafe.xlsx")
 
 
