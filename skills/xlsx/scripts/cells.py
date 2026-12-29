@@ -8,7 +8,7 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 from package_io import RID, relpath, save, target, xml
-from text_runs import X, describe_text, shared_item
+from text_runs import X, decode_text, describe_text, shared_item
 
 MAIN = "xl/workbook.xml"
 
@@ -139,6 +139,8 @@ def describe(book, args):
         elif info["type"] == "inlineStr":
             item = cell.find(X+"is")
             info.update(describe_text(item) if item is not None else {"value": ""})
+        elif info["type"] == "str" and info["value"]:
+            info["value"] = decode_text(info["value"])
         for k, tag in (("bold", "b"), ("italic", "i")):
             prop = font.find(X+tag)
             info[k] = prop is not None and prop.get("val", "1") not in ("0", "false")

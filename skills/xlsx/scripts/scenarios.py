@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 from lxml import etree as ET
@@ -14,7 +15,7 @@ from openpyxl.styles.numbers import BUILTIN_FORMATS, is_datetime
 from openpyxl.utils.cell import get_column_letter, range_to_tuple
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, to_excel
 
-from cells import get_style
+from cells import describe, get_style
 from charts import affected_series, chart_parts, save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, fill_blanks, repair_shared, replace, reusable_formula_count
@@ -229,7 +230,7 @@ def compare(path, expected, tolerance):
     if not isinstance(expected, dict) or not expected:
         raise ValueError("supply nonempty expected outputs")
     book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
-    actual, mismatched = {}, []
+    actual, mismatched, texts = {}, [], {}
     try:
         for ref, wanted in expected.items():
             name, key = address(ref)
@@ -237,6 +238,15 @@ def compare(path, expected, tolerance):
                 raise ValueError("unknown output: "+ref)
             cell = book[name][key]
             value = cell.value
+            # The reader normalizes shared strings differently from inline
+            # strings and formula caches. Decode the original XML exactly once.
+            if isinstance(value, str) and "_" in value:
+                if name not in texts:
+                    targets = [k for owner, k in map(address, expected) if owner == name]
+                    with ZipFile(path) as archive:
+                        rows = describe(archive, SimpleNamespace(sheet=name, cells=targets))
+                        texts[name] = {row["cell"]: row["value"] for row in rows}
+                value = texts[name][key]
             # recalc has already rejected missing caches. openpyxl reads
             # t="str" with an empty <v/> as None, just like a blank cell.
             if value is None and cell.data_type == "str":

@@ -2,17 +2,21 @@
 import argparse
 from copy import copy
 from decimal import Decimal, InvalidOperation
+from functools import cache
 import json
 from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from time import monotonic
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
+from calc_text import CalcText, escaped_results, excel_result
 from charts import audit_charts, save_with_charts
 from package_io import check_conversion, editable, target, xml
 from format_checks import array_cells, qualified_shared
+from text_runs import decode_text
 
 X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -64,7 +68,7 @@ def audit(book):
     return summary
 
 
-def transfer(sheet, original, calculated, stale=None):
+def transfer(sheet, original, calculated, stale=None, text_lookup=None):
     # Excel and Calc can disagree on part names and order. Match only by sheet name and cell.
     arrays = array_cells(original)
     if arrays and arrays != array_cells(calculated):
@@ -83,6 +87,8 @@ def transfer(sheet, original, calculated, stale=None):
         value = result.find(X+"v")
         if kind not in {"n", "str", "b"} or value is None or (not value.text and kind != "str"):
             raise ValueError(f"{sheet}!{address}: invalid formula result {result.findtext(X+'v')!r}")
+        if kind == "str" and value.text and text_lookup:
+            value.text = excel_result(value.text, sheet, address, text_lookup)
         old = cell.find(X+"v")
         if stale is not None:
             same = old is not None and cell.get("t", "n") == kind
@@ -91,6 +97,8 @@ def transfer(sheet, original, calculated, stale=None):
                     same = Decimal(old.text or "") == Decimal(value.text)
                 except InvalidOperation:
                     same = False
+            elif same and kind == "str":
+                same = decode_text(old.text or "") == decode_text(value.text or "")
             elif same:
                 same = old.text == value.text
             if not same:
@@ -104,9 +112,10 @@ def transfer(sheet, original, calculated, stale=None):
             formula.addnext(copy(value))
 
 
-def copy_book(book, dest, calculated=None, stale=None):
+def copy_book(book, dest, calculated=None, stale=None, text_lookup=None):
     sheets = {path: name for path, name, _ in worksheets(book)}
     results = {} if calculated is None else {name: path for path, name, _ in worksheets(calculated)}
+    inputs = CalcText(book) if calculated is None else None
     with ZipFile(dest, "x") as out:
         for info in book.infolist():
             path = info.filename
@@ -114,6 +123,8 @@ def copy_book(book, dest, calculated=None, stale=None):
                 out.writestr(copy(info), book.read(info))
                 continue
             root = xml(book, path)
+            if inputs is not None:
+                inputs.prepare(root)
             if root.find(".//"+X+"f") is None:
                 out.writestr(copy(info), book.read(info))
                 continue
@@ -129,7 +140,7 @@ def copy_book(book, dest, calculated=None, stale=None):
                 name = sheets[path]
                 if name not in results:
                     raise ValueError(f"missing worksheet {name} after conversion")
-                transfer(name, root, xml(calculated, results[name]), stale)
+                transfer(name, root, xml(calculated, results[name]), stale, text_lookup)
             data = ET.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)
             out.writestr(copy(info), data)
 
@@ -152,14 +163,24 @@ def recalc(book, output, timeout, stale=None):
         office = shutil.which("libreoffice") or shutil.which("soffice")
         if not office:
             raise ValueError("LibreOffice is required for recalc")
-        subprocess.run([office, "-env:UserInstallation=" + (folder / "profile").as_uri(),
-                        "--headless", "--convert-to", "xlsx", "--outdir", str(exported), str(source)],
-                       stdout=subprocess.DEVNULL, check=True, timeout=timeout)
-        if not (exported / source.name).is_file():
-            raise ValueError("LibreOffice did not export a workbook")
+        deadline = monotonic()+timeout
+
+        def convert(fmt):
+            subprocess.run([office, "-env:UserInstallation=" + (folder / "profile").as_uri(),
+                            "--headless", "--convert-to", fmt, "--outdir", str(exported), str(source)],
+                           stdout=subprocess.DEVNULL, check=True, timeout=deadline-monotonic())
+            path = exported / source.with_suffix("."+fmt).name
+            if not path.is_file():
+                raise ValueError("LibreOffice did not export a workbook")
+            return path
+
+        @cache
+        def text_lookup():
+            return escaped_results(convert("fods"))
+
         draft = folder / "result.xlsx"
-        with ZipFile(exported / source.name) as calc:
-            copy_book(book, draft, calc, stale)
+        with ZipFile(convert("xlsx")) as calc:
+            copy_book(book, draft, calc, stale, text_lookup)
         with ZipFile(draft) as result:
             stats = audit(result)
         if any(s["errors"] or s["missing"] for s in stats):
