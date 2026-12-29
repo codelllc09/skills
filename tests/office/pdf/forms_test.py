@@ -67,6 +67,7 @@ class Applications(unittest.TestCase):
         samples.registration()
         samples.orientations()
         samples.ticket()
+        samples.handout()
         cls.originals = {p: p.read_bytes() for p in Path(".").glob("*.pdf")}
         cls.values = write("values.json", {"slot": "/PM", "site": "E"})
 
@@ -348,6 +349,38 @@ class Applications(unittest.TestCase):
             red, green, blue = image.convert("RGB").getpixel((636, 357))
             self.assertTrue(red < 10 and 80 < green < 100 and 185 < blue < 205)
 
+    def test_rotate_in_document(self):
+        pages("rotate", "handout.pdf", "--pages", "2", "--degrees", "270", "-o", "upright.pdf")
+        before, after = PdfReader("handout.pdf"), PdfReader("upright.pdf")
+        self.assertEqual([p.rotation for p in after.pages], [0, 0, 0])
+        self.assertEqual(after.metadata.title, before.metadata.title)
+        self.assertEqual([(d.title, after.get_destination_page_number(d)) for d in after.outline],
+                         [("Contents", 0), ("Schedule", 1), ("Contact", 2)])
+        jump = after.pages[0]["/Annots"][0].get_object()["/Dest"][0]
+        self.assertEqual(jump, after.pages[1].indirect_reference)
+        for i, (old, new) in enumerate(zip(before.pages, after.pages, strict=True)):
+            self.assertEqual(list(old.cropbox), list(new.cropbox))
+            self.assertEqual(old.get_contents().get_data(), new.get_contents().get_data())
+            expected = render("handout.pdf", i)
+            if i == 1:
+                self.assertEqual(render("upright.pdf", i).size, (660, 420))
+            else:
+                self.assertIsNone(ImageChops.difference(expected, render("upright.pdf", i)).getbbox())
+        pages("assemble", "handout.pdf", "--pages", "2", "--rotate", "270", "-o", "excerpt.pdf")
+        only, = PdfReader("excerpt.pdf").pages
+        self.assertEqual(only.rotation, 0)
+        self.assertIn("Schedule", only.extract_text())
+
+    def test_rotate_interactive(self):
+        pages("rotate", "ticket.pdf", "--pages", "2,2", "--degrees", "90", "-o", "turned.pdf")
+        edited = PdfReader("turned.pdf")
+        self.assertEqual([p.rotation for p in edited.pages], [0, 90])
+        self.assertEqual(edited.get_fields()["venue"]["/V"], "Hall 1")
+        self.assertIsNone(ImageChops.difference(render("ticket.pdf"), render("turned.pdf")).getbbox())
+        marks, = pages("preview", "turned.pdf", "turned-marks", "--pages", "2")
+        self.assertEqual(marks["boxes"][0]["box"], [148, 30, 173, 250])
+        pages("rotate", "ticket.pdf", "--pages", "3", "--degrees", "90", "-o", "bad-turn.pdf", error="range")
+
     def test_visible_suffix(self):
         for mode in ("editable", "print"):
             outputs = []
@@ -414,6 +447,7 @@ class Applications(unittest.TestCase):
             writer.write(source+"-cert.pdf")
         box = write("cert.json", [dict(page=2, box=[70, 56, 216, 86], text="Z")])
         for args in [("overlay", "application-cert.pdf", box), ("assemble", "application-cert.pdf", "-o"),
+                     ("rotate", "registration-cert.pdf", "--degrees", "90", "-o"),
                      ("fill", "registration-cert.pdf", self.values)]:
             with self.subTest(action=args[0]):
                 pages(*args, args[0]+"-out.pdf", error="signature")

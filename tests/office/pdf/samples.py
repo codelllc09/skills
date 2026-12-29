@@ -74,6 +74,25 @@ def schedule():
     c.save()
 
 
+def handout():
+    data = BytesIO()
+    c = Canvas(data, pagesize=(360, 240), invariant=1)
+    c.setTitle("Workshop handout")
+    for title in ("Contents", "Schedule", "Contact"):
+        c.bookmarkPage(title)
+        c.addOutlineEntry(title, title)
+        c.drawString(30, 165, title)
+        if title == "Contents":
+            c.drawString(30, 120, "Go to schedule")
+            c.linkRect("", "Schedule", Rect=(30, 115, 135, 138))
+        c.showPage()
+    c.save()
+    writer = PdfWriter(clone_from=data)
+    writer.pages[1].cropbox = RectangleObject([10, 20, 340, 230])
+    writer.pages[1].rotate(90)
+    writer.write("handout.pdf")
+
+
 def orientations():
     data = BytesIO()
     c = Canvas(data, pagesize=(360, 480), invariant=1)

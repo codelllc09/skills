@@ -74,13 +74,18 @@ def save(writer, output, expected_pages, *, review=None, static=False):
         f.write(buf.getbuffer())
 
 
+def editable_fields(reader):
+    original = index(reader)
+    if xfa(reader) or any(row.kind == "/Sig" for row in original.values()):
+        raise ValueError("use a dedicated editor for XFA or signature forms")
+    return original
+
+
 def fill(args):
     from pypdf import PdfWriter
     from pypdf.generic import DictionaryObject, NameObject, TextStringObject
     reader = read(args.source, editing=True)
-    original = index(reader)
-    if xfa(reader) or any(row.kind == "/Sig" for row in original.values()):
-        raise ValueError("use a dedicated editor for XFA or signature forms")
+    original = editable_fields(reader)
     # Names, ownership and actions can affect other fields even for a local edit.
     for name, item in original.items():
         if item.issues or not (item.linked or item.recoverable):
@@ -153,6 +158,28 @@ def fill(args):
     save(writer, args.output, len(reader.pages), review=review, static=args.flatten)
 
 
+def rotate(args):
+    """Turn selected pages inside a complete copy, preserving the catalog."""
+    from pypdf import PdfWriter
+    reader = read(args.source, editing=True)
+    turns = {i: (reader.pages[i].rotation + args.degrees) % 360
+             for i in selection(args.pages, len(reader.pages))}
+    fields = editable_fields(reader)
+    affected = {k: snapshot(row) for k, row in fields.items() if any(n-1 in turns for n, _ in row.widgets)}
+    writer = PdfWriter(clone_from=reader)
+    for i, angle in turns.items():
+        writer.pages[i].rotation = angle
+
+    def review(doc):
+        for i, angle in turns.items():
+            if doc.pages[i].rotation != angle or doc.pages[i].cropbox != reader.pages[i].cropbox:
+                raise ValueError(f"page {i+1}: rotation or crop changed unexpectedly")
+        if affected:
+            verify(doc, {}, affected, final=False, pages=readback_pages(fields, affected))
+
+    save(writer, args.output, len(reader.pages), review=review)
+
+
 def assemble(args):
     from pypdf import PdfWriter
     writer = PdfWriter()
@@ -166,7 +193,7 @@ def assemble(args):
         count += len(pages)
     if args.rotate:
         for page in writer.pages:
-            page.rotate(args.rotate)
+            page.rotation += args.rotate
     save(writer, args.output, count)
 
 
@@ -280,14 +307,19 @@ def emit(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("inspect", "text", "tables", "layout", "render", "preview", "ocr", "assemble", "fill", "overlay"):
+    for action in ("inspect", "text", "tables", "layout", "render", "preview", "ocr",
+                   "rotate", "assemble", "fill", "overlay"):
         cmd = commands.add_parser(action)
         if action == "assemble":
             cmd.add_argument("sources", type=Path, nargs="+")
             cmd.add_argument("--rotate", type=int, choices=(90, 180, 270))
-            cmd.add_argument("-o", "--output", type=Path, required=True)
         else:
             cmd.add_argument("source", type=Path)
+        if action in ("assemble", "rotate"):
+            cmd.add_argument("-o", "--output", type=Path, required=True)
+        if action == "rotate":
+            cmd.add_argument("--degrees", type=int, choices=(90, 180, 270), required=True,
+                             help="clockwise turn in the full copy, preserving unselected pages")
         if action in ("fill", "overlay"):
             cmd.add_argument("values", type=Path)
             cmd.add_argument("output", type=Path)
@@ -333,7 +365,9 @@ def main():
 
 
 def document(args):
-    if args.action == "assemble":
+    if args.action == "rotate":
+        rotate(args)
+    elif args.action == "assemble":
         assemble(args)
     elif args.action == "fill":
         fill(args)

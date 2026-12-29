@@ -25,12 +25,14 @@ pdf=("${py[@]}" "$S/scripts/pages.py")
 "${pdf[@]}" text input.pdf --pages 1
 "${pdf[@]}" tables input.pdf --pages 1
 "${pdf[@]}" render input.pdf "$T/preview" --pages 1 --dpi 144
+"${pdf[@]}" rotate input.pdf --pages 2 --degrees 90 -o corrected.pdf
 "${pdf[@]}" assemble input.pdf --pages 3,1-2 -o reordered.pdf
 "${pdf[@]}" assemble input.pdf --pages 2 --rotate 90 -o page2.pdf
 "${pdf[@]}" assemble first.pdf second.pdf -o merged.pdf
 ```
 
-- 页号从 1 起，省略 `--pages` 取全部。`assemble` 只处理静态 PDF，对各输入采用相同选择，顺时针旋转所选页。不同页段先分别输出。
+- 页号从 1 起，省略 `--pages` 取全部。角度按顺时针算。只转正第 2 页用 `rotate`，其他页仍在。只要第 2 页的副本用 `assemble`，可同时 `--rotate`。
+- `assemble` 只处理静态 PDF，对各输入采用相同选择。不同页段先分别输出。
 - 文字顺序混乱可试 `pdftotext -layout`。扫描件、无框表格、中文生成、水印和图片见[进阶处理](references/workflows.md)。覆盖色块不能删除敏感数据。
 
 ## 填表
