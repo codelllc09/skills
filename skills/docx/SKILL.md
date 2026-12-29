@@ -1,0 +1,60 @@
+---
+name: docx
+description: 读写 Word 文档（.docx、.dotx），套用模板、局部改字、论文排版、批注与修订。处理分节页码、页眉页脚、目录、引文、参考文献、脚注尾注、交叉引用、列表、表格样式、链接、内容控件、原生公式和图表、文字效果、文本框、图片与形状。
+license: MIT
+---
+
+# Word
+
+## 按影响验证
+
+只点一两处、影响局部且未要求定稿，默认按小改处理，无需追问。保留原件，写到新文件，按要求交付干净稿、修订稿或批注稿。
+
+- **小改，用户马上看**。改一两处字词、局部加粗或缩进，保存后只回读目标的文字、格式和相邻内容。符合要求就交给用户，不转 PDF、不逐页查、不写检查报告。
+- **局部可能重排**。改长标题、图片或表格时只看受影响的页和分页边界。发现后文推移再扩大范围。
+- **完整验证**。通篇排版、批量处理、定稿或一次性交付，按文末验收。改一个共享样式、节设置、页眉页脚或全局编号也要查全部受影响范围。
+
+## 定位与修改
+
+Bash 中 `S` 是本技能目录，`T` 是本次新建的临时目录。自定义脚本放 `T`。
+
+```bash
+py=(uv run --isolated --frozen --no-build --no-python-downloads --project "$S" python -X utf8)
+review=("${py[@]}" "$S/scripts/review.py")
+"${review[@]}" inspect input.docx --part word/document.xml --paragraph 2
+"${review[@]}" replace input.docx revised.docx 2 '原文' '新文' --plain
+"${review[@]}" inspect revised.docx --part word/document.xml --paragraph 2
+"${review[@]}" format input.docx styled.docx 2 '原文' --bold --size 13.5 --color 164152
+"${review[@]}" paragraph input.docx body.docx 2 --through 18 --body-only --only-style Normal --first-line-chars 2 --line 1.5
+```
+
+- `inspect` 省略筛选可读各部件，含表格、脚注、尾注和批注。每个 XML 部件内段号从 1 起。看最终稿略过 `del` 和 `moveFrom`。格式、图片和域的修改见[局部编辑](references/edit.md)。
+- `replace` 替换段内唯一命中的普通文字，可跨 run，沿用首个 run 的格式。选区不能跨链接、域、已有修订或锚点。`--part word/header1.xml` 可指定实际存在的页眉等部件。
+- `format` 改选中文字。`paragraph` 改段落，范围含两端和表格内段落，`--body-only` 只选顶层正文。先看实际样式，用 `--only-style` 排除标题、题注等。指定段号回读直接格式，`sz` 以半磅计，继承样式另查。
+- 修订用 `--author '审阅者'` 取代 `--plain`。优先用指定身份，未指定用中立角色名并告知。批注、回复及接受或拒绝修订见[审阅](references/edit.md#审阅)。
+- DOTX 用 `"${py[@]}" "$S/scripts/package_io.py" input.dotx input.docx` 转副本。签名或宏文档先明确保留要求。
+- [原生对象](references/native.md)涵盖注释、列表、表格、模板、超链接、图表与交叉引用。[公式](references/native.md#公式)保留 Word 数学对象，仅从 TeX 写入时需 Pandoc。
+- [长文档](references/pagination.md)处理分节、页眉页脚、页码、目录、引文、参考文献和索引。先查继承范围。页码与域结果须在排版后回读。
+- [图片与形状](references/drawings.md)处理文本框、形状、无损裁切、替代文字、定位、旋转、环绕、对齐和层叠。先按名称确认对象，再核对所在页。
+
+## 新建
+
+简单文档用 python-docx。需要控制表格、页眉页脚和域时，可将 Node 22 [示例](scripts/create.cjs)复制到空目录，替换数据、字体和元信息。
+
+```bash
+cp "$S"/package*.json "$S/scripts/create.cjs" "$T/"
+npm ci --prefix "$T" --ignore-scripts --no-audit --no-fund
+node "$T/create.cjs" report.docx
+```
+
+用标题样式组织层级和目录，用段距、分页和与下段同页控制排版。表宽、各列宽度和单元格宽度须与可用页宽相符。
+
+## 完整验收
+
+核对作者、批注锚点、数字和图片。修订稿用 `"${review[@]}" check revised.docx --original input.docx --author '审阅者'` 验证新增文字修订可撤回。干净稿用 `check final.docx --clean`。可信文档用 LibreOffice 和 pdftoppm 预览。
+
+```bash
+"${py[@]}" "$S/scripts/preview.py" report.docx "$T/view"  # 只看局部时加 --pages 2 或 --pages 2-3
+```
+
+逐页看缺字、孤立标题、跨页表格、裁切和页码。修正后复核受影响范围，无法渲染时指出未验项。改 XML 或交付复杂文件时做[结构检查](references/edit.md#结构检查)。

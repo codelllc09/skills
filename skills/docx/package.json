@@ -1,0 +1,8 @@
+{
+  "name": "skill-docx",
+  "private": true,
+  "license": "MIT",
+  "dependencies": {
+    "docx": "9.16.2"
+  }
+}
