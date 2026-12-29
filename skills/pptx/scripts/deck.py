@@ -18,7 +18,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.opc.constants import CONTENT_TYPE as CT
 from pptx.package import Package
 from pptx.util import Inches
-from format_checks import A, MC, P, partial_content
+from format_checks import A, MAX_AXIS_ID, MC, P, partial_content
 from package_io import RID, check_conversion, parse
 
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
@@ -45,9 +45,9 @@ def check_chart(chart):
         return ["external or unreadable workbook"]
     findings = []
     try:
-        if any(not 0 <= int(n.get("val", "-1")) < 2**32
+        if any(not 0 <= int(n.get("val", "-1")) <= MAX_AXIS_ID
                for n in chart.part._element.iter(C+"axId", C+"crossAx")):
-            findings.append("invalid axis ID; check signed IDs with compose.py --repair-axes")
+            findings.append("incompatible axis ID, check with compose.py --repair-axes")
         for ref in refs:
             formula = ref.findtext(C+"f") or ""
             numeric = ref.tag == C+"numRef"

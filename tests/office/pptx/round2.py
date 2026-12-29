@@ -141,6 +141,41 @@ def inspect(folder):
     assert json.loads(failure.splitlines()[-1])["review"] == [["missing picture geometry", 3]]
 
 
+def axes(folder):
+    """The chart schema accepts some values that prevent native PowerPoint opening a deck."""
+    chart = "ppt/charts/chart1.xml"
+    with ZipFile(folder/"source.pptx") as z:
+        original = {n: z.read(n) for n in z.namelist()}
+    for i, (left, right, count) in enumerate([
+        (2226939960, 2180972856, 2), (1, 2**31, 1), (2**31-1, 2, 0), (-1, 1, 1), (0, 2**32-1, 2)
+    ]):
+        source, output = folder/f"axis{i}.pptx", folder/f"axis-fixed{i}.pptx"
+        root = ET.fromstring(original[chart])
+        nodes = list(root.iter("{*}axId", "{*}crossAx"))
+        role = [int(n.get("val"))-1 for n in nodes]
+        for n, k in zip(nodes, role, strict=True):
+            n.set("val", str((left, right)[k]))
+        with ZipFile(source, "x") as z:
+            for name, data in original.items():
+                z.writestr(name, ET.tostring(root) if name == chart else data)
+        if max(left, right) >= 2**31:
+            assert "PowerPoint limit" in cli("validate", source, fails=True)
+            assert "PowerPoint limit" in cli("deck", source, "--slide", 2, "--check", fails=True)
+        info, = cli("compose", source, output, "--repair-axes")
+        assert info["axes_fixed"] == count and info["dropped_parts"] == 0
+        cli("validate", output, "--final")
+        with ZipFile(source) as a, ZipFile(output) as b:
+            assert a.namelist() == b.namelist()
+            assert [n for n in a.namelist() if a.read(n) != b.read(n)] == ([chart] if count else [])
+            result = ET.fromstring(b.read(chart))
+            ids = [int(n.get("val")) for n in result.iter("{*}axId", "{*}crossAx")]
+            assert len(set(ids)) == 2 and min(ids) > 0 and max(ids) < 2**31
+            for j, k in enumerate(role):
+                assert ids[j] == ids[role.index(k)]
+                if 0 < (left, right)[k] < 2**31:
+                    assert ids[j] == (left, right)[k]
+
+
 def arrange(folder):
     sections(folder)
     source = folder/"sections.pptx"
@@ -200,4 +235,5 @@ if __name__ == "__main__":
         folder = Path(tmp)
         local(folder)
         arrange(folder)
+        axes(folder)
         inspect(folder)

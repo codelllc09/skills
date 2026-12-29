@@ -111,6 +111,28 @@ def check_copy(source, result):
     cli("deck", result, "--check")
 
 
+def resave_check(source, folder):
+    # Chart values and appearance survive, but an unrelated tab is silently altered.
+    same = folder/"identical.pptx"
+    same.write_bytes(source.read_bytes())
+    report, = cli("roundtrip", source, same)
+    assert report["workbooks"] == [2, 2] and not report["changes"] and not report["review"]
+    saved = folder/"altered.pptx"
+    ppt = Presentation(source)
+    chart, = [s.chart for s in ppt.slides[1].shapes if s.has_chart]
+    part = chart.part.chart_workbook.xlsx_part
+    book = load_workbook(BytesIO(part.blob))
+    book["样本"]["A1"] = 258
+    buf = BytesIO()
+    book.save(buf)
+    with ZipFile(source) as src, ZipFile(saved, "x") as dest:
+        for name in src.namelist():
+            dest.writestr(name, buf.getvalue() if name == str(part.partname).lstrip("/") else src.read(name))
+    cli("deck", saved, "--check")
+    report = json.loads(cli("roundtrip", source, saved, fails=True))
+    assert report["changes"] == [[2, "workbooks"]], report
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -122,6 +144,7 @@ if __name__ == "__main__":
         ambiguous(source, folder)
         copy_result(source, full)
         check_copy(source, full)
+        resave_check(full, folder)
         if os.getenv("OFFICE_SCHEMAS"):
             cli("validate", full, "--schemas", os.environ["OFFICE_SCHEMAS"], "--final")
         caches(full, folder)

@@ -43,7 +43,7 @@ deck.save("revised.pptx")
 ```
 
 - 图表数值变更时同步标题、替代文字、旁注及备注。`--check` 核对内嵌表的单行或单列区域与缓存，含类别、系列名、散点坐标和气泡大小。兼容分支中的标准图表按关系 ID 报错，仍需复核 `partial`。外链、组合或多层类别另核。
-- 散点图用 `XyChartData`，气泡图用 `BubbleChartData`。若生成器写出负数轴 ID，用 `compose.py revised.pptx fixed.pptx --repair-axes` 同步修复轴和交叉引用。
+- 散点图用 `XyChartData`，气泡图用 `BubbleChartData`。轴 ID 用 1–2147483647。负值不符合基础标记，超上限可能导致 PowerPoint 拒绝打开。用 `compose.py revised.pptx fixed.pptx --repair-axes` 同步修复轴和交叉引用。单独修轴只写涉及的图表。
 - 修改文字只改命中 run，整体覆盖 `shape.text` 会丢失格式。组内沿 `shape.shapes` 递归。修改共享媒体前检查全部引用。
 - 先判断 `slide.has_notes_slide` 再读 `slide.notes_slide.notes_text_frame`，以免新增备注页。新增页用 `deck.slides.add_slide(slide.slide_layout)`，按 `placeholder_format.idx` 填充。
 
@@ -59,6 +59,18 @@ deck.save("revised.pptx")
 
 非默认起始页码另查 `firstSlideNum` 与幻灯片、备注的动态字段。LibreOffice 预览可能从 1 起算，最终显示以 PowerPoint 为准。
 
-共用主题的母版用 `"${py[@]}" "$S/scripts/compose.py" in.pptx out.pptx --repair-themes` 分离主题并恢复备注母版顺序。检查备注页缩略图、正文和页码。需原生兼容验收时，用指定 PowerPoint 版本打开、另存、重开并检查是否修复。仅渲染成功不能证明通过。
+共用主题的母版用 `"${py[@]}" "$S/scripts/compose.py" in.pptx out.pptx --repair-themes` 分离主题并恢复备注母版顺序。检查备注页缩略图、正文和页码。
 
 `"${py[@]}" "$S/scripts/validate.py" final.pptx` 检查部件、内容类型、关系和 XML。加 `--original input.pptx` 分列新增问题和原有问题，默认仅新增问题返回失败。定稿加 `--final` 同时检查原有问题。按标准验收时加 `--schemas "$XSD_ZIP"`，传本地 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或内含的 Transitional XSD 压缩包。仅检查基础标记，扩展、跳过项和实际渲染另验。
+
+## 原生重存检查
+
+仅在已登录的 Windows 桌面、PowerPoint 未运行时使用。限可信本地 PPTX。无需切换桌面，勿关闭用户的进程。用 PowerShell 7.2+ 和新目录，`$S` 为技能目录。
+
+```powershell
+pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -OutputDirectory checked -Preview
+```
+
+只读、无窗口打开，禁用宏，不请求修复。另存、关闭、重开，检查 `report.json` 中的母版数、分节、页码、隐藏状态及对象数。`-Preview` 含隐藏页，重复导出不一致会保留首张并标记 `unstable`。不据此断言软件未做内部修正。
+
+回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 核对文字、链接、表格、备注、图片及内嵌工作簿。差异或未覆盖对象返回非零。工作簿字节变化也需复查，不能直接判作数据丢失。再对重存稿做结构检查。

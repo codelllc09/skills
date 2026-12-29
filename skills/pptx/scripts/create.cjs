@@ -35,7 +35,7 @@ function example() {
     x: 0.65, y: 2.72, w: 7.15, h: 3.6, barDir: "col", showLegend: false,
     altText: "平均配送天數由一月的 3.5 天下滑至四月的 2.5 天。",
     chartColors: ["96BAB8", "96BAB8", "96BAB8", accent],
-    catAxisLabelFontFace: font, catAxisLabelFontSize: 15, catAxisLabelColor: ink,
+    catAxisLabelFontFace: "Microsoft YaHei", catAxisLabelFontSize: 15, catAxisLabelColor: ink,
     valGridLine: { style: "none" }, valAxisMinVal: 0, valAxisMaxVal: 4, valAxisMajorUnit: 1, valAxisLabelFontSize: 12,
     showValue: true, dataLabelPosition: "outEnd", dataLabelFormatCode: "0.0",
     dataLabelColor: ink, dataLabelFontBold: true, dataLabelFontSize: 15,
@@ -55,6 +55,7 @@ async function save(deck, output) {
   const serializer = new XMLSerializer();
   const children = (node, name) => Array.from(node.childNodes).filter(c => c.nodeName === name);
   const all = (doc, name) => Array.from(doc.getElementsByTagName(name));
+  const styleXml = node => serializer.serializeToString(node).replace(/>\s+</g, "><");
   const read = async path => parser.parseFromString(await zip.file(path).async("string"), "application/xml");
   const put = (path, doc) => zip.file(path, serializer.serializeToString(doc));
   const types = await read("[Content_Types].xml");
@@ -131,7 +132,16 @@ async function save(deck, output) {
     for (const bar of all(doc, "c:barChart")) {
       for (const series of children(bar, "c:ser")) {
         const labels = children(series, "c:dLbls")[0];
-        if (labels) for (const point of children(series, "c:dPt")) series.insertBefore(point, labels);
+        const style = children(series, "c:spPr")[0];
+        const uniform = children(bar, "c:varyColors")[0]?.getAttribute("val") === "0";
+        for (const point of children(series, "c:dPt")) {
+          if (labels) series.insertBefore(point, labels);
+          // PowerPoint drops identical overrides on save, changing the rendering of bar edges.
+          const override = children(point, "c:spPr")[0];
+          if (uniform && style && override && styleXml(style) === styleXml(override)) {
+            point.removeChild(override);
+          }
+        }
       }
       const ids = children(bar, "c:axId");
       const defined = new Set(["c:valAx", "c:catAx", "c:dateAx"].flatMap(kind =>

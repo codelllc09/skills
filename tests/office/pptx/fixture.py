@@ -47,8 +47,9 @@ def defense(path):
             data.add_series("平均分", [69, 75, 85])
             chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED,
                                            *map(Inches, [1, 2.5, 8, 4]), data).chart
+            ids = {}
             for node in chart.part._element.iter(qn("c:axId"), qn("c:crossAx")):
-                node.set("val", str(int(node.get("val")) % 2**32))
+                node.set("val", ids.setdefault(node.get("val"), str(len(ids)+1)))
             part = chart.part.chart_workbook.xlsx_part
             wb = load_workbook(BytesIO(part.blob))
             wb.create_sheet("样本")["A1"] = 257

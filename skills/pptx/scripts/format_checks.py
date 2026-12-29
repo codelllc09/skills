@@ -9,6 +9,8 @@ C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 AXES = {C+kind for kind in ("catAx", "dateAx", "valAx", "serAx")}
+# The chart schema allows unsignedInt. Desktop PowerPoint rejects IDs above INT32_MAX.
+MAX_AXIS_ID = 2**31-1
 AXIS_COUNTS = {
     **{C+k+"Chart": {2} for k in ("area", "line", "bar", "scatter", "bubble", "radar", "stock")},
     **{C+k+"Chart": {2, 3} for k in ("area3D", "bar3D", "surface")},
@@ -39,6 +41,7 @@ def chart_issues(root):
     for plot in root.iter(C+"plotArea"):
         defined = Counter()
         refs = set()
+        oversized = set()
         for group in plot:
             axes = []
             for node in group.iterchildren(C+"axId", C+"crossAx"):
@@ -49,6 +52,8 @@ def chart_issues(root):
                 except ValueError:
                     yield ("invalid axis ID", node.get("val"))
                     continue
+                if number > MAX_AXIS_ID:
+                    oversized.add(number)
                 if group.tag in AXES and node.tag == C+"axId":
                     defined[number] += 1
                 else:
@@ -67,6 +72,8 @@ def chart_issues(root):
             for label in group.iterfind(C+"ser//"+C+"dLblPos"):
                 if label.get("val") not in allowed:
                     yield ("invalid label position", group.tag[len(C):], label.get("val"))
+        for number in sorted(oversized):
+            yield ("axis ID exceeds PowerPoint limit", number)
         for number in sorted(refs - defined.keys()):
             yield ("undefined axis", number)
         for number, count in defined.items():

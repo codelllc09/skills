@@ -30,10 +30,19 @@
 ## 反例与边界
 
 - 首轮 `spot.py`（Git 对象 `f8e15f0`）在“预测试 8”和“5 分，复测 85 分”中查找“85 分”，漏掉跨 run 命中，误改复测值。现替换、加粗均拒绝，无输出。小改另测禁用渲染器和全稿解析库，只解析目录、关系和目标页。
-- 首轮 `deck.py`（`76b71a1`）漏报兼容分支内缓存 89.001、工作簿 89。现单页和整稿检查都拦截，正常对照通过。LibreOffice 26.8.3.1、pdftoppm 26.05.0 渲染正误两版第 2 页 PNG 完全相同。预览页码为 1–4，原生 PowerPoint 打开、另存、重开待验。
+- 首轮 `deck.py`（`76b71a1`）漏报兼容分支内缓存 89.001、工作簿 89。现单页和整稿检查都拦截，正常对照通过。LibreOffice 26.8.3.1、pdftoppm 26.05.0 渲染正误两版第 2 页 PNG 完全相同。预览页码为 1–4，PowerPoint 为 7–10。
 - 扩展题基线为首轮后版本。跨样式不等长替换、改合并区从属单元格、覆盖点击动作、拆散分节及错误分节重排均拒绝。批改任一步失败不写文件。复杂对象只读片段，保留 `partial`。
 - CN3 另测模板。旧版改标题另存 PPTX 仍标为 POTX，现同步改主部件类型，保留源模板。CN16 另测 ID 256 和 0256，旧版漏报，现判重复。
 - 第 10、14 题预览分别为 65、30 页，隐藏页另查。两题原有重叠和越界分别为 8/3、84/1，第 10 题另有缺失内容类型。`--check` 均退出 1。基础 XSD 与结构报告分别继承 73、1971 条，未新增。
+
+## 原生验收
+
+2026-12-29，Windows 11、PowerPoint 16.0.20625.20254、PowerShell 7.7.1。只用原创稿，未请求修复。首次 10 份中 6 份拒绝打开，1 份重开后渲染不同。修正后含两份旧稿修复，共 12 份 34 页（含 3 张隐藏页）只读打开、另存、重开成功，前后 68 张 PNG 逐页相同。另验单文件、拒绝覆盖和已有实例保护。
+
+- `98442d4` 将负轴 ID 加 2³²，得到 2226939960、2180972856。只改轴 ID 即可打开。实测 2147483647 可开，2147483648、2147483649、4294967295 拒绝，0 重存后换号。现分配未占用的正整数，同步交叉引用，其余部件不动。
+- 新建示例改用两端均有的轴标签字体，去除与系列相同的单点样式。首次导出和立即再导出分别检查，防止把不稳定渲染误判为存档差异。
+- CN2 重开后仍有两个独立工作簿。仅把附表 257 改成 258 时，图表缓存核对通过，重存比较报第 2 页工作簿变化。
+- 非交互会话中，连空白稿另存也报 `0x8007000E`。使用已登录桌面的无窗口模式。结论仅覆盖上述版本和样稿，未验证所有模板、字体或自动修正行为。
 
 ## 仓库根目录复跑
 
@@ -42,4 +51,21 @@ Node 22.23.4、uv 0.12.10、Python 3.14.7、python-pptx 1.0.2。可设 `OFFICE_S
 ```bash
 flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 --test-name-pattern='^(pptx |standalone skills )' tests/office.test.mjs tests/office/pptx/defense.test.mjs
 flock -s . uv run --isolated --frozen --no-build --no-python-downloads --project skills/pptx python -B -X utf8 tests/office/pptx/arena.py
+```
+
+原生回归单独运行。先生成到新目录，需 npm 依赖。再将输入和脚本放到 Windows，输出目录须不存在。最后用对应原件和结果核对。
+
+```bash
+native=(uv run --isolated --frozen --no-build --no-python-downloads --project skills/pptx python -B -X utf8 tests/office/pptx/native.py)
+flock -s . "${native[@]}" prepare "$T/inputs"
+```
+
+```powershell
+# 在 PowerShell 7.2+ 的 STA 会话中
+$files = (Get-ChildItem -LiteralPath ./inputs -Filter *.pptx -File).FullName
+./powerpoint.ps1 -Source $files -OutputDirectory ./results -Preview
+```
+
+```bash
+flock -s . "${native[@]}" verify "$T/inputs" "$T/results"
 ```

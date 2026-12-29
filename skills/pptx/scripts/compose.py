@@ -5,11 +5,11 @@ import json
 from pathlib import Path
 import posixpath
 import re
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
-from format_checks import P14, sections, slide_id
+from format_checks import MAX_AXIS_ID, P14, chart_issues, sections, slide_id
 from package_io import CT, REL, RID, TYPES, editable, parse, relpath, save, target, template_main, xml
 
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
@@ -246,24 +246,31 @@ class Deck:
         return keep
 
     def repair_axes(self, keep):
-        """Correct signed 32-bit IDs in chart writers that emitted negative axis numbers."""
+        """Keep every axis reference in the range shared by the schema and PowerPoint."""
         count = 0
-        for part in keep:
-            if not re.fullmatch(r"ppt/charts/chart\d+\.xml", part):
+        for entry in self.types.findall(CT+"Override"):
+            if not entry.get("ContentType", "").endswith(".drawingml.chart+xml"):
+                continue
+            part = unquote(entry.get("PartName", "").lstrip("/"))
+            if part not in keep:
                 continue
             root = self.read(part)
             axes = list(root.iter(C+"axId", C+"crossAx"))
-            ids = {int(el.get("val")) for el in axes}
-            negative = {n for n in ids if n < 0}
-            if not negative:
+            ids = {int(el.get("val", "")) for el in axes}
+            if any(n < -(2**31) or n >= 2**32 for n in ids):
+                raise ValueError("invalid chart axis ID in "+part)
+            # Do not wrap negatives modulo 2**32. That can make the entire file unopenable.
+            available = (n for n in range(1, MAX_AXIS_ID+1) if n not in ids)
+            remap = {n: next(available) for n in sorted(ids) if not 1 <= n <= MAX_AXIS_ID}
+            if not remap:
                 continue
-            remap = {n: n + 2**32 for n in negative}
-            if min(ids) < -(2**31) or max(ids) >= 2**32 or set(remap.values()) & ids:
-                raise ValueError("invalid or colliding chart axes in "+part)
             for el in axes:
                 old = int(el.get("val"))
                 if old in remap:
                     el.set("val", str(remap[old]))
+            for issue in chart_issues(root):
+                if "axis" in issue[0]:
+                    raise ValueError(f"{part}: {issue[0]}")
             self.changes[part] = root
             count += len(remap)
         return count
@@ -306,14 +313,22 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--slides", help="one-based order, e.g. 2,1,2 or 3-6; defaults to all")
-    parser.add_argument("--repair-axes", action="store_true", help="normalize signed chart axis IDs in the output")
+    parser.add_argument("--repair-axes", action="store_true", help="assign PowerPoint-compatible chart axis IDs")
     parser.add_argument("--repair-themes", action="store_true", help="separate shared master themes in the output")
     args = parser.parse_args()
     with ZipFile(args.source) as source:
         deck = Deck(source, args)
-        numbers = deck.arrange(args.slides)
-        split = deck.repair_themes() if args.repair_themes else 0
-        keep = deck.reachable()
+        if args.repair_axes and not args.slides and not args.repair_themes and args.source.suffix.lower() == ".pptx":
+            # A chart repair must not reorder relationships or prune unrelated parts.
+            numbers = selection(None, len(deck.main.findall(P+"sldIdLst/"+P+"sldId")))
+            if not numbers:
+                raise ValueError("empty presentation")
+            deck.changes.clear()
+            keep, split = deck.names, 0
+        else:
+            numbers = deck.arrange(args.slides)
+            split = deck.repair_themes() if args.repair_themes else 0
+            keep = deck.reachable()
         fixed = deck.repair_axes(keep) if args.repair_axes else 0
         save(source, args.output, deck.changes, keep=keep)
         print(json.dumps(dict(slides=numbers, axes_fixed=fixed, themes_split=split,
