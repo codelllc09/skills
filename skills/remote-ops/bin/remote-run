@@ -560,13 +560,15 @@ def prepare(req, args):
     if any(arg in ("--scp", "--allow-once", "--json", "--timeout")
            or arg.startswith("--timeout=") for arg in args):
         raise Failure(2, "usage", "wrapper 选项只能放 host 前")
+    if "" in args:
+        raise Failure(2, "usage", "传输路径不能为空，请检查变量")
     host = req.check_host()
     a, b = args
     src, dst = (a, f"{host}:{b}") if cmd == "push" else (f"{host}:{a}", b)
     if req.scp:
         req.cmd += "-scp"
-        return [SCP_BIN, *CLEAR, "-r", src, dst]
-    return [RSYNC_BIN, "-a", "-s", "-e", " ".join([SSH_BIN, *CLEAR]), src, dst]
+        return [SCP_BIN, *CLEAR, "-r", "--", src, dst]
+    return [RSYNC_BIN, "-a", "-s", "-e", " ".join([SSH_BIN, *CLEAR]), "--", src, dst]
 
 
 def stop_client(proc, group):

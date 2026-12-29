@@ -37,8 +37,8 @@ license: MIT
 ```text
 remote-run exec [--allow-once] <host> [ssh-opts…] -- <remote argv…>  # ssh 透传；-t/-p 等放 host 与 -- 之间；argv 空=交互会话（rc0）；远端 argv 由远端 shell 按空格重组后重解析，本地引号不透传；复合命令可靠形态：exec <host> -- sh -c "'<脚本>'"（naive sh -c 'exit 9' 会 rc0 假成功）
 remote-run write [--allow-once] <host> <path>          # stdin 原子写入，路径为字面绝对路径（不含 ~/$VAR）
-remote-run push [--allow-once] [--scp] <host> <local> <remote>   # rsync 上行（staging）;--scp 走 scp 通道（远端无 rsync 时）;rsync 通道远端路径一律绝对路径（-s 下 ~/变量不展开，且未引号 ~ 在本地先展开——跨用户名主机必错）；--scp 通道 ~ 或绝对路径均可（远端侧展开）
-remote-run pull [--allow-once] [--scp] <host> <remote> <local>   # rsync 下行（工件回传）;--scp 同上；远端路径要求同 push
+remote-run push [--allow-once] [--scp] <host> <local> <remote>
+remote-run pull [--allow-once] [--scp] <host> <remote> <local>
 remote-run ps [--allow-once] <host> -- <scriptblock 文本…>  # PSRP 车道（协议层序列化绕开翻译层；需控制侧 pwsh+目标侧 powershell 子系统；末参 - 从 stdin 读）
 remote-run doctor [--json] [--compare <remote-ops 目录>] # 本地检查依赖、清单、审计可写性、PATH 副本或指定副本，不连接主机
 remote-run probe [--json] [--timeout 秒] <host>          # 仅用户指定的一台在册主机。只读实况与清单比对，不更新清单
@@ -46,6 +46,7 @@ remote-run list [--json]                               # 列出主机（每行�
 remote-run note                                        # 输出 PI_SP_ENV_NOTES 判例行
 ```
 
+- 默认走 rsync，远端用绝对路径（`-s` 下 `~` 和变量不展开）。源目录 `src/` 传内容，`src` 连目录一起传。远端缺 rsync 时用 `--scp`。
 - 免引号脚本：POSIX `exec <host> -- sh -s <<'EOF' … EOF`；PowerShell `ps <host> -- - <<'EOF' … EOF`（stdin 透传）
 - 退出码：2 用法/不支持，3 不在册，4 需人工转发，9 write 备份失败，124 本地超时。与远端退出码重叠，以 JSON 的 `error.code` 或审计的 `error_code` 区分。PowerShell 退出码另见下文。
 - write 仅 POSIX，需 sh、常用文件工具、stat、sha256sum 或 shasum。校验后备份到 `.bak` 并原子替换。同内容不动，拒绝符号链接及多重硬链接。[写入限制](docs/remote-run-design.md#原子写入)

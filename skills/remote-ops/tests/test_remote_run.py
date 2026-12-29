@@ -293,6 +293,22 @@ class TestPushPull(Base):
         r = call(["push", "host-b", "s", "d"], self.env)
         self.assertIn("ClearAllForwardings=yes", r.stdout)
 
+    def test_transfer_paths_are_operands(self):
+        for flags in ([], ["--scp"]):
+            with self.subTest(flags=flags):
+                r = call(["push", *flags, "host-b", "--version", "/stage/"], self.env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(r.stdout.rstrip().endswith(" -- --version host-b:/stage/"))
+
+    def test_empty_transfer_paths_rejected_before_launch(self):
+        for argv in (["push", "host-b", "", "/dst"], ["pull", "host-b", "", "dst"],
+                     ["push", "--scp", "host-b", "src", ""], ["pull", "--scp", "host-b", "/src", ""]):
+            with self.subTest(argv=argv):
+                r = call(argv, self.env)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("路径不能为空", r.stderr)
+        self.assertFalse(self.audit.exists())
+
     def test_unregistered_push_denied_and_audited(self):
         r = call(["push", "stranger", "s", "d"], self.env)
         self.assertEqual(r.returncode, 3)

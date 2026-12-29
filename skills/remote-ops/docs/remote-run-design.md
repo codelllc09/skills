@@ -21,8 +21,8 @@
 | `exec [--allow-once] <host> [ssh-opts…] -- <argv…>` | ssh 透传 | 选项区（host 与 -- 之间）原样进入 ssh 选项区（-t/-p 可用）；无 -L/-R/-D 则注入 `-o ClearAllForwardings=yes`；有则拒绝并提示手动操作，不回显命令；远端 argv 由远端 shell 按空格重组后重解析，本地引号不透传 |
 | `ps [--allow-once] <host> -- <scriptblock>` | PSRP-over-SSH | 本地 pwsh Invoke-Command；无 ssh 选项区/转发面；末参为 `-` 时从 stdin 读 scriptblock；详见下方 ps 车道段 |
 | `write [--allow-once] <host> <path>` | stdin 内容 | POSIX 目标，校验后备份并原子替换 |
-| `push [--allow-once] <host> <local> <remote>` | rsync 上行 | `-e "ssh -o ClearAllForwardings=yes"` 注入 |
-| `pull [--allow-once] <host> <remote> <local>` | rsync 下行 | 同上 |
+| `push [--allow-once] [--scp] <host> <local> <remote>` | 上行 | 默认 rsync，可选 scp，均设 `ClearAllForwardings=yes` |
+| `pull [--allow-once] [--scp] <host> <remote> <local>` | 下行 | 同上 |
 | `doctor [--json] [--compare <目录>]` | 本地自检 | 不联网，不改配置 |
 | `probe <host>` | 单机只读 | 仅一台在册主机，禁用 `--allow-once` |
 | `list [--json]` | 只读清单 | 文本四列 alias/ssh/shell/role（缺省 `-`）；`--json` 输出完整 hosts 条目数组；不落审计 |
@@ -104,7 +104,7 @@ remote-run 走 bash 面，gate 全程在岗——脚本若有 bug，simple-permi
 ```text
 git clone <仓库的 ssh 地址>   # Exempt 行覆盖，不拦
 ssh host-a 'uptime'                          # MANDATE 命中 → remote-run exec host-a -- uptime
-rsync -av src/ host-b:~/staging/             # MANDATE 命中 → remote-run push host-b src/ '~/staging/'
+rsync -av src/ host-b:/srv/staging/          # MANDATE 命中 → remote-run push host-b src/ /srv/staging/
 null-ssh 条目（local）                     # 不入 MANDATE 清单
 ```
 
