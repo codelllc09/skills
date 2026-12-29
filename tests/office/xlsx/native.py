@@ -1,4 +1,6 @@
 """Opt-in native Excel probe on a generated fixture only. Exit 77 if unavailable."""
+import argparse
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 import shutil
@@ -38,14 +40,40 @@ def verify(path):
     assert [ws[k].value for k in ("C2", "D2", "D3", "D4", "F2", "F3")] == [3, 9, 18, 27, 54, 18]
     assert ws["D2"].font.bold and not ws["D3"].font.bold and len(ws._charts) == 1
     formulas = load_workbook(path).active
-    assert all(formulas[k].data_type == "f" for k in ("D2", "D3", "D4", "F2", "F3"))
+    assert [formulas[k].value for k in ("D2", "D3", "D4", "F2", "F3")] == [
+        "=B2*$C$2", "=B3*$C$2", "=B4*$C$2", "=SUM(D2:D4)", "=F2/COUNT(D2:D4)"]
     with ZipFile(path) as book:
         drawings = [n for n in book.namelist() if n.startswith("xl/drawings/drawing") and n.endswith(".xml")]
         assert any("按校准值统计" in "".join(ET.fromstring(book.read(p)).itertext()) for p in drawings)
-        print("Shared formula cells after save:", len(grouped(book)))
+        # Excel can renumber si. Require the same range, leader and followers.
+        group = grouped(book)
+        assert [key for key, _, _ in group] == ["D2", "D3", "D4"], "lost shared cells"
+        assert group[0][1].get("ref") == "D2:D4" and group[0][2] == "B2*$C$2"
+        assert len({attrs["si"] for _, attrs, _ in group}) == 1
+        assert all("ref" not in attrs and not text for _, attrs, text in group[1:])
+        chart, = [p for p in book.namelist() if p.endswith("/chart1.xml")]
+        ref, = ET.fromstring(book.read(chart)).findall(".//{*}val/{*}numRef")
+        assert ref.findtext("{*}f") in ("校准!$D$2:$D$4", "'校准'!$D$2:$D$4")
+        cache = ref.find("{*}numCache")
+        assert cache.find("{*}ptCount").get("val") == "3"
+        points = [(int(pt.get("idx")), Decimal(pt.findtext("{*}v"))) for pt in cache.findall("{*}pt")]
+        assert sorted(points) == [(0, 9), (1, 18), (2, 27)], "incorrect chart cache"
+    print("Shared D2:D4, totals 54 and 18, chart points and drawing OK")
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--prepare", type=Path, help="generate inputs in a new directory without starting Excel")
+    action.add_argument("--verify", type=Path, help="check the returned XLSX without starting Excel")
+    args = parser.parse_args()
+    if args.prepare:
+        args.prepare.mkdir(mode=0o700)
+        print(sha256(prepare(args.prepare).read_bytes()).hexdigest())
+        return 0
+    if args.verify:
+        verify(args.verify)
+        return 0
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
         path = prepare(folder)
