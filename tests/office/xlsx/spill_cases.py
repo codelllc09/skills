@@ -1,5 +1,6 @@
 """Generated dynamic arrays. Scores are checked separately from the cached outputs."""
 from datetime import datetime
+from itertools import chain, product
 import json
 from pathlib import Path
 import sys
@@ -11,7 +12,10 @@ import xlsxwriter
 
 from local import PART, only_sheet, rejected
 from round1 import change_cell, cli, compare
+from package_io import save
+from scenarios import edit
 from table_cases import alter
+from workbook import worksheets
 
 
 def fixture(path):
@@ -316,6 +320,44 @@ def resize(folder):
     assert original == src.read_bytes()
 
 
+def selections(folder):
+    # Alternate small and large results. Each input is the previous output.
+    masks = sorted(product((0, 1), repeat=6), key=sum)
+    ordered = list(chain.from_iterable(zip(masks[:len(masks)//2], reversed(masks))))
+    assert len(set(ordered)) == 64
+    for build, name, flag, amounts in (
+        (fixture, "收样", "B", [11, 17, 23, 29, 31, 37]),
+        (matrix, "复验", "C", [13, 0, 18, -4, 33, 13]),
+    ):
+        path = folder/f"{name}.xlsx"
+        build(path)
+        for flags in ordered:
+            out = folder/(name+"".join(map(str, flags))+".xlsx")
+            change = {f"{name}!{flag}{i}": v for i, v in enumerate(flags, 3)}
+            with ZipFile(path) as book:
+                sheets = {s: (p, state) for p, s, state in worksheets(book)}
+                parts, (report,) = edit(book, sheets, change, allow_local=True)
+                assert report["validation"] == "spills"
+                save(book, out, parts)
+            before, after = only_sheet(path, out)
+            assert [f.text for f in before.iter("{*}f")] == [f.text for f in after.iter("{*}f")]
+            indices = [i for i, flag_ in enumerate(flags) if flag_]
+            values = [amounts[i] for i in indices]
+            count = len(values)
+            if build is fixture:
+                expected = {"F3": sum(values), "F4": count or 1}
+                columns = {"D": values or [""]}
+            else:
+                expected = {"H3": sum(values), "I3": count or 1, "J3": 2 if count else 1, "K3": count}
+                columns = {"E": [f"00123456789012345{i:02d}" for i in indices] or [""], "F": values}
+            for column, data in columns.items():
+                for i in range(6):
+                    expected[f"{column}{i+3}"] = data[i] if i < len(data) else None
+            result = compare(out, {name+"!"+k: v for k, v in expected.items()}, 0)
+            assert result["passed"], (name, flags, result)
+            path = out
+
+
 def guard_edits(folder):
     src, data, bad = folder/"filter.xlsx", folder/"data.json", folder/"bad.xlsx"
     fixture(src)
@@ -367,4 +409,4 @@ def guard_edits(folder):
 if __name__ == "__main__":
     with TemporaryDirectory() as temp:
         {"structure": structure, "labels": labels, "caches": caches, "criteria": criteria,
-         "resize": resize, "guard_edits": guard_edits}[sys.argv[1]](Path(temp))
+         "resize": resize, "selections": selections, "guard_edits": guard_edits}[sys.argv[1]](Path(temp))

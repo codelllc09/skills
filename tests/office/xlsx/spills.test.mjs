@@ -11,5 +11,7 @@ test("xlsx recalculates FILTER results for a status cell and a fixed text criter
 	t => check(t, "criteria", "spill_cases.py"));
 test("xlsx expands, shrinks and clears verified spills without losing formulas or identifiers",
 	t => check(t, "resize", "spill_cases.py"));
+test("xlsx keeps single and double column spills correct through all 64 selections",
+	t => check(t, "selections", "spill_cases.py"));
 test("xlsx refuses spill collisions, stale baselines, mixed formulas and unknown bounds",
 	t => check(t, "guard_edits", "spill_cases.py"));
