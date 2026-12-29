@@ -400,13 +400,17 @@ def verify_list_rows(page, normal, name, labels, top, selected):
             rows[y] = rows.get(y, "")+chunk
 
     page.extract_xform_text(normal, visitor_operand_before=operand, visitor_text=text)
-    marked = set()
-    for i, y in enumerate(sorted(rows, reverse=True), top):
-        if i >= len(labels) or rows[y].split() != labels[i].split():
+    # Blank placeholders occupy slots but do not emit a text operator.
+    printed = (i for i in range(top, len(labels)) if labels[i].strip())
+    marked, visible_rows = set(), set()
+    for y in sorted(rows, reverse=True):
+        i = next(printed, None)
+        if i is None or rows[y].split() != labels[i].split():
             raise ValueError("cannot verify list text: "+name)
+        visible_rows.add(i)
         if any(lo < y < hi for lo, hi in fills):
             marked.add(i)
-    if any(i < top or i >= top+len(rows) for i in selected):
+    if not selected.issubset(visible_rows):
         raise ValueError("not all selections visible: "+name)
     if marked != selected:
         raise ValueError("cannot verify list highlight: "+name)
@@ -430,6 +434,8 @@ def verify_choice(doc, name, record, value, final):
         raise ValueError("choice index mismatch: "+name)
     if not record.listbox:
         return
+    if any(not labels[key].strip() for key in selected):
+        raise ValueError("selected list entry has no visible label: "+name)
     top = get(record.raw, "/TI", 0)
     if not isinstance(top, int) or not 0 <= top < max(len(labels), 1):
         raise ValueError("invalid list offset: "+name)

@@ -462,6 +462,25 @@ class Applications(unittest.TestCase):
         self.assertLess(gray.getpixel((520, 244)), 115)
         self.assertGreater(gray.getpixel((520, 214)), 160)
 
+    def test_list_placeholders(self):
+        samples.workshops("placeholder.pdf")
+        writer = PdfWriter(clone_from="placeholder.pdf")
+        options = writer.pages[0]["/Annots"][0].get_object()["/Opt"]
+        options[0][1] = TextStringObject("")
+        options[2][1] = TextStringObject(" ")
+        writer.write("spaced.pdf")
+        plan = write("fourth.json", {"course": "TS04"})
+        pages("fill", "spaced.pdf", plan, "--final", "spaced-edit.pdf")
+        pages("fill", "spaced.pdf", plan, "--flatten", "spaced-static.pdf")
+        for path in ("spaced-edit.pdf", "spaced-static.pdf"):
+            box = render(path).convert("L").crop((220, 196, 572, 320))
+            self.assertGreater(box.crop((8, 6, 120, 29)).getextrema()[0], 160)
+            self.assertLess(box.crop((8, 36, 120, 56)).getextrema()[0], 80)
+            self.assertGreater(box.crop((8, 67, 120, 86)).getextrema()[0], 160)
+            self.assertLess(box.getpixel((300, 105)), 115)
+        pages("fill", "spaced.pdf", write("invisible.json", {"course": "TS03"}),
+              "blank-choice.pdf", error="no visible label")
+
     def test_stale_combo_index(self):
         writer = PdfWriter(clone_from="registration.pdf")
         site = writer.pages[0]["/Annots"][2].get_object()
