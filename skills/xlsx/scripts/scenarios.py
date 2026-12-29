@@ -9,10 +9,10 @@ from zipfile import ZipFile
 
 from lxml import etree as ET
 from openpyxl import load_workbook
-from openpyxl.utils.cell import range_to_tuple
+from openpyxl.utils.cell import get_column_letter, range_to_tuple
 
-from format_checks import X, array_cells
-from package_io import save, xml
+from format_checks import X, array_cells, bounds
+from package_io import check_conversion, save, xml
 
 
 def address(ref):
@@ -54,7 +54,31 @@ def literal(cell, value):
     cell.insert(0, node)
 
 
-def edit(book, sheets, changes, dest):
+def check_merged(root, values):
+    merges = root.findall(X+"mergeCells/"+X+"mergeCell")
+    if not merges:
+        return
+    positions = {key: bounds(key)[:2] for key in values}
+    for merge in merges:
+        left, top, right, bottom = bounds(merge.get("ref", ""))
+        for key, (x, y) in positions.items():
+            if left <= x <= right and top <= y <= bottom and (x, y) != (left, top):
+                raise ValueError(f"{key}: merged cell, edit {get_column_letter(left)}{top} instead")
+
+
+def simple_sheet(book, part, root):
+    # Only skip calculation when the target is the sole sheet and there is no
+    # formula, chart, linked data, or unknown part that could consume the edit.
+    plain = {"[Content_Types].xml", "_rels/.rels", "xl/_rels/workbook.xml.rels", "xl/workbook.xml",
+             "xl/styles.xml", "xl/sharedStrings.xml", "xl/theme/theme1.xml", part,
+             "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"}
+    if not plain.issuperset(book.namelist()) or root.find(".//"+X+"f") is not None:
+        return False
+    check_conversion(book)
+    return True
+
+
+def edit(book, sheets, changes, *, allow_local=False):
     if not isinstance(changes, dict) or not changes:
         raise ValueError("supply a nonempty input mapping")
     by_sheet = defaultdict(dict)
@@ -63,22 +87,28 @@ def edit(book, sheets, changes, dest):
         if sheet not in sheets or cell in by_sheet[sheet]:
             raise ValueError("unknown or duplicate input: "+ref)
         by_sheet[sheet][cell] = value
-    parts = {}
+    parts, strings, summary = {}, None, None
     for name, values in by_sheet.items():
-        part = sheets[name]
+        part, state = sheets[name]
         root = xml(book, part)
         if root.find(X+"sheetProtection") is not None:
             raise ValueError(f"{name}: protected worksheet")
-        arrays = array_cells(root)
+        check_merged(root, values)
+        local = allow_local and len(sheets) == 1 and simple_sheet(book, part, root)
+        arrays = {} if local else array_cells(root)
         seen = set()
-        for cell in root.iter(X+"c"):
+        count = 0
+        for count, cell in enumerate(root.iter(X+"c"), 1):
+            if local and cell.get("t") == "e":
+                local = False
             key = cell.get("r")
             if key not in values:
                 continue
             if key in seen or key in arrays:
                 raise ValueError(f"{name}!{key}: duplicate address or array formula")
             if cell.get("t") == "s":
-                strings = xml(book, "xl/sharedStrings.xml")
+                if strings is None:
+                    strings = xml(book, "xl/sharedStrings.xml")
                 item = strings[int(cell.findtext(X+"v"))]
                 if item.find(X+"r") is not None:
                     raise ValueError(f"{name}!{key}: rich text requires a run-level edit")
@@ -87,7 +117,10 @@ def edit(book, sheets, changes, dest):
         if seen != values.keys():
             raise ValueError(f"{name}: edit existing inputs only, missing {sorted(values.keys()-seen)}")
         parts[part] = root
-    save(book, dest, parts)
+        if local:
+            summary = [dict(sheet=name, state=state, cells=count, formulas=0, missing=0, errors=0,
+                            examples=[], validation="local", changed=sorted(seen))]
+    return parts, summary
 
 
 def compare(path, expected, tolerance):
@@ -124,7 +157,7 @@ def run(book, args, worksheets, recalc):
     if args.source.suffix.lower() != ".xlsx" or args.timeout < 1:
         raise ValueError("use trusted XLSX and a positive timeout")
     data = json.loads(args.data.read_text(encoding="utf-8-sig"))
-    sheets = {name: path for path, name, _ in worksheets(book)}
+    sheets = {name: (path, state) for path, name, state in worksheets(book)}
     testing = args.action == "trial"
     if testing and (not isinstance(data, list) or not data):
         raise ValueError("expected a nonempty list of trial cases")
@@ -139,9 +172,16 @@ def run(book, args, worksheets, recalc):
             raise ValueError("expected nonnegative numeric tolerance")
         if testing and not case.get("expect"):
             raise ValueError("supply expected results")
+        parts, local = edit(book, sheets, case["set"], allow_local=not testing)
+        if local is not None:
+            # save reopens and compares the changed part byte-for-byte.
+            save(book, args.output, parts)
+            print(json.dumps(local, ensure_ascii=False))
+            return 0
         with TemporaryDirectory() as tmp:
             draft = Path(tmp)/"edited.xlsx"
-            edit(book, sheets, case["set"], draft)
+            save(book, draft, parts)
+            del parts
             output = Path(tmp)/"result.xlsx" if testing else args.output
             with ZipFile(draft) as source:
                 stats = recalc(source, output, args.timeout)

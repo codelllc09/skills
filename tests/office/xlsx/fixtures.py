@@ -1,7 +1,21 @@
-"""Two fictional instrument logs. Keep the judge and repair outside the workbooks."""
+"""Fictional inputs. Keep the judge and repair outside the workbooks."""
 from datetime import datetime
 
 import xlsxwriter
+
+
+def samples(folder):
+    with xlsxwriter.Workbook(folder/"samples.xlsx") as wb:
+        wb.set_properties({"created": datetime(2026, 1, 1)})
+        ws = wb.add_worksheet("样本")
+        ws.set_column("A:A", 24)
+        ws.set_column("B:D", 12, wb.add_format({"num_format": "@"}), {"level": 1})
+        ws.set_column("F:G", 10, None, {"hidden": True})
+        ws.merge_range("A1:D1", "本周样本", wb.add_format({"bold": True, "align": "center"}))
+        ws.write_row("A2", ["编号", "状态", "备注", "批次"])
+        ws.write_row("A3", ["0012345678901234567", "收阳", "复核", "001"])
+        ws.write_row("A4", ["0012345678901234568", "待检", "复核", "002"])
+        ws.write("F3", "保留")
 
 
 def reading(folder):

@@ -1,0 +1,122 @@
+"""No calculator, renderer or global scanner may be required by a small edit."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+from lxml import etree as ET
+from openpyxl import load_workbook
+import xlsxwriter
+
+import fixtures
+from round1 import SCRIPTS, cli
+
+PART = "xl/worksheets/sheet1.xml"
+
+
+def only_sheet(src, dst):
+    with ZipFile(src) as before, ZipFile(dst) as after:
+        assert before.namelist() == after.namelist()
+        assert {p for p in before.namelist() if before.read(p) != after.read(p)} == {PART}
+        return ET.fromstring(before.read(PART)), ET.fromstring(after.read(PART))
+
+
+def rejected(message, tool, *args):
+    result = subprocess.run([sys.executable, SCRIPTS/tool, *args], env={**os.environ, "PATH": ""},
+                            capture_output=True, encoding="utf-8", timeout=15)
+    assert result.returncode and message in result.stderr and not args[-1].exists(), result
+
+
+def text(folder):
+    fixtures.samples(folder)
+    src, data = folder/"samples.xlsx", folder/"fix.json"
+    original = src.read_bytes()
+    for cell, value in (("B3", "收样"), ("A1", "本月样本"), ("C3", "=2+3"), ("D4", "0000123456789012345")):
+        dst = folder/(cell+".xlsx")
+        data.write_text(json.dumps({"样本!"+cell: value}), encoding="utf-8")
+        (stats,), = cli("workbook.py", "edit", src, data, dst, local=True)
+        assert stats["validation"] == "local" and stats["changed"] == [cell] and stats["cells"] > 0
+        before, after = only_sheet(src, dst)
+        path = f'.//{{*}}c[@r="{cell}"]'
+        old, new = before.find(path), after.find(path)
+        assert old.get("s") == new.get("s")
+        new.getparent().replace(new, deepcopy(old))
+        assert ET.tostring(after) == ET.tostring(before)
+        sheet = load_workbook(dst).active
+        assert sheet[cell].value == value and sheet[cell].data_type == "s"
+        assert str(sheet.merged_cells) == "A1:D1" and sheet["A1"].font.bold
+        assert sheet["A3"].value == "0012345678901234567" and sheet["C4"].value == "复核"
+    assert src.read_bytes() == original
+
+
+def column_map(root):
+    attrs = {}
+    for col in root.findall("{*}cols/{*}col"):
+        for i in range(int(col.get("min")), int(col.get("max"))+1):
+            assert i not in attrs
+            attrs[i] = {k: v for k, v in col.items() if k not in {"min", "max"}}
+    return attrs
+
+
+def width(folder):
+    fixtures.samples(folder)
+    fixtures.style(folder)
+    fixtures.reading(folder)
+    for stem, title, cols in (("samples", "样本", ["C", "E", "G", "XFD"]),
+                              ("style", "读数", ["C"]), ("reading", "记录", ["B"])):
+        src, dst = folder/(stem+".xlsx"), folder/(stem+"-wide.xlsx")
+        original = src.read_bytes()
+        rows = cli("cells.py", src, title, *cols, "--width", "22.5", "-o", dst, local=True)
+        assert rows == cli("cells.py", dst, title, *cols, local=True)
+        assert all(float(row["width"]) == 22.5 and row["hidden"] == (row["column"] == "G") for row in rows)
+        old, new = only_sheet(src, dst)
+        expected = column_map(old)
+        for key in cols:
+            i = 16384 if key == "XFD" else ord(key)-64
+            expected.setdefault(i, {}).update(width="22.5", customWidth="1")
+        assert column_map(new) == expected
+        for root in (old, new):
+            root.remove(root.find("{*}cols"))
+        assert ET.tostring(old) == ET.tostring(new) and src.read_bytes() == original
+    with xlsxwriter.Workbook(folder/"plain.xlsx") as wb:
+        wb.add_worksheet("新表").write("A1", 5)
+    cli("cells.py", folder/"plain.xlsx", "新表", "A", "--width", "12", "-o", folder/"first.xlsx", local=True)
+    assert load_workbook(folder/"first.xlsx").active.column_dimensions["A"].width == 12
+
+
+def guards(folder):
+    fixtures.samples(folder)
+    src, out, data = folder/"samples.xlsx", folder/"bad.xlsx", folder/"change.json"
+    for key, reason in (("B1", "edit A1"), ("B20", "missing")):
+        data.write_text(json.dumps({"样本!"+key: "新标题"}), encoding="utf-8")
+        rejected(reason, "workbook.py", "edit", src, data, out)
+    for col, size in (("XFE", "10"), ("A", "0"), ("B", "nan"), ("C", "256")):
+        rejected("column" if col == "XFE" else "width", "cells.py", src, "样本", col, "--width", size, "-o", out)
+    data.write_text(json.dumps({"样本!A1": 9}), encoding="utf-8")
+    for case in ("formula", "cross", "chart", "locked"):
+        src = folder/(case+".xlsx")
+        with xlsxwriter.Workbook(src) as wb:
+            ws = wb.add_worksheet("样本")
+            ws.write("A1", 5)
+            if case == "formula":
+                ws.write_formula("B1", "=A1*2", None, 10)
+            if case == "cross":
+                wb.add_worksheet("统计").write_formula("A1", "='样本'!A1*2", None, 10)
+            if case == "chart":
+                chart = wb.add_chart({"type": "column"})
+                chart.add_series({"values": "='样本'!$A$1"})
+                ws.insert_chart("B3", chart)
+            if case == "locked":
+                ws.protect()
+        reason = "protected" if case == "locked" else "LibreOffice is required"
+        rejected(reason, "workbook.py", "edit", src, data, out)
+    rejected("protected", "cells.py", src, "样本", "A", "--width", "22", "-o", out)
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp:
+        {"text": text, "width": width, "guards": guards}[sys.argv[1]](Path(tmp))

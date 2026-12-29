@@ -1,4 +1,4 @@
-"""Read or format existing cells without rewriting formulas, cached values or drawings."""
+"""Read or format cells and column widths without recalculation or drawing changes."""
 import argparse
 from copy import deepcopy
 import json
@@ -13,7 +13,7 @@ X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 MAIN = "xl/workbook.xml"
 
 
-def locate(book, sheet, requested):
+def worksheet(book, sheet):
     matches = [s for s in xml(book, MAIN).iter(X+"sheet") if s.get("name") == sheet]
     if len(matches) != 1:
         raise ValueError("expected an existing worksheet name")
@@ -24,20 +24,96 @@ def locate(book, sheet, requested):
              (r.get("Id") == match.get(RID+"id") or r.get("Type", "").endswith(("/styles", "/sharedStrings")))}
     if "worksheet" not in parts:
         raise ValueError("expected a worksheet")
-    root = xml(book, parts["worksheet"])
+    return parts, xml(book, parts["worksheet"])
+
+
+def locate(book, sheet, requested):
+    parts, root = worksheet(book, sheet)
     wanted = set(requested)
-    cells = {c.get("r"): c for c in root.iter(X+"c") if c.get("r") in wanted}
+    cells = {}
+    for cell in root.iter(X+"c"):
+        key = cell.get("r")
+        if key in wanted:
+            if key in cells:
+                raise ValueError("duplicate cell: "+key)
+            cells[key] = cell
     if "styles" not in parts:
         raise ValueError("missing style table")
     return parts, root, cells, xml(book, parts["styles"])
 
 
+def column_number(name):
+    index = 0
+    for ch in name:
+        index = index*26+ord(ch)-64
+    if not 1 <= index <= 16384:
+        raise ValueError("use columns A to XFD")
+    return index
+
+
+def columns(sheet):
+    groups = sheet.findall(X+"cols")
+    if len(groups) > 1:
+        raise ValueError("multiple column definitions: use the native editor")
+    previous = 0
+    for node in groups[0] if groups else ():
+        left, right = int(node.get("min", "0")), int(node.get("max", "0"))
+        if node.tag != X+"col" or not previous < left <= right <= 16384:
+            raise ValueError("invalid or overlapping column spans")
+        yield left, right, node
+        previous = right
+
+
+def resize(sheet, targets, width):
+    # Split a shared span only at selected columns. Keep hidden, outline and style flags.
+    spans = list(columns(sheet))
+    group = sheet.find(X+"cols")
+    if group is None:
+        data = sheet.find(X+"sheetData")
+        if data is None:
+            raise ValueError("missing sheet data")
+        group = ET.Element(X+"cols")
+        data.addprevious(group)
+    for start, end, col in spans:
+        selected = sorted(i for i in targets if start <= i <= end)
+        if not selected:
+            continue
+        for i in selected:
+            if start < i:
+                prefix = deepcopy(col)
+                prefix.attrib.update({"min": str(start), "max": str(i-1)})
+                col.addprevious(prefix)
+            item = deepcopy(col)
+            item.attrib.update({"min": str(i), "max": str(i)})
+            item.attrib.pop("bestFit", None)
+            col.addprevious(item)
+            targets[i] = item
+            start = i+1
+        if start <= end:
+            col.set("min", str(start))
+        else:
+            group.remove(col)
+    for i, col in sorted(targets.items()):
+        if col is None:
+            col = ET.Element(X+"col", min=str(i), max=str(i))
+            at = next((n for n, c in enumerate(group) if int(c.get("min")) > i), len(group))
+            group.insert(at, col)
+        col.attrib.update({"width": str(width), "customWidth": "1"})
+
+
+def column_info(book, args):
+    _, sheet = worksheet(book, args.sheet)
+    spans = list(columns(sheet))
+    for name in args.cells:
+        i = column_number(name)
+        attrs = next((c.attrib for lo, hi, c in spans if lo <= i <= hi), {})
+        yield dict(column=name, width=attrs.get("width"), hidden=attrs.get("hidden") in ("1", "true"))
+
+
 def get_style(cell, sheet, styles):
     style = cell.get("s") or cell.getparent().get("s")
     if not style:
-        col = 0
-        for ch in re.match(r"[A-Z]+", cell.get("r")).group():
-            col = col*26+ord(ch)-64
+        col = column_number(re.match(r"[A-Z]+", cell.get("r")).group())
         style = next((c.get("style") for c in sheet.iter(X+"col")
                       if int(c.get("min")) <= col <= int(c.get("max")) and c.get("style")), "0")
     return styles.find(X+"cellXfs")[int(style)]
@@ -120,12 +196,19 @@ def main():
     parser.add_argument("--size", type=float, help="points")
     parser.add_argument("--color", help="font RRGGBB")
     parser.add_argument("--fill", help="background RRGGBB")
+    parser.add_argument("--width", type=float, help="OOXML width for column letters, e.g. C D --width 18")
     args = parser.parse_args()
-    for address in args.cells:
+    by_column = all(re.fullmatch("[A-Z]{1,3}", key) for key in args.cells)
+    for address in (() if by_column else args.cells):
         match = re.fullmatch("([A-Z]{1,3})([1-9][0-9]{0,6})", address)
         if not match or (len(match[1]) == 3 and match[1] > "XFD") or int(match[2]) > 1048576:
             raise ValueError("use single cell addresses from A1 to XFD1048576")
     edits = any(v is not None for v in (args.bold, args.italic, args.size, args.color, args.fill))
+    if (by_column and edits) or (not by_column and args.width is not None):
+        raise ValueError("use column letters for width, cell addresses for formatting")
+    if args.width is not None and not 0 < args.width <= 255:
+        raise ValueError("width must be positive and at most 255")
+    edits = edits or args.width is not None
     if edits != bool(args.output):
         raise ValueError("provide both formatting and -o, or neither to inspect")
     if args.size is not None and not 1 <= args.size <= 409:
@@ -137,21 +220,30 @@ def main():
         if args.source.suffix.lower() != args.output.suffix.lower():
             raise ValueError("preserve workbook type")
         with ZipFile(args.source) as book:
-            parts, sheet, cells, styles = locate(book, args.sheet, args.cells)
-            missing = set(args.cells) - set(cells)
-            if missing:
-                raise ValueError("cannot style missing cells: "+", ".join(sorted(missing)))
+            if by_column:
+                parts, sheet = worksheet(book, args.sheet)
+            else:
+                parts, sheet, cells, styles = locate(book, args.sheet, args.cells)
+                missing = set(args.cells) - set(cells)
+                if missing:
+                    raise ValueError("cannot style missing cells: "+", ".join(sorted(missing)))
             if sheet.find(X+"sheetProtection") is not None:
                 raise ValueError("protected sheet: use the native editor")
-            changed = {}
-            for cell in cells.values():
-                xf = get_style(cell, sheet, styles)
-                if xf not in changed:
-                    changed[xf] = style(styles, xf, args)
-                cell.set("s", changed[xf])
-            save(book, args.output, {parts["worksheet"]: sheet, parts["styles"]: styles})
+            changes = {parts["worksheet"]: sheet}
+            if by_column:
+                resize(sheet, {column_number(key): None for key in args.cells}, args.width)
+            else:
+                changed = {}
+                for cell in cells.values():
+                    xf = get_style(cell, sheet, styles)
+                    if xf not in changed:
+                        changed[xf] = style(styles, xf, args)
+                    cell.set("s", changed[xf])
+                changes[parts["styles"]] = styles
+            save(book, args.output, changes)
     with ZipFile(args.output or args.source) as book:
-        for info in describe(book, args):
+        report = column_info if by_column else describe
+        for info in report(book, args):
             print(json.dumps(info, ensure_ascii=False))
 
 
