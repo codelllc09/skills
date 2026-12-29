@@ -1,6 +1,9 @@
 """Fictional inputs. Keep the judge and repair outside the workbooks."""
 from datetime import datetime
+from io import BytesIO
+from zipfile import ZipFile
 
+from lxml import etree as ET
 import xlsxwriter
 
 
@@ -16,6 +19,53 @@ def samples(folder):
         ws.write_row("A3", ["0012345678901234567", "收阳", "复核", "001"])
         ws.write_row("A4", ["0012345678901234568", "待检", "复核", "002"])
         ws.write("F3", "保留")
+
+
+def calibration(folder):
+    """A grouped calculation, ordinary summary, styled blank and calculation chain."""
+    buf = BytesIO()
+    with xlsxwriter.Workbook(buf) as wb:
+        wb.set_properties({"created": datetime(2026, 1, 1)})
+        ws = wb.add_worksheet("校准")
+        ws.set_column("A:A", 24)
+        ws.set_column("B:G", 15)
+        fmt = wb.add_format({"num_format": "0.00", "bg_color": "#E8F5F0"})
+        ws.write_row("A1", ["编号", "读数", "倍率", "校准值", "统计", "结果", "判定"])
+        for i, value in enumerate((3, 6, 9), 2):
+            ws.write_string(f"A{i}", f"003456789012345678{i}")
+            ws.write_number(f"B{i}", value)
+            ws.write_formula(f"D{i}", f"=B{i}*$C$2", fmt, value*2)
+        ws.write_number("C2", 2)
+        ws.write_column("E2", ["合计", "均值"])
+        ws.write_formula("F2", "=SUM(B2:B4)", fmt, 18)
+        ws.write_formula("F3", "=F2/COUNT(D2:D4)", fmt, 6)
+        ws.write_blank("G2", None, fmt)
+        ws.insert_textbox("A6", "按校准值统计", {"width": 140, "height": 40})
+        chart = wb.add_chart({"type": "column"})
+        chart.add_series({"values": "='校准'!$D$2:$D$4"})
+        ws.insert_chart("D6", chart)
+    with ZipFile(buf) as src, ZipFile(folder/"calibration.xlsx", "x") as dst:
+        for name in src.namelist():
+            node = ET.fromstring(src.read(name))
+            if name == "xl/worksheets/sheet1.xml":
+                for i in (2, 3, 4):
+                    formula = node.find(f'.//{{*}}c[@r="D{i}"]/{{*}}f')
+                    formula.attrib.update({"t": "shared", "si": "5"})
+                    if i == 2:
+                        formula.set("ref", "D2:D4")
+                    else:
+                        formula.text = None
+            elif name == "xl/_rels/workbook.xml.rels":
+                ET.SubElement(node, node[0].tag, Id="rId20", Target="calcChain.xml",
+                              Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain")
+            elif name == "[Content_Types].xml":
+                ET.SubElement(node, node.find("{*}Override").tag, PartName="/xl/calcChain.xml",
+                              ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml")
+            dst.writestr(name, ET.tostring(node))
+        chain = ET.Element("calcChain", xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main")
+        for addr in ("D2", "D3", "D4", "F2", "F3"):
+            ET.SubElement(chain, "c", r=addr, i="1")
+        dst.writestr("xl/calcChain.xml", ET.tostring(chain))
 
 
 def reading(folder):

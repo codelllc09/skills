@@ -12,7 +12,17 @@ from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter, range_to_tuple
 
 from format_checks import X, array_cells, bounds
+from formulas import drop_chain, replace
 from package_io import check_conversion, save, xml
+
+
+def unique_mapping(pairs):
+    mapping = {}
+    for key, value in pairs:
+        if key in mapping:
+            raise ValueError("duplicate JSON key: "+key)
+        mapping[key] = value
+    return mapping
 
 
 def address(ref):
@@ -54,9 +64,10 @@ def literal(cell, value):
     cell.insert(0, node)
 
 
-def check_merged(root, values):
+def check_ranges(root, values):
     merges = root.findall(X+"mergeCells/"+X+"mergeCell")
-    if not merges:
+    shared = root.findall(".//"+X+"f[@t='shared'][@ref]")
+    if not merges and not shared:
         return
     positions = {key: bounds(key)[:2] for key in values}
     for merge in merges:
@@ -64,6 +75,11 @@ def check_merged(root, values):
         for key, (x, y) in positions.items():
             if left <= x <= right and top <= y <= bottom and (x, y) != (left, top):
                 raise ValueError(f"{key}: merged cell, edit {get_column_letter(left)}{top} instead")
+    for group in shared:
+        left, top, right, bottom = bounds(group.get("ref"))
+        for key, (x, y) in positions.items():
+            if left <= x <= right and top <= y <= bottom:
+                raise ValueError(f"{key}: cannot edit inside shared formula range {group.get('ref')}")
 
 
 def simple_sheet(book, part, root):
@@ -78,7 +94,7 @@ def simple_sheet(book, part, root):
     return True
 
 
-def edit(book, sheets, changes, *, allow_local=False):
+def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_values=False):
     if not isinstance(changes, dict) or not changes:
         raise ValueError("supply a nonempty input mapping")
     by_sheet = defaultdict(dict)
@@ -93,7 +109,7 @@ def edit(book, sheets, changes, *, allow_local=False):
         root = xml(book, part)
         if root.find(X+"sheetProtection") is not None:
             raise ValueError(f"{name}: protected worksheet")
-        check_merged(root, values)
+        check_ranges(root, values)
         local = allow_local and len(sheets) == 1 and simple_sheet(book, part, root)
         arrays = {} if local else array_cells(root)
         seen = set()
@@ -112,7 +128,10 @@ def edit(book, sheets, changes, *, allow_local=False):
                 item = strings[int(cell.findtext(X+"v"))]
                 if item.find(X+"r") is not None:
                     raise ValueError(f"{name}!{key}: rich text requires a run-level edit")
-            literal(cell, values[key])
+            if formulas:
+                replace(cell, values[key], sheets, replace_values)
+            else:
+                literal(cell, values[key])
             seen.add(key)
         if seen != values.keys():
             raise ValueError(f"{name}: edit existing inputs only, missing {sorted(values.keys()-seen)}")
@@ -156,8 +175,12 @@ def compare(path, expected, tolerance):
 def run(book, args, worksheets, recalc):
     if args.source.suffix.lower() != ".xlsx" or args.timeout < 1:
         raise ValueError("use trusted XLSX and a positive timeout")
-    data = json.loads(args.data.read_text(encoding="utf-8-sig"))
-    sheets = {name: (path, state) for path, name, state in worksheets(book)}
+    data = json.loads(args.data.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_mapping)
+    entries = list(worksheets(book))
+    sheets = {name: (path, state) for path, name, state in entries}
+    if (any(not name for name in sheets) or len({name.casefold() for name in sheets}) != len(entries)
+            or len({row[0] for row in entries}) != len(entries)):
+        raise ValueError("ambiguous worksheet names or parts")
     testing = args.action == "trial"
     if testing and (not isinstance(data, list) or not data):
         raise ValueError("expected a nonempty list of trial cases")
@@ -172,7 +195,9 @@ def run(book, args, worksheets, recalc):
             raise ValueError("expected nonnegative numeric tolerance")
         if testing and not case.get("expect"):
             raise ValueError("supply expected results")
-        parts, local = edit(book, sheets, case["set"], allow_local=not testing)
+        patch = args.action == "formula"
+        parts, local = edit(book, sheets, case["set"], allow_local=args.action == "edit",
+                            formulas=patch, replace_values=patch and args.replace_values)
         if local is not None:
             # save reopens and compares the changed part byte-for-byte.
             save(book, args.output, parts)
@@ -180,7 +205,8 @@ def run(book, args, worksheets, recalc):
             return 0
         with TemporaryDirectory() as tmp:
             draft = Path(tmp)/"edited.xlsx"
-            save(book, draft, parts)
+            keep = drop_chain(book, parts) if patch else None
+            save(book, draft, parts, keep=keep)
             del parts
             output = Path(tmp)/"result.xlsx" if testing else args.output
             with ZipFile(draft) as source:

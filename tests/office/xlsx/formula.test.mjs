@@ -1,0 +1,7 @@
+import test from "node:test";
+import { check } from "./run.mjs";
+
+test("xlsx patches ordinary formulas without flattening shared groups or losing drawings", t => check(t, "draft", "formula.py"));
+test("xlsx refuses grouped targets, unapproved values and unsupported formulas", t => check(t, "guards", "formula.py"));
+test("xlsx recalculates corrected totals and responds to new inputs",
+	{ skip: process.env.OFFICE_RENDER !== "1" && "set OFFICE_RENDER=1 for LibreOffice" }, t => check(t, "recalc", "formula.py"));

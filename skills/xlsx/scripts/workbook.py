@@ -177,18 +177,20 @@ def recalc(book, output, timeout, stale=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("inspect", "check", "verify", "recalc", "trial", "edit"):
+    for action in ("inspect", "check", "verify", "recalc", "trial", "edit", "formula"):
         cmd = commands.add_parser(action)
         cmd.add_argument("source", type=Path)
-        if action in ("trial", "edit"):
-            cmd.add_argument("data", type=Path, help="trial cases or cell-to-value JSON")
-        if action in ("recalc", "edit"):
+        if action in ("trial", "edit", "formula"):
+            cmd.add_argument("data", type=Path, help="trial cases, input values or explicit formulas in JSON")
+        if action == "formula":
+            cmd.add_argument("--replace-values", action="store_true", help="also allow replacing existing constants")
+        if action in ("recalc", "edit", "formula"):
             cmd.add_argument("output", type=Path)
-        if action in ("verify", "recalc", "trial", "edit"):
+        if action in ("verify", "recalc", "trial", "edit", "formula"):
             cmd.add_argument("--timeout", type=int, default=90)
     args = parser.parse_args()
     with ZipFile(args.source) as book:
-        if args.action in ("trial", "edit"):
+        if args.action in ("trial", "edit", "formula"):
             from scenarios import run
             raise SystemExit(run(book, args, worksheets, recalc))
         if args.action == "verify":

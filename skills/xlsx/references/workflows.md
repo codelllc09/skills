@@ -37,10 +37,17 @@ sheet["B2"] = 4
 book.save("draft.xlsx")
 ```
 
-- openpyxl 回存可能清空缓存、展开共享公式。仅改字形或填充用 `cells.py`。需保留分组时，在可信副本中局部填普通公式，避开共享组和数组区。若计算链已失效，同步移除链、关系及类型声明，再用 `recalc` 回填，核对分组 `si`、范围 `ref` 和结果。
+- openpyxl 回存可能丢失形状、清空缓存或展开共享公式。仅改字形或填充用 `cells.py`。
 - 改值后按影响范围重算，重开 `data_only=True` 版本核对结果。公式空串在 XML 中为 `t="str"` 和 `<v/>`，缺少 `<v>` 表示无缓存。
 - XLTX 用 `"${py[@]}" "$S/scripts/package_io.py" input.xltx input.xlsx` 转副本。XLSM 用 `keep_vba=True` 另存同类文件，核对控件、签名和图形。增删行列后核对名称、数据验证、公式和图表范围。
 - CSV / TSV 用 `csv.reader` 和 `newline=""`，确认编码和分隔符。保留前导零、长标识符和时区。外来文字用 `write_string`，避免被执行为公式。
+
+## 局部修公式
+
+仅用于已审核的可信 XLSX。将 `{"校准!F2":"=SUM(D2:D4)"}` 写入 `formulas.json`，运行 `"${book[@]}" formula input.xlsx formulas.json fixed.xlsx`。自动移除失效计算链，在副本重算并回填，不必再跑 `recalc`。
+
+- 可替换普通公式或填已有空格。确需把常量改成公式才加 `--replace-values`。未建格、共享组和数组区内不写。
+- 用本工作簿 A1 引用及[支持的函数](../scripts/formulas.py)。不接受名称、结构化引用或外部引用。核对依赖结果，关键公式再试算。外来文字始终用 `edit`。
 
 ## 输入试算
 

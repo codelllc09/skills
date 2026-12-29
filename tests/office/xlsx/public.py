@@ -4,7 +4,9 @@ from hashlib import sha256
 from math import isclose
 from pathlib import Path
 import re
+from zipfile import ZipFile
 
+from lxml import etree as ET
 from openpyxl import load_workbook
 
 INPUTS = {
@@ -60,13 +62,28 @@ def same(a, b):
     return type(a) is type(b) and a == b
 
 
-def check(version, src, dst, digest):
+def shared(path):
+    # Openpyxl expands shared followers on read. Check group membership on disk.
+    with ZipFile(path) as package:
+        parser = ET.XMLParser(resolve_entities=False, no_network=True)
+        part, = [n for n in package.namelist() if re.fullmatch(r"xl/worksheets/[^/]+\.xml", n)]
+        sheet = ET.fromstring(package.read(part), parser)
+        return [(f.getparent().get("r"), f.get("si"), f.get("ref"), f.text)
+                for f in sheet.findall('.//{*}f[@t="shared"]')]
+
+
+def check(version, src, dst, digest, *, changed=False):
     if sha256(src.read_bytes()).hexdigest() != digest:
         raise ValueError(f"{src.name}: unexpected input version")
     before, raw, after, cached = (load_workbook(p, data_only=values, keep_links=False)
                                   for p, values in ((src, False), (src, True), (dst, False), (dst, True)))
     if before.sheetnames != after.sheetnames or dict(before.active.tables.items()) != dict(after.active.tables.items()):
         raise ValueError(f"{src.name}: changed sheets or tables")
+    if version == "v1" and shared(src) != shared(dst):
+        raise ValueError(f"{dst.name}: changed shared formulas")
+    if changed:
+        key, value = ("C2", raw.active["H11"].value) if version == "v1" else ("I3", 0.25)
+        before.active[key] = raw.active[key] = value
     expected = dict((iterations if version == "v1" else deferred_tax)(raw.active))
     errors = []
     for row in before.active.iter_rows():
@@ -80,7 +97,7 @@ def check(version, src, dst, digest):
                 errors.append(key)
     if errors:
         raise ValueError(f"{src.name}: check {', '.join(errors)}")
-    print(f"{version} {src.name}: {len(expected)} targets and source cells OK")
+    print(f"{version} {dst.name}: {len(expected)} targets and source cells OK")
 
 
 if __name__ == "__main__":
@@ -88,9 +105,13 @@ if __name__ == "__main__":
     parser.add_argument("version", choices=INPUTS)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("outputs", type=Path)
+    parser.add_argument("--changed", action="store_true", help="also check <stem>.changed.xlsx sensitivity copies")
     args = parser.parse_args()
     try:
         for name, digest in INPUTS[args.version].items():
             check(args.version, args.inputs/name, args.outputs/name, digest)
+            if args.changed:
+                dst = args.outputs/(Path(name).stem+".changed.xlsx")
+                check(args.version, args.inputs/name, dst, digest, changed=True)
     except (OSError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
