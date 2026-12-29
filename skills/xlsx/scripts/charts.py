@@ -7,8 +7,10 @@ from zipfile import ZipFile
 
 from lxml import etree as ET
 from openpyxl import load_workbook
+from openpyxl.utils.cell import range_to_tuple
 
 from chart_data import C, compare, values
+from format_checks import bounds
 from package_io import CT, TYPES, save, xml
 
 
@@ -26,6 +28,29 @@ def chart_parts(archive):
                 or re.fullmatch(r"xl/charts/chart(?:Ex)?\d+\.xml", path)):
             parts.add(path)
     return parts
+
+
+def affected_series(archive, sheets, sheet, changed):
+    """Select only direct references that intersect an edit, including series names."""
+    points = [bounds(key)[:2] for key in changed]
+    selected = {}
+    for part in chart_parts(archive):
+        root = xml(archive, part)
+        if root.tag != C+"chartSpace" or root.find(C+"pivotSource") is not None:
+            raise ValueError(f"{part}: unsupported chart")
+        for ref in root.iter(C+"numRef", C+"strRef", C+"multiLvlStrRef"):
+            formula = ref.findtext(C+"f") or ""
+            if ref.tag == C+"multiLvlStrRef" or not re.fullmatch(
+                    r"(?:'(?:[^']|'')+'|[^'!]+)!\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::\$?[A-Za-z]{1,3}\$?[1-9]\d*)?", formula):
+                raise ValueError(f"{part}: expected a direct local chart reference")
+            name, (left, top, right, bottom) = range_to_tuple(formula)
+            name = name.replace("''", "'")
+            if (name not in sheets or (left != right and top != bottom)
+                    or not 1 <= left <= right <= 16384 or not 1 <= top <= bottom <= 1048576):
+                raise ValueError(f"{part}: invalid chart range")
+            if name == sheet and any(left <= x <= right and top <= y <= bottom for x, y in points):
+                selected.setdefault(part, set()).add(formula)
+    return selected
 
 
 def source(book, ref, formula, numeric):
@@ -65,11 +90,11 @@ def update(cache, data):
         cache.insert(index, point)
 
 
-def audit_charts(path, refreshed=None):
+def audit_charts(path, refreshed=None, *, selected=None):
     findings = []
     changes = {}
     with ZipFile(path) as archive:
-        parts = chart_parts(archive)
+        parts = chart_parts(archive) if selected is None else selected.keys()
         if not parts:
             return findings
         book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
@@ -81,6 +106,8 @@ def audit_charts(path, refreshed=None):
                     continue
                 for ref in root.iter(C+"numRef", C+"strRef", C+"multiLvlStrRef"):
                     formula = ref.findtext(C+"f") or ""
+                    if selected is not None and formula not in selected[part]:
+                        continue
                     numeric = ref.tag == C+"numRef"
                     key = C+("numCache" if numeric else "strCache")
                     cache = ref.find(key)
@@ -106,15 +133,15 @@ def audit_charts(path, refreshed=None):
     return findings
 
 
-def save_with_charts(draft, output):
+def save_with_charts(draft, output, *, selected=None):
     """Refresh chart caches in the private draft directory before publishing a new copy."""
     updated = draft.with_name("charts.xlsx")
-    issues = audit_charts(draft, updated)
+    issues = audit_charts(draft, updated, selected=selected)
     if issues:
         raise ValueError(json.dumps(issues, ensure_ascii=False))
     if updated.exists():
         draft = updated
-        if audit_charts(draft):
+        if audit_charts(draft, selected=selected):
             raise ValueError("chart cache failed round-trip verification")
     with draft.open("rb") as src, output.open("xb") as dst:
         try:

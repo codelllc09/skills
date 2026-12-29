@@ -25,7 +25,7 @@ def changed_label(folder, src, sheet, key, text):
     data = request(folder, sheet+"!"+key, text)
     dst = folder/(src.stem+"-edited.xlsx")
     (stats,), = cli("workbook.py", "edit", src, data, dst, local=True)
-    assert stats["validation"] in ("local", "charts") and stats["changed"] == [key]
+    assert stats["validation"] == "local" and stats["changed"] == [key]
     before, after = only_sheet(src, dst)
     path = f'.//{{*}}c[@r="{key}"]'
     new = after.find(path)

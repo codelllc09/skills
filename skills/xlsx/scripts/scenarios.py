@@ -15,7 +15,7 @@ from openpyxl.utils.cell import get_column_letter, range_to_tuple
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, to_excel
 
 from cells import get_style
-from charts import chart_parts, save_with_charts
+from charts import affected_series, chart_parts, save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, fill_blanks, replace, reusable_formula_count
 from package_io import check_conversion, relpath, save, xml
@@ -283,6 +283,11 @@ def run(book, args, worksheets, recalc):
         parts, local = edit(book, sheets, case["set"], allow_local=args.action == "edit",
                             formulas=patch, replace_values=patch and args.replace_values,
                             fill_missing=patch and args.fill_missing)
+        selected = None
+        if local is not None and local[0]["validation"] == "charts":
+            selected = affected_series(book, sheets, local[0]["sheet"], local[0]["changed"])
+            if not selected:
+                local[0]["validation"] = "local"
         if local is not None and local[0]["validation"] == "local":
             # save reopens and compares the changed part byte-for-byte.
             save(book, args.output, parts)
@@ -294,7 +299,7 @@ def run(book, args, worksheets, recalc):
             save(book, draft, parts, keep=keep)
             del parts
             if local is not None:
-                save_with_charts(draft, args.output)
+                save_with_charts(draft, args.output, selected=selected)
                 print(json.dumps(local, ensure_ascii=False))
                 return 0
             output = Path(tmp)/"result.xlsx" if testing else args.output

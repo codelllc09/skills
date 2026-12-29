@@ -12,3 +12,5 @@ test("xlsx changes only the selected column widths, including grouped columns", 
 test("xlsx escalates dependent edits and rejects ambiguous targets", t => check(t, "guards", "local.py"));
 test("xlsx refreshes digit labels and sparse scatter points without an engine", t => check(t, "charts", "local.py"));
 test("xlsx detects stale points outside the usual chart folder", t => check(t, "nested", "local.py"));
+test("xlsx leaves unrelated series untouched and refreshes every chart using an edited cell",
+	t => check(t, "chart-scope", "chart_scope.py"));

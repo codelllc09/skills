@@ -23,7 +23,8 @@ with xlsxwriter.Workbook("draft.xlsx", {"strings_to_formulas": False, "strings_t
 
 可信 XLSX 改已有常量用 `"${book[@]}" edit input.xlsx changes.json draft.xlsx`。`changes.json` 如 `{"明细!B2":4,"明细!A2":"0012345678901234567"}`。按 JSON 类型写值，字符串不执行，`null` 清空。合并格改左上角。
 
-- 简单单表无公式，或只改一处文字、公式缓存齐全且能排除引用时，`validation=local` 只回读改动部件。多表也查隐藏表，按共享组覆盖范围推算相对引用。若有普通图表，`validation=charts` 另核对并刷新图表缓存。两者均跳过重算，不保证原缓存正确。用 `cells.py` 查看目标和邻格。其他情况在 LibreOffice 副本上重算。
+- 简单单表无公式，或只改一处文字、公式缓存齐全且能排除依赖时，跳过重算。也查隐藏表及共享组内的相对引用。依赖不明时在 LibreOffice 副本重算。
+- `validation=local` 只回读改动部件。`validation=charts` 另刷新并复核直接引用改动格的图表系列及名称。用 `cells.py` 看目标和邻格。无关缓存保持原状，定稿用 `check` 检查所有图表。
 - 已设日期格式的格可用 `{"周转!B2":{"date":"2024-02-29"}}`，按工作簿的 1900 或 1904 基准换算。`trial` 的 `set`、`expect` 同样写。纯字符串仍是文本。只支持日期，带时分秒的结果另核。
 - `cells.py` 的 `--width` 使用文件中的列宽值，保留相邻列、隐藏和分组设置。未显式设宽的列返回 `null`。显示宽度受字体影响。
 
