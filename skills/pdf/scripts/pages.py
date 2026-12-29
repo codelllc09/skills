@@ -283,7 +283,7 @@ def output_images(args, selected=None):
 
 
 def preview(args):
-    from placement import display_box, draw_marks, entries_by_page, sheet, visible
+    from placement import display_box, draw_grid, draw_marks, entries_by_page, sheet, visible
     reader = read(args.source)
     chosen = selection(args.pages, len(reader.pages))
     marks = {i: [] for i in chosen}
@@ -305,18 +305,27 @@ def preview(args):
                     box = display_box(widget["/Rect"], visible(page), page.rotation)
                     marks[n-1].append(dict(field=name, options=states(widget), box=box,
                                            print_enabled=print_enabled(widget)))
-    selected = [i for i in marks if marks[i]]
+    selected = [i for i in marks if marks[i] or args.grid]
     for i in skipped:
-        if not marks[i]:
+        if not marks[i] and not args.grid:
             emit(dict(page=i+1, boxes=[], skipped=skipped[i]))
     if not selected:
         raise ValueError("no visible widgets or boxes on selected pages; use --boxes for static PDFs")
     for number, image in output_images(args, selected):
         width, height, _ = sheet(reader.pages[number-1])
         boxes = marks[number-1]
-        draw_marks(image, width, height, boxes)
-        image.save(args.directory / f"page-{number:04}.png")
-        emit(dict(page=number, size=[width, height], boxes=boxes, skipped=skipped.get(number-1, [])))
+        info = dict(page=number, size=[width, height], boxes=boxes, skipped=skipped.get(number-1, []))
+        if boxes:
+            draw_marks(image, width, height, boxes)
+        path = args.directory / f"page-{number:04}.png"
+        if args.grid:
+            grid, origin = draw_grid(image, width, height)
+            info.update(origin_px=origin, page_px=image.size)
+            with grid:
+                grid.save(path)
+        else:
+            image.save(path)
+        emit(info)
 
 
 def ocr(args):
@@ -386,6 +395,7 @@ def main():
             cmd.add_argument("--dpi", type=int, default=120)
         if action == "preview":
             cmd.add_argument("--boxes", type=Path, help="static overlay JSON; omit to mark actual form widgets")
+            cmd.add_argument("--grid", action="store_true", help="include page rulers and a 10 pt grid")
         if action == "layout":
             cmd.add_argument("--guides", action="store_true", help="suggest outlined squares and ruled rows")
         if action == "ocr":

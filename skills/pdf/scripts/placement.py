@@ -142,3 +142,34 @@ def draw_marks(image, width, height, boxes):
         y = max(0, min(t, image.height-h))
         draw.rectangle((x, y, x+w, y+h), fill=color)
         draw.text((x+2*stroke-x0, y+2*stroke-y0), label, fill="white", font=font)
+
+
+def draw_grid(image, width, height):
+    """Put point rulers outside the scan. Measure from the visible page, not the margin."""
+    from PIL import Image, ImageDraw, ImageFont
+    sx, sy = image.width/width, image.height/height
+    size = max(10, min(24, round(8*min(sx, sy))))
+    font = ImageFont.load_default(size=size)
+    step = 50 if min(sx, sy)*50 >= size*3.5 else 100
+    dx = math.ceil(font.getlength("0"*max(3, len(str(int(height))))))+8
+    dy = size+8
+    if (image.width+2*dx)*(image.height+2*dy) > 36_000_000:
+        raise ValueError("large grid: use a lower --dpi")
+    result = Image.new("RGB", (image.width+2*dx, image.height+2*dy), "#f1f6fa")
+    result.paste(image, (dx, dy))
+    draw = ImageDraw.Draw(result, "RGBA")
+    for vertical, length, scale in ((True, width, sx), (False, height, sy)):
+        for pt in range(0, int(length)+1, 10):
+            pos = round(pt*scale)
+            if vertical:
+                line = dx+pos, dy, dx+pos, dy+image.height-1
+                labels = ((dx+pos, dy/2), (dx+pos, dy*1.5+image.height))
+            else:
+                line = dx, dy+pos, dx+image.width-1, dy+pos
+                labels = ((dx/2, dy+pos), (dx*1.5+image.width, dy+pos))
+            major = pt % step == 0
+            draw.line(line, fill=(12, 131, 206, 105 if major else 37))
+            if major:
+                for point in labels:
+                    draw.text(point, str(pt), fill="#164975", font=font, anchor="mm")
+    return result, (dx, dy)

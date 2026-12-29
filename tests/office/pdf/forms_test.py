@@ -113,6 +113,22 @@ class Applications(unittest.TestCase):
         for path, data in cls.originals.items():
             assert path.read_bytes() == data, path
 
+    def test_rulers_on_static_page(self):
+        info, = pages("preview", "application.pdf", "ruler", "--grid", "--pages", "2", "--dpi", "144")
+        self.assertEqual((info["page"], info["size"], info["boxes"]), (2, [380, 300], []))
+        self.assertEqual(info["page_px"], [760, 600])
+        dx, dy = info["origin_px"]
+        with Image.open("ruler/page-0002.png") as grid:
+            self.assertEqual(grid.size, (760+2*dx, 600+2*dy))
+            # Interior of an empty field. Major rules carry more ink than minor rules.
+            red = [grid.getpixel((dx+x, dy+147))[0] for x in (200, 220, 222)]
+            self.assertLess(red[0], red[1])
+            self.assertLess(red[1], red[2])
+        self.assertFalse(Path("ruler/page-0001.png").exists())
+        plan = write("ruler.json", [dict(page=2, box=[70, 56, 216, 86])])
+        info, = pages("preview", "application.pdf", "grid-box", "--grid", "--boxes", plan, "--pages", "2")
+        self.assertEqual(info["boxes"], [{"id": 1, "box": [70, 56, 216, 86]}])
+
     def test_application(self):
         layout, = pages("layout", "application.pdf", "--pages", "2")
         box, = layout["rectangles"]
