@@ -470,6 +470,21 @@ class Applications(unittest.TestCase):
         pages("fill", "registration.pdf", write("not-list.json", {"site": ["E", "W"]}),
               "bad-combo.pdf", error="invalid")
 
+    def test_mixed_list_fonts(self):
+        samples.workshops("mixed-list.pdf", multiple=True)
+        name = "张晴 A36" if FONT else "A36"
+        plan = write("mixed-list.json", {"course": ["TS10", "TS12"], "code": name})
+        args = ["fill", "mixed-list.pdf", plan, "mixed-draft.pdf", "--proof", "mixed-draft"]
+        pages(*args, *(["--font", FONT] if FONT else []))
+        check_proof("mixed-draft", "mixed-draft.pdf", 1)
+        # A reader may expose the space in "Session 10" as a separate font run.
+        pages("fill", "mixed-draft.pdf", write("ref-only.json", {"code": "B37"}),
+              "--flatten", "mixed-form-print.pdf")
+        page = PdfReader("mixed-form-print.pdf").pages[0]
+        self.assertIn("Session 10", page.extract_text())
+        self.assertIn("Session 12", page.extract_text())
+        self.assertIn("B37", page.extract_text())
+
     def test_distant_choices(self):
         samples.workshops("distance.pdf", multiple=True)
         selected = ["TS01", "TS12"]

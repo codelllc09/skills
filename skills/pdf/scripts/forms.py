@@ -416,7 +416,7 @@ def verify_list_rows(page, normal, name, labels, top, selected):
     def text(chunk, cm, tm, font, size):
         x = cm[0]*tm[4]+cm[2]*tm[5]+cm[4]
         y = round(cm[1]*tm[4]+cm[3]*tm[5]+cm[5], 3)
-        if chunk.strip() and left <= x < right and bottom < y < upper:
+        if chunk and left <= x < right and bottom < y < upper:
             rows[y] = rows.get(y, "")+chunk
 
     page.extract_xform_text(normal, visitor_operand_before=operand, visitor_text=text)
@@ -424,6 +424,8 @@ def verify_list_rows(page, normal, name, labels, top, selected):
     printed = (i for i in range(top, len(labels)) if labels[i].strip())
     marked, visible_rows = set(), set()
     for y in sorted(rows, reverse=True):
+        if not rows[y].strip():
+            continue
         i = next(printed, None)
         if i is None or rows[y].split() != labels[i].split():
             raise ValueError("cannot verify list text: "+name)
