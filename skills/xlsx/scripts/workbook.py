@@ -1,0 +1,224 @@
+"""Audit a workbook or populate formula caches from a disposable Calc export."""
+import argparse
+from copy import copy
+from decimal import Decimal, InvalidOperation
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile, ZipFile
+
+from lxml import etree as ET
+from charts import audit_charts
+from package_io import check_conversion, editable, target, xml
+from format_checks import array_cells
+
+X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def worksheets(book):
+    rels = {rel.get("Id"): rel for rel in xml(book, "xl/_rels/workbook.xml.rels")}
+    for sheet in xml(book, "xl/workbook.xml").iter(X+"sheet"):
+        rel = rels[sheet.get(RID)]
+        if rel is None or rel.get("TargetMode") == "External":
+            raise ValueError("invalid worksheet relationship")
+        if rel.get("Type", "").endswith("/worksheet"):
+            path = target("xl/workbook.xml", rel.get("Target"))
+            yield path, sheet.get("name"), sheet.get("state", "visible")
+
+
+def audit(book):
+    summary = []
+    for path, name, state in worksheets(book):
+        stats = dict(sheet=name, state=state, cells=0, formulas=0, missing=0, errors=0, examples=[])
+        with book.open(path) as stream:
+            for _, cell in ET.iterparse(stream, tag=X+"c", events=("end",),
+                                        resolve_entities=False, no_network=True):
+                stats["cells"] += 1
+                value = cell.find(X+"v")
+                kind = cell.get("t", "n")
+                formula = cell.find(X+"f")
+                error = None
+                if formula is not None:
+                    stats["formulas"] += 1
+                    if value is None or (not value.text and kind != "str"):
+                        stats["missing"] += 1
+                        error = "no cached result"
+                if kind == "e":
+                    stats["errors"] += 1
+                    error = cell.findtext(X+"v", "error")
+                if error and len(stats["examples"]) < 10:
+                    stats["examples"].append([cell.get("r"), error])
+                row = cell.getparent()
+                row.remove(cell)
+                while row.getprevious() is not None:
+                    del row.getparent()[0]
+        summary.append(stats)
+    if not summary:
+        raise ValueError("no supported worksheets")
+    return summary
+
+
+def transfer(sheet, original, calculated, stale=None):
+    # Excel and Calc can disagree on part names and order. Match only by sheet name and cell.
+    arrays = array_cells(original)
+    if arrays and arrays != array_cells(calculated):
+        raise ValueError(f"{sheet}: changed array result range after conversion")
+    cache = {c.get("r"): c for c in calculated.iter(X+"c")
+             if c.find(X+"f") is not None or c.get("r") in arrays}
+    for cell in original.iter(X+"c"):
+        address = cell.get("r")
+        formula = cell.find(X+"f")
+        if formula is None and address not in arrays:
+            continue
+        result = cache.get(address)
+        if result is None:
+            raise ValueError(f"{sheet}!{address}: formula not present after conversion")
+        kind = result.get("t", "n")
+        value = result.find(X+"v")
+        if kind not in {"n", "str", "b"} or value is None or (not value.text and kind != "str"):
+            raise ValueError(f"{sheet}!{address}: invalid formula result {result.findtext(X+'v')!r}")
+        old = cell.find(X+"v")
+        if stale is not None:
+            same = old is not None and cell.get("t", "n") == kind
+            if same and kind == "n":
+                try:
+                    same = Decimal(old.text or "") == Decimal(value.text)
+                except InvalidOperation:
+                    same = False
+            elif same:
+                same = old.text == value.text
+            if not same:
+                stale.append(f"{sheet}!{address}")
+        cell.set("t", kind)
+        if old is not None:
+            cell.remove(old)
+        if formula is None:
+            cell.insert(0, copy(value))
+        else:
+            formula.addnext(copy(value))
+
+
+def copy_book(book, dest, calculated=None, stale=None):
+    sheets = {path: name for path, name, _ in worksheets(book)}
+    results = {} if calculated is None else {name: path for path, name, _ in worksheets(calculated)}
+    with ZipFile(dest, "x") as out:
+        for info in book.infolist():
+            path = info.filename
+            if path not in sheets:
+                out.writestr(copy(info), book.read(info))
+                continue
+            root = xml(book, path)
+            if root.find(".//"+X+"f") is None:
+                out.writestr(copy(info), book.read(info))
+                continue
+            if calculated is None:
+                arrays = array_cells(root)
+                for cell in root.iter(X+"c"):
+                    if cell.find(X+"f") is None and cell.get("r") not in arrays:
+                        continue
+                    cell.attrib.pop("t", None)
+                    for v in cell.findall(X+"v"):
+                        cell.remove(v)
+            else:
+                name = sheets[path]
+                if name not in results:
+                    raise ValueError(f"missing worksheet {name} after conversion")
+                transfer(name, root, xml(calculated, results[name]), stale)
+            data = ET.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)
+            out.writestr(copy(info), data)
+
+
+def recalc(book, output, timeout, stale=None):
+    editable(book)
+    check_conversion(book)
+    blocked = ("_xmlsignatures/", "xl/vbaproject", "xl/externallinks/", "xl/connections.xml",
+               "xl/macrosheets/", "xl/querytables/", "xl/pivotcache/")
+    if any(name.lower().startswith(blocked) for name in book.namelist()):
+        raise ValueError("signed, macro-enabled, pivot or linked workbook: use the original spreadsheet engine")
+    if output.exists():
+        raise ValueError("choose a new output path")
+    with TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        source = folder / "input.xlsx"
+        exported = folder / "out"
+        exported.mkdir()
+        copy_book(book, source)
+        office = shutil.which("libreoffice") or shutil.which("soffice")
+        if not office:
+            raise ValueError("LibreOffice is required for recalc")
+        subprocess.run([office, "-env:UserInstallation=" + (folder / "profile").as_uri(),
+                        "--headless", "--convert-to", "xlsx", "--outdir", str(exported), str(source)],
+                       stdout=subprocess.DEVNULL, check=True, timeout=timeout)
+        if not (exported / source.name).is_file():
+            raise ValueError("LibreOffice did not export a workbook")
+        draft = folder / "result.xlsx"
+        with ZipFile(exported / source.name) as calc:
+            copy_book(book, draft, calc, stale)
+        with ZipFile(draft) as result:
+            stats = audit(result)
+        if any(s["errors"] or s["missing"] for s in stats):
+            raise ValueError(json.dumps(stats, ensure_ascii=False))
+        updated = folder / "charts.xlsx"
+        issues = audit_charts(draft, updated)
+        if issues:
+            raise ValueError(json.dumps(issues, ensure_ascii=False))
+        if updated.exists():
+            draft = updated
+            if audit_charts(draft):
+                raise ValueError("chart cache failed round-trip verification")
+        with draft.open("rb") as src, output.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+        return stats
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in ("inspect", "check", "verify", "recalc", "trial", "edit"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("source", type=Path)
+        if action in ("trial", "edit"):
+            cmd.add_argument("data", type=Path, help="trial cases or cell-to-value JSON")
+        if action in ("recalc", "edit"):
+            cmd.add_argument("output", type=Path)
+        if action in ("verify", "recalc", "trial", "edit"):
+            cmd.add_argument("--timeout", type=int, default=90)
+    args = parser.parse_args()
+    with ZipFile(args.source) as book:
+        if args.action in ("trial", "edit"):
+            from scenarios import run
+            raise SystemExit(run(book, args, worksheets, recalc))
+        if args.action == "verify":
+            if args.source.suffix.lower() != ".xlsx" or args.timeout <= 0:
+                parser.error("verify needs .xlsx and a positive timeout")
+            stale = []
+            with TemporaryDirectory() as tmp:
+                stats = recalc(book, Path(tmp)/"fresh.xlsx", args.timeout, stale)
+            issues = audit_charts(args.source)
+            print(json.dumps(dict(sheets=stats, stale_cells=stale, charts=issues), ensure_ascii=False))
+            if stale or issues:
+                raise SystemExit(1)
+            return
+        elif args.action == "recalc":
+            if any(p.suffix.lower() != ".xlsx" for p in (args.source, args.output)) or args.timeout <= 0:
+                parser.error("recalc needs two .xlsx paths and a positive timeout")
+            stats = recalc(book, args.output, args.timeout)
+        else:
+            stats = audit(book)
+    print(json.dumps(stats, ensure_ascii=False))
+    if args.action == "check":
+        issues = audit_charts(args.source)
+        if issues:
+            print(json.dumps(dict(charts=issues), ensure_ascii=False))
+        if issues or any(s["errors"] or s["missing"] for s in stats):
+            raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (BadZipFile, KeyError, OSError, ValueError, ET.XMLSyntaxError, subprocess.SubprocessError) as exc:
+        raise SystemExit(str(exc)) from None
