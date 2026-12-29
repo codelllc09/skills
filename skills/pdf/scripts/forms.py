@@ -260,7 +260,8 @@ def reconnect(writer, fields, selected):
 
 
 def snapshot(record):
-    return (inherited(record.raw, "/V"), tuple((n, widget.get("/AS")) for n, widget in record.widgets))
+    return (inherited(record.raw, "/V"), get(record.raw, "/I"), get(record.raw, "/TI"),
+            tuple((n, widget.get("/AS")) for n, widget in record.widgets))
 
 
 def shared_appearances(fields, ordinary):
@@ -373,6 +374,75 @@ def readback_pages(original, changes):
     return touched
 
 
+def verify_list_rows(page, normal, name, labels, top, selected):
+    """Check visible labels and filled row backgrounds in a horizontal list appearance."""
+    left, bottom, right, upper = bounds(normal["/BBox"])
+    rows, fills, path = {}, [], []
+
+    def operand(op, args, cm, tm):
+        if op == b"re" and not cm[1] and not cm[2]:
+            x, y, w, h = map(float, args)
+            lo, hi = sorted((cm[3]*y+cm[5], cm[3]*(y+h)+cm[5]))
+            x0, x1 = sorted((cm[0]*x+cm[4], cm[0]*(x+w)+cm[4]))
+            # Ignore the full background and the widget border.
+            if min(right, x1)-max(left, x0) >= (right-left)/2 and hi-lo < upper-bottom-2:
+                path.append((lo, hi))
+        elif op in (b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"):
+            fills.extend(path)
+            path.clear()
+        elif op in (b"S", b"s", b"n"):
+            path.clear()
+
+    def text(chunk, cm, tm, font, size):
+        x = cm[0]*tm[4]+cm[2]*tm[5]+cm[4]
+        y = round(cm[1]*tm[4]+cm[3]*tm[5]+cm[5], 3)
+        if chunk.strip() and left <= x < right and bottom < y < upper:
+            rows[y] = rows.get(y, "")+chunk
+
+    page.extract_xform_text(normal, visitor_operand_before=operand, visitor_text=text)
+    marked = set()
+    for i, y in enumerate(sorted(rows, reverse=True), top):
+        if i >= len(labels) or rows[y].split() != labels[i].split():
+            raise ValueError("cannot verify list text: "+name)
+        if any(lo < y < hi for lo, hi in fills):
+            marked.add(i)
+    if any(i < top or i >= top+len(rows) for i in selected):
+        raise ValueError("not all selections visible: "+name)
+    if marked != selected:
+        raise ValueError("cannot verify list highlight: "+name)
+
+
+def verify_choice(doc, name, record, value, final):
+    labels = record.labels
+    multi = isinstance(value, list)
+    choices = list(value) if multi else [value]
+    if value is None or (value == "" and "" not in labels):
+        choices = []
+    if (not all(isinstance(v, str) for v in choices) or len(set(choices)) != len(choices)
+            or multi and not (record.listbox and record.flags & 2097152)):
+        raise ValueError("invalid saved choice: "+name)
+    selected = set(choices)
+    if (record.listbox or not record.flags & 262144) and not selected.issubset(labels):
+        raise ValueError("unknown saved choice: "+name)
+    indices = [i for i, key in enumerate(labels) if key in selected]
+    saved = get(record.raw, "/I")
+    if (multi or saved is not None) and saved != indices:
+        raise ValueError("choice index mismatch: "+name)
+    if not record.listbox:
+        return
+    top = get(record.raw, "/TI", 0)
+    if not isinstance(top, int) or not 0 <= top < max(len(labels), 1):
+        raise ValueError("invalid list offset: "+name)
+    if not final:
+        if indices and indices[0] < top:
+            logging.warning("%s: scroll to review all selections before printing", name)
+        return
+    for number, widget in record.widgets:
+        normal = get(get(widget, "/AP", {}), "/N")
+        if hasattr(normal, "get_data"):
+            verify_list_rows(doc.pages[number-1], normal, name, list(labels.values()), top, set(indices))
+
+
 def verify_saved_text(doc, fields):
     """A viewer can regenerate the right value while the saved stream prints an old one."""
     for name, record in fields.items():
@@ -381,7 +451,7 @@ def verify_saved_text(doc, fields):
             value = ""  # Clearing a field may remove /V but leave its old appearance.
         if not isinstance(value, str):
             continue
-        if record.kind == "/Ch" and record.flags & 131072:
+        if record.kind == "/Ch" and not record.listbox:
             label = record.labels.get(value, value)
         elif record.kind == "/Tx" and not record.flags & (4096 | 8192 | 1048576 | 16777216 | 33554432):
             label = value
@@ -407,10 +477,7 @@ def verify(doc, changes, untouched, *, final, pages):
             continue
         value = inherited(record.raw, "/V")
         if record.kind == "/Ch":
-            labels = record.labels
-            choices = value if isinstance(value, list) else [value]
-            if not record.flags & 262144 and any(v and v not in labels for v in choices):
-                raise ValueError("unknown saved choice: "+name)
+            verify_choice(doc, name, record, value, final)
         if record.kind == "/Btn":
             if record.flags & 65536:
                 continue  # Push buttons have no persistent selection.
@@ -426,13 +493,8 @@ def verify(doc, changes, untouched, *, final, pages):
         if record.kind == "/Btn" and expected != "/Off" and not any(
                 expected in states(widget) for _, widget in record.widgets):
             raise ValueError("button appearance mismatch: "+name)
-        if record.listbox:
-            selected = set(expected) if isinstance(expected, list) else {expected}
-            top = int(get(record.raw, "/TI", 0))
-            if any(v in selected for v in list(record.labels)[:top]):
-                if final:
-                    raise ValueError("not all selections visible: "+name)
-                logging.warning("%s: scroll to review all selections before printing", name)
+        if name in changes and record.kind == "/Ch":
+            verify_choice(doc, name, record, expected, final)
         for number, widget in record.widgets:
             if issue := visibility_issue(doc.pages[number-1], widget):
                 raise ValueError(f"{name}: {issue}")

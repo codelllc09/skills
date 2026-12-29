@@ -433,6 +433,46 @@ class Applications(unittest.TestCase):
         other = write("different.json", {"code": "OK"})
         pages("fill", "scroll.pdf", other, "--flatten", "distance-paper.pdf", error="not all selections")
 
+    def test_stale_lists(self):
+        samples.workshops("original-list.pdf")
+        edit = write("id.json", {"code": "WS-17"})
+        pages("fill", "original-list.pdf", edit, "--final", "ok-list.pdf")
+        for case, number, index, top, error in [
+            ("index", 1, 1, 0, "choice index"),
+            ("hidden", 12, 11, 0, "not all selections"),
+            ("stale", 2, 1, 0, "list highlight"),
+            ("offset", 12, 11, 8, "list text"),
+            ("past", 1, 0, 12, "list offset"),
+        ]:
+            with self.subTest(case=case):
+                writer = PdfWriter(clone_from="original-list.pdf")
+                field = writer.pages[0]["/Annots"][0].get_object()
+                field[Key("/V")] = TextStringObject(f"TS{number:02}")
+                field[Key("/I")] = ArrayObject([NumberObject(index)])
+                field[Key("/TI")] = NumberObject(top)
+                source = case+"-list-error.pdf"
+                writer.write(source)
+                pages("fill", source, edit, "--final", case+"-bad-final.pdf", error=error)
+        pages("fill", "stale-list-error.pdf", edit, "keep-list.pdf")
+        self.assertEqual(PdfReader("keep-list.pdf").get_fields()["course"]["/V"], "TS02")
+        pages("fill", "stale-list-error.pdf", edit, "--flatten", "bad-copy.pdf", error="list highlight")
+        plan = write("correct.json", {"code": "WS-17", "course": "TS02"})
+        pages("fill", "stale-list-error.pdf", plan, "--flatten", "correct-list.pdf")
+        gray = render("correct-list.pdf").convert("L")
+        self.assertLess(gray.getpixel((520, 244)), 115)
+        self.assertGreater(gray.getpixel((520, 214)), 160)
+
+    def test_stale_combo_index(self):
+        writer = PdfWriter(clone_from="registration.pdf")
+        site = writer.pages[0]["/Annots"][2].get_object()
+        site[Key("/I")] = ArrayObject([NumberObject(1)])
+        writer.write("wrong-index.pdf")
+        pages("fill", "wrong-index.pdf", write("ref.json", {"serial": "REF-17"}), "--final",
+              "wrong-index-final.pdf", error="choice index")
+        pages("fill", "wrong-index.pdf", write("west.json", {"site": "W"}), "--final", "confirmed-west.pdf")
+        site = PdfReader("confirmed-west.pdf").pages[0]["/Annots"][2].get_object()
+        self.assertEqual(site["/I"], [0])
+
     def test_duplicate_instructions(self):
         plan = Path("repeated.json")
         for action, source, payload, output in [
