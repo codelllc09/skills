@@ -1,5 +1,6 @@
 """Change typed input cells in a copy, then verify user-defined results on disposable workbooks."""
 from collections import defaultdict
+from datetime import date, datetime, time
 import json
 import math
 from pathlib import Path
@@ -9,8 +10,11 @@ from zipfile import ZipFile
 
 from lxml import etree as ET
 from openpyxl import load_workbook
+from openpyxl.styles.numbers import BUILTIN_FORMATS, is_datetime
 from openpyxl.utils.cell import get_column_letter, range_to_tuple
+from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, to_excel
 
+from cells import get_style
 from charts import save_with_charts
 from format_checks import X, array_cells, bounds
 from formulas import drop_chain, replace
@@ -33,6 +37,37 @@ def address(ref):
     if x > 16384 or y > 1048576:
         raise ValueError("address out of range")
     return name.replace("''", "'"), ref.rsplit("!", 1)[1].replace("$", "").upper()
+
+
+def calendar_day(value):
+    text = value.get("date")
+    if set(value) != {"date"} or not isinstance(text, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+        raise ValueError('use {"date":"YYYY-MM-DD"} for a calendar date')
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise ValueError("invalid calendar date: "+text) from None
+
+
+def date_settings(book):
+    props = xml(book, "xl/workbook.xml").find(X+"workbookPr")
+    mac = props is not None and props.get("date1904") in ("1", "true")
+    styles = xml(book, "xl/styles.xml")
+    codes = dict(BUILTIN_FORMATS)
+    for item in styles.findall(X+"numFmts/"+X+"numFmt"):
+        codes[int(item.get("numFmtId"))] = item.get("formatCode")
+    return CALENDAR_MAC_1904 if mac else CALENDAR_WINDOWS_1900, styles, codes
+
+
+def date_serial(value, cell, root, settings):
+    epoch, styles, codes = settings
+    fmt = int(get_style(cell, root, styles).get("numFmtId", "0"))
+    if is_datetime(codes.get(fmt, "")) not in ("date", "datetime"):
+        raise ValueError(f"{cell.get('r')}: choose a date-formatted cell")
+    serial = to_excel(calendar_day(value), epoch)
+    if serial < 1:
+        raise ValueError("date precedes the first supported day of this workbook")
+    return int(serial)
 
 
 def literal(cell, value):
@@ -107,7 +142,7 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
         if sheet not in sheets or cell in by_sheet[sheet]:
             raise ValueError("unknown or duplicate input: "+ref)
         by_sheet[sheet][cell] = value
-    parts, strings, summary = {}, None, None
+    parts, strings, summary, calendar = {}, None, None, None
     for name, values in by_sheet.items():
         part, state = sheets[name]
         root = xml(book, part)
@@ -135,7 +170,12 @@ def edit(book, sheets, changes, *, allow_local=False, formulas=False, replace_va
             if formulas:
                 replace(cell, values[key], sheets, replace_values)
             else:
-                literal(cell, values[key])
+                value = values[key]
+                if isinstance(value, dict):
+                    if calendar is None:
+                        calendar = date_settings(book)
+                    value = date_serial(value, cell, root, calendar)
+                literal(cell, value)
             seen.add(key)
         if seen != values.keys():
             raise ValueError(f"{name}: edit existing inputs only, missing {sorted(values.keys()-seen)}")
@@ -162,8 +202,16 @@ def compare(path, expected, tolerance):
             # t="str" with an empty <v/> as None, just like a blank cell.
             if value is None and cell.data_type == "str":
                 value = ""
-            if not isinstance(value, (int, float, str, type(None))):
-                raise ValueError(f"{ref}: use a text, boolean or numeric output")
+            if isinstance(wanted, dict):
+                calendar_day(wanted)
+            if isinstance(value, datetime):
+                if value.time() != time.min:
+                    raise ValueError(f"{ref}: non-midnight timestamps need a separate check")
+                value = value.date()
+            if isinstance(value, date):
+                value = {"date": value.isoformat()}
+            elif not isinstance(value, (int, float, str, type(None))):
+                raise ValueError(f"{ref}: use a date, text, boolean or numeric output")
             actual[ref] = value
             if type(value) in (int, float) and type(wanted) in (int, float):
                 same = abs(value-wanted) <= tolerance

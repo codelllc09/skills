@@ -24,6 +24,7 @@ with xlsxwriter.Workbook("draft.xlsx", {"strings_to_formulas": False, "strings_t
 可信 XLSX 改已有常量用 `"${book[@]}" edit input.xlsx changes.json draft.xlsx`。`changes.json` 如 `{"明细!B2":4,"明细!A2":"0012345678901234567"}`。按 JSON 类型写值，字符串不执行，`null` 清空。合并格改左上角。
 
 - 无公式的简单单表返回 `validation=local`，仅回读改动部件。若有直接引用的普通图表，`validation=charts` 会另核对并刷新图表缓存。两者都跳过重算。用 `cells.py` 查看目标和邻格。其他情况在 LibreOffice 副本上重算。
+- 已设日期格式的格可用 `{"周转!B2":{"date":"2024-02-29"}}`，按工作簿的 1900 或 1904 基准换算。`trial` 的 `set`、`expect` 同样写。纯字符串仍是文本。只支持日期，带时分秒的结果另核。
 - `cells.py` 的 `--width` 使用文件中的列宽值，保留相邻列、隐藏和分组设置。未显式设宽的列返回 `null`。显示宽度受字体影响。
 
 下例仅用于已确认可往返的简单文件。
