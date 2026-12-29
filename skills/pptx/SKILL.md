@@ -55,5 +55,6 @@ node "$T/create.cjs" deck.pptx
 
 - `--check` 查越界、遮挡、占位文字、图片几何、母版主题、分节、图表轴与标签、缓存和内嵌表。`partial` 列出未完整读取的对象，需看原页。`supplement` 提供兼容分支文字、公式片段、SmartArt 节点和嵌入类型。核对指定合计用[表格验算](references/edit.md#表格验算)。
 - `--preview` 用 LibreOffice 和 pdftoppm 渲染可信文件。先看 `overview-*.png`，再逐页看 `slide-*.png` 的缺字、溢出、遮挡、对齐和标签。隐藏页另查。
+- 跨机播放或疑似缺字时用[字体检查](references/edit.md#字体检查)，可对照播放端字体清单或同稿导出的 PDF。
 - 核对顺序、备注、图表数值和未修改页。改 XML 或交付复杂文件时做[结构检查](references/edit.md#结构检查)。修正后复核受影响范围，缺少渲染条件时说明局限。
 - 指定 Microsoft PowerPoint 兼容验收时，对可信副本做[原生重存检查](references/edit.md#原生重存检查)，另核内嵌表。日常小改不启动 Office。

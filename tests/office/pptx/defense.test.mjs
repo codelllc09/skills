@@ -29,3 +29,5 @@ test("pptx slide jumps, master bindings, timings and transitions survive reorder
 	t => suite(t, "navigation.py"));
 test("pptx native chart families retain their axes, labels and editable data",
 	t => suite(t, "charts.py"));
+test("pptx font checks distinguish missing families, missing glyphs and rendered substitutions",
+	t => suite(t, "typography.py"));

@@ -16,6 +16,20 @@
 ]
 ```
 
+## 字体检查
+
+按需只读检查。无 `--target` 时查本机。播放端可用 `--inventory` 导出清单，或提供 JSON 字体名数组。
+
+```bash
+fonts=("${py[@]}" "$S/scripts/fonts.py")
+"${fonts[@]}" input.pptx --slide 2
+"${fonts[@]}" --inventory playback.json
+"${fonts[@]}" input.pptx --target playback.json --pdf input.pdf
+```
+
+- 按页和对象定位 `missing_family`（缺字体）、`missing_glyphs`（缺字码位）及 `unresolved_font`（未能解析字体）。Linux 用 fontconfig 核对字族覆盖；仅有名称时列入 `coverage_unknown`，不推断字形齐全。
+- `--pdf` 用 pdftohtml 核对同稿可见页。配合 `--slide` 可传该页单独导出的 PDF。只比较能唯一对应的文字片段，`rendered_font` 记录实际字体名差异。看 `matched` 与 `candidates`，未匹配的片段、图像文字、嵌入字体与复杂对象仍需目视核对。发现问题时退出 1，不改稿。
+
 ## 改图表
 
 只改数值，按 `owners` 的实际页码和形状 ID 查部件与单元格。重排后页序和部件编号可能不同。保留其他工作表、样式与图表格式。
