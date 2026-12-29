@@ -332,6 +332,8 @@ def main():
             cmd.add_argument("--dpi", type=int, default=120)
         if action == "preview":
             cmd.add_argument("--boxes", type=Path, help="static overlay JSON; omit to mark actual form widgets")
+        if action == "layout":
+            cmd.add_argument("--guides", action="store_true", help="suggest outlined squares and ruled rows")
         if action == "ocr":
             cmd.add_argument("--lang", required=True)
             cmd.add_argument("--layout", choices=("page", "block", "line", "sparse"), default="page")
@@ -354,7 +356,7 @@ def main():
                     emit(dict(page=i+1, tables=page.extract_tables()))
                 else:
                     from placement import layout
-                    emit(layout(page))
+                    emit(layout(page, suggest=args.guides))
                 page.close()
     else:
         from pypdf.errors import PdfReadError

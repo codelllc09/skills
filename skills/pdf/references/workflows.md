@@ -21,6 +21,7 @@ uv run --isolated --frozen --no-build --no-python-downloads --extra ocr --projec
 
 - 输出到新目录。每页 PNG 的编号对应 JSON 中的 `id`。交互表单按 `field` 和 `options` 辨认控件，`skipped` 列出隐藏或被裁切的控件。
 - 静态页用 `layout` 或渲染图估框。144 dpi 下像素坐标除以 2 得 pt。可先只写 `[{"page":2,"box":[70,56,216,86]}]`，确认后再加 `text`。`preview --pages` 只校验所选页的框。`overlay` 检查所有待填框和文字尺寸。
+- `layout --guides` 为矢量表格补充小方框 `squares` 和横线间的行 `rows`。按邻近标签核对候选位置，勿据此推断勾选状态。扫描图仍需看原图。
 
 ## 交互字段
 

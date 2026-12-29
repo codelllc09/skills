@@ -68,6 +68,7 @@ class Applications(unittest.TestCase):
         samples.orientations()
         samples.ticket()
         samples.handout()
+        samples.ballot()
         cls.originals = {p: p.read_bytes() for p in Path(".").glob("*.pdf")}
         cls.values = write("values.json", {"slot": "/PM", "site": "E"})
 
@@ -367,6 +368,24 @@ class Applications(unittest.TestCase):
         self.assertEqual(list(Path("subset").iterdir()), [Path("subset/page-0001.png")])
         pages("preview", "application.pdf", "--boxes", plan, "whole", error="page 2")
         pages("overlay", "application.pdf", plan, "bad-plan.pdf", error="page 2")
+
+    def test_static_guides(self):
+        plain, = pages("layout", "ballot.pdf", "--pages", "2")
+        self.assertNotIn("guides", plain)
+        result, = pages("layout", "ballot.pdf", "--pages", "2", "--guides")
+        guides = result.pop("guides")
+        self.assertEqual(result, plain)
+        self.assertEqual(guides["rows"], [[36, 82, 384, 128], [36, 128, 384, 174]])
+        self.assertEqual(guides["squares"], [[52, 98, 66, 112], [52, 144, 66, 158]])
+        y = next(w["box"][1] for w in result["words"] if w["text"] == "Afternoon")
+        row, = [r for r in guides["rows"] if r[1] < y < r[3]]
+        box, = [b for b in guides["squares"] if row[1] < b[1] < b[3] < row[3]]
+        plan = write("mark.json", [dict(page=2, box=box, text="X", align=1, size=9)])
+        pages("overlay", "ballot.pdf", plan, "afternoon.pdf")
+        self.assertIsNone(ImageChops.difference(render("ballot.pdf"), render("afternoon.pdf")).getbbox())
+        delta = ImageChops.difference(render("ballot.pdf", 1), render("afternoon.pdf", 1))
+        x, y, r, b = delta.getbbox()
+        self.assertTrue(104 < x < r < 132 and 288 < y < b < 316)
 
     def test_one_page_render(self):
         samples.schedule()

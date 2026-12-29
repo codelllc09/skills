@@ -49,7 +49,28 @@ def sheet(page):
     return width, height, matrix
 
 
-def layout(page):
+def guides(rectangles, shapes, lines):
+    """Suggest outlined squares and rows between rules with matching spans."""
+    squares = []
+    for box, shape in zip(rectangles, shapes, strict=True):
+        l, t, r, b = box
+        w, h = r-l, b-t
+        if (shape.get("stroke") and not shape.get("fill") and 7 <= min(w, h)
+                and max(w, h) <= 24 and abs(w-h) <= 0.12*max(w, h)):
+            squares.append(box)
+    rules = {}
+    for l, t, r, b in lines:
+        if b-t <= 0.5 and r-l >= 36:
+            rules.setdefault((round(l), round(r)), set()).add(round((t+b)/2, 2))
+    rows = []
+    for (l, r), positions in rules.items():
+        levels = sorted(positions)
+        rows.extend([l, top, r, bottom] for top, bottom in zip(levels, levels[1:]) if bottom-top >= 7)
+    return dict(squares=sorted(squares, key=lambda b: (b[1], b[0])),
+                rows=sorted(rows, key=lambda b: (b[1], b[0])))
+
+
+def layout(page, *, suggest=False):
     # pdfplumber reports objects in the rotated MediaBox. Rotate the raw
     # CropBox in that same frame before subtracting its top-left corner.
     raw = page.page_obj
@@ -61,9 +82,12 @@ def layout(page):
         return [round(obj[k]-offset, 2) for k, offset in
                 (("x0", x+l), ("top", y+t), ("x1", x+l), ("bottom", y+t))]
 
-    return dict(page=page.page_number, size=[r-l, b-t],
-                words=[dict(text=w["text"], box=box(w)) for w in view.extract_words()],
-                rectangles=[box(o) for o in view.rects], lines=[box(o) for o in view.lines])
+    result = dict(page=page.page_number, size=[r-l, b-t],
+                  words=[dict(text=w["text"], box=box(w)) for w in view.extract_words()],
+                  rectangles=[box(o) for o in view.rects], lines=[box(o) for o in view.lines])
+    if suggest:
+        result["guides"] = guides(result["rectangles"], view.rects, result["lines"])
+    return result
 
 
 def entries_by_page(doc, items, selected=None):

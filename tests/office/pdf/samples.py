@@ -93,6 +93,22 @@ def handout():
     writer.write("handout.pdf")
 
 
+def ballot():
+    c = Canvas("ballot.pdf", pagesize=(420, 300), invariant=1)
+    c.drawString(36, 246, "Instructions")
+    c.showPage()
+    c.drawString(36, 246, "Select one workshop")
+    c.rect(362, 246, 12, 12, stroke=0, fill=1)
+    for y in (218, 172, 126):
+        c.line(36, y, 384, y)
+    for y, label in [(188, "Morning"), (142, "Afternoon")]:
+        c.rect(52, y, 14, 14)
+        c.drawString(84, y+2, label)
+    c.line(36, 115, 384, 40)
+    c.showPage()
+    c.save()
+
+
 def orientations():
     data = BytesIO()
     c = Canvas(data, pagesize=(360, 480), invariant=1)

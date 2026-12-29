@@ -40,7 +40,7 @@ pdf=("${py[@]}" "$S/scripts/pages.py")
 - `inspect` 对照字段树和页面控件，列出位置、选项、字长、页码与异常。只填用户提供或可核实的值。写入时可在副本中[恢复独立字段](references/workflows.md#交互字段)。XFA、签名和脚本计算字段交给兼容编辑器。
 - 定位有疑问时，填前用 `preview input.pdf "$T/marks" --pages 1` 标出真实控件。静态页加 `--boxes "$T/boxes.json"`。按[编号预览](references/workflows.md#标框预览)核对位置，不写入待填值。
 - 交互表单准备 UTF-8 JSON 如 `{"姓名":"李明","同意":"/Yes"}`。用 `"${pdf[@]}" fill input.pdf "$T/values.json" filled.pdf`。单行中文加 `--font body.ttf`，须覆盖非 ASCII 字符。
-- 静态表格用 `layout input.pdf --pages 1` 定位，按可见页左上角起算，单位 pt。准备 `[{"page":1,"box":[60,80,180,102],"text":"李明"}]`，用 `"${pdf[@]}" overlay input.pdf "$T/boxes.json" filled.pdf --font body.ttf`，只渲染填入页检查字形。
+- 静态表格用 `layout input.pdf --pages 1` 定位，找方框或行界时加 `--guides`。按可见页左上角起算，单位 pt。准备 `[{"page":1,"box":[60,80,180,102],"text":"李明"}]`，用 `"${pdf[@]}" overlay input.pdf "$T/boxes.json" filled.pdf --font body.ttf`，局部修改只渲染填入页。
 
 ## 完整验收
 
