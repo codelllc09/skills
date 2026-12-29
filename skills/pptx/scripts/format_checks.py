@@ -1,4 +1,4 @@
-"""Referential checks that do not follow from the PresentationML schemas."""
+"""Presentation checks that can run without the optional schemas."""
 from collections import Counter
 import re
 from package_io import RID
@@ -116,10 +116,24 @@ def connector_info(shape):
                 head=arrow("headEnd"), tail=arrow("tailEnd"))
 
 
+# DrawingML CT_LineProperties. Each group may occur at most once, in this order.
+LINE_ORDER = {A+tag: index for index, group in enumerate((
+    "noFill solidFill gradFill pattFill", "prstDash custDash", "round bevel miter",
+    "headEnd", "tailEnd", "extLst",
+)) for tag in group.split()}
+
+
 def connector_issues(shapes):
     for sid, shape in shapes.items():
         if shape is None or shape.tag != P+"cxnSp":
             continue
+        line = shape.find(P+"spPr/"+A+"ln")
+        if line is not None:
+            tags = [item.tag for item in line if item.tag in LINE_ORDER]
+            for first, second in zip(tags, tags[1:]):
+                if LINE_ORDER[first] >= LINE_ORDER[second]:
+                    yield ("invalid connector line order", sid, first[len(A):], second[len(A):])
+                    break
         info = connector_info(shape)
         for key in ("start", "end"):
             if not (tip := info[key]):

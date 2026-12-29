@@ -307,7 +307,9 @@ def main():
         objects = [describe(shape, args.check) for shape in slide.shapes]
         flags = list(issues(objects, width, height))
         if args.check:
+            from line_checks import crossings
             flags.extend(alternate_chart_issues(slide))
+            flags.extend(crossings(slide.element.find(P+"cSld/"+P+"spTree")))
         if args.check and args.slide is not None:
             from format_checks import chart_issues, slide_issues
             flags.extend(slide_issues(slide.element))

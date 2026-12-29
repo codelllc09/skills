@@ -1,4 +1,4 @@
-"""Append precisely positioned native shapes and bound connectors to one slide."""
+"""Draw native shapes and bound connectors or reposition independent labels on one slide."""
 import argparse
 import json
 from pathlib import Path
@@ -7,6 +7,7 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 from format_checks import A, P, slide_issues, unsigned
+from line_checks import box
 from package_io import TYPES, save, template_main
 from spot import MAIN, Parts
 
@@ -161,17 +162,36 @@ def existing(tree):
         xf = shape.find(P+"spPr/"+A+"xfrm")
         if geom is None or geom.get("prst") not in SHAPES or xf is None or not unrotated(xf):
             continue
-        off, ext = xf.find(A+"off"), xf.find(A+"ext")
         meta = shape.find(P+"nvSpPr/"+P+"cNvPr")
-        if meta is None or off is None or ext is None:
-            continue
+        bounds = box(xf)
+        if meta is not None and bounds and min(bounds[2:]) > 0:
+            yield unsigned(meta.get("id")), (shape, bounds)
+
+
+def move_labels(page, shapes, rows, canvas):
+    # Moving a node would leave the cached connector path behind.
+    bound = {unsigned(t.get("id")) for t in page.iter(A+"stCxn", A+"endCxn")}
+    moved = []
+    for index, row in enumerate(rows, 1):
         try:
-            box = tuple(map(int, (off.attrib["x"], off.attrib["y"], ext.attrib["cx"], ext.attrib["cy"])))
-        except (KeyError, ValueError):
-            continue
-        if min(box[2:]) > 0:
-            sid = unsigned(meta.get("id"))
-            yield sid, (sid, box)
+            if not isinstance(row, list) or len(row) != 3:
+                raise ValueError("expected [shape ID, x, y]")
+            sid, x, y = row
+            if type(sid) is not int or sid not in shapes or sid in bound or sid in moved:
+                raise ValueError("expected a unique independent top-level shape ID")
+            shape, (_, _, w, h) = shapes[sid]
+            if (shape.find(".//"+P+"ph") is not None or shape.find(P+"txBody") is None
+                    or any(lock.get("noMove") in ("1", "true") for lock in shape.iter(A+"spLocks"))):
+                raise ValueError("expected movable, non-placeholder text")
+            x, y = scaled(x, EMU, 0, 56), scaled(y, EMU, 0, 56)
+            if x+w > canvas[0]+1 or y+h > canvas[1]+1:
+                raise ValueError("expected a box inside the slide")
+            shape.find(P+"spPr/"+A+"xfrm/"+A+"off").attrib.update({"x": str(x), "y": str(y)})
+            shapes[sid] = shape, (x, y, w, h)
+            moved.append(sid)
+        except ValueError as exc:
+            raise ValueError(f"moves row {index}: {exc}") from None
+    return moved
 
 
 def split(row, length, keys):
@@ -190,9 +210,9 @@ def split(row, length, keys):
 
 
 def draw(page, canvas, spec):
-    if (not isinstance(spec, dict) or set(spec) != {"nodes", "edges"}
+    if (not isinstance(spec, dict) or spec.keys() - {"nodes", "edges", "moves"}
             or not all(isinstance(rows, list) for rows in spec.values()) or not any(spec.values())):
-        raise ValueError("expected nodes and edges arrays with at least one object")
+        raise ValueError("expected nodes, edges or moves arrays with at least one object")
     tree = page.find(P+"cSld/"+P+"spTree")
     if page.tag != P+"sld" or tree is None:
         raise ValueError("expected a slide with a shape tree")
@@ -200,10 +220,13 @@ def draw(page, canvas, spec):
         raise ValueError(f"invalid source slide: {problem}")
     used = {unsigned(item.get("id")) for item in page.iter(P+"cNvPr")}
     ids = (i for i in range(1, 2**31) if i not in used)
-    nodes = dict(existing(tree))
+    shapes = dict(existing(tree))
     result = dict(nodes={}, edges=[])
+    if spec.get("moves"):
+        result["moved"] = move_labels(page, shapes, spec["moves"], canvas)
+    nodes = {sid: (sid, bounds) for sid, (_, bounds) in shapes.items()}
     for key in ("nodes", "edges"):
-        for index, row in enumerate(spec[key], 1):
+        for index, row in enumerate(spec.get(key, []), 1):
             sid = next(ids)
             try:
                 if key == "nodes":
@@ -229,7 +252,7 @@ def unique(pairs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("source", type=Path)
-    parser.add_argument("spec", type=Path, help="JSON with nodes and edges")
+    parser.add_argument("spec", type=Path, help="JSON with nodes, edges or moves")
     parser.add_argument("--slide", required=True, type=int)
     parser.add_argument("-o", "--output", required=True, type=Path)
     args = parser.parse_args()

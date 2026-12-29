@@ -35,3 +35,5 @@ test("pptx connectors retain both targets, connection sites and arrows after edi
 	t => suite(t, "connectors.py"));
 test("pptx native drawing appends free coordinates and connects existing shapes on just one slide",
 	t => suite(t, "drawing.py"));
+test("pptx traces connector paths, checks line order and moves only independent labels",
+	t => suite(t, "routes.py"));

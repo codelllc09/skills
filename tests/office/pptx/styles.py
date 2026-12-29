@@ -64,6 +64,8 @@ const labels = save.report({title:'试用数据'});
 const s = labels.page();
 labels.text(s,'新建标题',.75,.5,5,.8,32,{bold:true});
 labels.text(s,'查看数据',8,.5,3,.8,20,{hyperlink:{url:'https://example.org/report'}});
+labels.figureText(s,'销售部',.75,4.5,2,.6,18,
+    {shape:labels.deck.ShapeType.rect, color:colors.paper, fill:{color:colors.ink}, align:'center'});
 s.addTable([['项目','人数'],['东区','220']],{x:.75,y:2,w:4,h:2});
 s.addChart(deck.ChartType.bar,[{name:'人数',labels:['一月','二月'],values:[9,10]}],
   {x:5.5,y:2,w:6,h:4,showValue:true,showLegend:true,showTitle:true,title:'试用人数'});
@@ -158,6 +160,9 @@ def check_default(path):
                 assert cell.find(".//{*}pPr").get("algn") == ("r" if j else "l")
         if path.stem == "labels":
             assert slide.find(".//{*}rPr/{*}hlinkClick") is not None
+            label, = [s for s in slide.findall(".//{*}sp") if s.findtext(".//{*}t") == "销售部"]
+            assert label.find(".//{*}rPr/{*}solidFill/{*}srgbClr").get("val") == "FFFFFF"
+            assert label.find("{*}spPr/{*}solidFill/{*}srgbClr").get("val") == "171717"
         if path.stem == "numbers":
             assert [t.text for t in slide.iter("{*}t")].count("0") == 2
             assert len(slide.findall('.//{*}srgbClr[@val="AF2323"]')) == 1
