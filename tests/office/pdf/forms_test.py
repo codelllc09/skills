@@ -590,6 +590,33 @@ class Applications(unittest.TestCase):
             self.assertTrue(7 <= sizes.pop() <= (size or 12))
             self.assertTrue(field["/DA"].endswith(" Tf 0 g"))
 
+    def test_existing_note_ink(self):
+        changes = write("ref-only.json", {"code": "KEEP-23"})
+        pages("fill", "notes.pdf", changes, "--final", "existing-note.pdf")
+        for name, text, point, shown, error in (
+            ("wide", "W"*40, "4 50", "W"*40, "outside"),
+            ("below", "Last line", "4 -8", "Last line", "outside"),
+            ("old", "New text", "4 50", "Old text", "appearance text"),
+            ("removed", "", "4 50", "Old text", "appearance text"),
+        ):
+            with self.subTest(case=name):
+                writer = PdfWriter(clone_from="notes.pdf")
+                notes = writer.pages[0]["/Annots"][0].get_object()
+                notes[Key("/V")] = TextStringObject(text)
+                stream = DecodedStreamObject()
+                stream.update(notes["/AP"]["/N"])
+                stream.pop("/Filter", None)
+                stream.set_data(f"BT /Helv 12 Tf {point} Td ({shown}) Tj ET".encode())
+                notes["/AP"][Key("/N")] = writer._add_object(stream)
+                source = name+"-memo.pdf"
+                writer.write(source)
+                pages("fill", source, changes, "--final", name+"-memo-final.pdf", error=error)
+        pages("fill", "wide-memo.pdf", changes, "wide-draft.pdf")
+        pages("fill", "wide-memo.pdf", changes, "--flatten", "wide-static.pdf", error="outside")
+        pages("fill", "wide-memo.pdf", write("verified.json", {"code": "KEEP-23", "notes": "W"*40}),
+              "--flatten", "verified.pdf")
+        self.assertIn("W"*40, "".join(PdfReader("verified.pdf").pages[0].extract_text().split()))
+
     def test_list_placeholders(self):
         samples.workshops("placeholder.pdf")
         writer = PdfWriter(clone_from="placeholder.pdf")

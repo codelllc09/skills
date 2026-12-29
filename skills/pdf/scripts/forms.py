@@ -496,6 +496,40 @@ def verify_comb_text(page, widget, normal, value, name):
             raise ValueError("cannot verify comb position: "+name)
 
 
+def verify_note(page, normal, value, name):
+    """Text extraction includes lines clipped by the appearance bounding box."""
+    left, bottom, right, top = bounds(normal["/BBox"])
+    custom_spacing = False
+
+    def operand(op, args, cm, tm):
+        nonlocal custom_spacing
+        if op in (b"Tz", b"Tc", b"Tw", b"TJ"):
+            custom_spacing = True
+
+    def line(text, cm, tm, font, size):
+        text = text.rstrip()
+        if not text:
+            return
+        x = cm[0]*tm[4]+cm[2]*tm[5]+cm[4]
+        y = cm[1]*tm[4]+cm[3]*tm[5]+cm[5]
+        if not (left <= x <= right and bottom <= y <= top):
+            raise ValueError("multiline text outside appearance: "+name)
+        if custom_spacing or not font or not text.isascii() or "\n" in text or "/Widths" in font:
+            return
+        from reportlab.pdfbase import pdfmetrics
+        base = str(font.get("/BaseFont", "")).lstrip("/")
+        if base in pdfmetrics.standardFonts:
+            length = pdfmetrics.stringWidth(text, base, size)
+            end_x = x+length*(cm[0]*tm[0]+cm[2]*tm[1])
+            end_y = y+length*(cm[1]*tm[0]+cm[3]*tm[1])
+            if not (left-0.1 <= end_x <= right+0.1 and bottom-0.1 <= end_y <= top+0.1):
+                raise ValueError("multiline text outside appearance: "+name)
+
+    shown = page.extract_xform_text(normal, visitor_operand_before=operand, visitor_text=line)
+    if "".join(shown.split()) != "".join(value.split()):
+        raise ValueError("cannot verify appearance text: "+name)
+
+
 def verify_saved_text(doc, fields):
     """A viewer can regenerate the right value while the saved stream prints an old one."""
     for name, record in fields.items():
@@ -506,7 +540,7 @@ def verify_saved_text(doc, fields):
             continue
         if record.kind == "/Ch" and not record.listbox:
             label = record.labels.get(value, value)
-        elif record.kind == "/Tx" and not record.flags & (4096 | 8192 | 1048576 | 33554432):
+        elif record.kind == "/Tx" and not record.flags & (8192 | 1048576 | 33554432):
             label = value
         else:
             continue
@@ -516,6 +550,9 @@ def verify_saved_text(doc, fields):
                 continue  # Populated fields already require a stream. A blank one can omit it.
             if record.kind == "/Tx" and record.flags & 16777216:
                 verify_comb_text(doc.pages[number-1], widget, normal, label, name)
+                continue
+            if record.kind == "/Tx" and record.flags & 4096:
+                verify_note(doc.pages[number-1], normal, label, name)
                 continue
             shown = doc.pages[number-1].extract_xform_text(normal, orientations=(0, 90, 180, 270))
             if shown.split() != label.split():
