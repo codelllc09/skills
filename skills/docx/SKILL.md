@@ -16,7 +16,7 @@ license: MIT
 
 ## 定位与修改
 
-Bash 中 `S` 是本技能目录，`T` 是本次新建的临时目录。自定义脚本放 `T`。
+Bash 中 `S` 是本技能目录，`T` 是本次新建的临时目录。现有命令无法处理时，将自定义脚本放在 `T`，按需[复用共享函数](references/scripting.md)。
 
 ```bash
 py=(uv run --isolated --frozen --no-build --no-python-downloads --project "$S" python -X utf8)
