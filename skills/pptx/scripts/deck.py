@@ -470,7 +470,11 @@ def main():
         if args.check:
             from line_checks import crossings
             flags.extend(alternate_chart_issues(slide))
-            flags.extend(crossings(slide.element.find(P+"cSld/"+P+"spTree")))
+            tree = slide.element.find(P+"cSld/"+P+"spTree")
+            outside = {f[1] for f in flags if f[0] == "outside"}
+            for finding in crossings(tree, (deck.slide_width, deck.slide_height)):
+                if finding[0] != "outside" or finding[1] not in outside:
+                    flags.append(finding)
         if args.check and selected:
             from format_checks import chart_issues, slide_issues
             flags.extend(slide_issues(slide.element))

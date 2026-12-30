@@ -82,7 +82,7 @@ def target(shape, xf, bounds):
     return ((x+w*inset, x+w*(1-inset)), (y+h*inset, y+h*(1-inset)))
 
 
-def crossings(tree):
+def crossings(tree, canvas=None):
     """Only compare visible siblings in their own coordinate space."""
     boxes, lines = {}, []
     for obj in tree.iterchildren(P+"sp", P+"cxnSp", P+"grpSp"):
@@ -103,10 +103,12 @@ def crossings(tree):
         if obj.find(P+"spPr/"+A+"ln/"+A+"noFill") is not None:
             continue
         info = connector_info(obj)
-        if not info["start"] or not info["end"]:
-            continue
         points = list(path(obj, info["route"], xf, bounds))
-        if points:
+        # Only a top-level path has slide coordinates. Match the 0.01 in review tolerance.
+        if canvas and any(value < -9144 or value > limit+9144
+                          for point in points[1:-1] for value, limit in zip(point, canvas)):
+            yield ["outside", sid]
+        if points and info["start"] and info["end"]:
             lines.append((sid, info["start"]["shape"], info["end"]["shape"], points))
 
     for sid, start, end, points in lines:

@@ -177,6 +177,41 @@ def geometry(tmp):
         assert page["review"] == want, (i, want, page["review"])
 
 
+def off_page(tmp):
+    # A bend can leave the page while both connection sites are inside.
+    deck, expected = Presentation(), []
+    for value, mode, outside in [
+        (-75000, "", True), (210000, "", True), (-50000, "", False),
+        (-75000, "turn", True), (-75000, "free", True), (-75000, "hidden", False),
+        (-75000, "noFill", False), (-75000, "endpoint", True),
+    ]:
+        page = deck.slides.add_slide(deck.slide_layouts[6])
+        a, b = node(page, 1, 1.75, "甲"), node(page, 6, 5.75, "乙")
+        line = connect(page, a, 3, b, 1, "bentConnector3")
+        geom = line.element.find(".//{*}prstGeom")
+        guides = ET.SubElement(geom, A+"avLst") if geom.find(A+"avLst") is None else geom.find(A+"avLst")
+        ET.SubElement(guides, A+"gd", name="adj1", fmla=f"val {value}")
+        if mode == "turn":
+            line.rotation = 90
+        elif mode == "free":
+            for tip in ("stCxn", "endCxn"):
+                tag = line.element.find(".//"+A+tip)
+                tag.getparent().remove(tag)
+        elif mode == "hidden":
+            line.element.find(".//{*}cNvPr").set("hidden", "1")
+        elif mode == "noFill":
+            line.line.fill.background()
+        elif mode == "endpoint":
+            line.begin_x = Inches(-1)
+        expected.append([["outside", line.shape_id]] if outside else [])
+    path = tmp/"bends.pptx"
+    deck.save(path)
+    result = cli("deck", path, "--check", fails=True)
+    reviews = [json.loads(line)["review"] for line in result.splitlines()[1:]]
+    assert reviews == expected, reviews
+    assert json.loads(cli("deck", path, "--slide", 4, "--check", fails=True).splitlines()[1])["review"] == expected[3]
+
+
 def adjustments(tmp):
     deck = Presentation()
     cases = [
@@ -250,5 +285,6 @@ if __name__ == "__main__":
         move(tmp, schema)
         guarded_moves(tmp, schema)
         geometry(tmp)
+        off_page(tmp)
         adjustments(tmp)
         ordering(tmp, schema)
