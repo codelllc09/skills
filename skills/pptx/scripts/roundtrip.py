@@ -12,9 +12,10 @@ import asset_diff
 from chart_edit import parse_range
 from deck import describe, read_deck
 from font_usage import inherited_styles, linked
-from format_checks import A, C, MC, P, P14, connector_info, partial_content, sections, slide_id, slide_rows
+from format_checks import (A, A14, C, DGM, M, MC, P, P14, connector_info, diagram_nodes,
+                           partial_content, sections, slide_id, slide_rows)
 import format_diff
-from package_io import RID
+from package_io import RID, parse
 from template_info import (background, background_image, background_layers, fixed_content,
                            image_ref, theme_info, visible_shapes)
 
@@ -95,7 +96,7 @@ def signature(node, time_ids=None):
         if key and attrs.get(key) in time_ids:
             attrs[key] = time_ids[attrs[key]]
     text = node.text or ""
-    return (node.tag, tuple(sorted(attrs.items())), text if node.tag == A+"t" else text.strip(),
+    return (node.tag, tuple(sorted(attrs.items())), text if node.tag in (A+"t", M+"t") else text.strip(),
             tuple(signature(child, time_ids) for child in node if isinstance(child.tag, str)))
 
 
@@ -103,6 +104,51 @@ def alternatives(root):
     """Keep the markup of both branches without picking a renderer's interpretation."""
     return [signature(node) for node in root.iter(MC+"AlternateContent")
             if next(node.iterancestors(MC+"AlternateContent"), None) is None]
+
+
+def diagram_data(rel, owner, cache):
+    """The drawing link in the data model resolves against the slide, not the model."""
+    if rel is None or rel.is_external or not rel.reltype.endswith("/diagramData"):
+        return asset_diff.related_stamp(rel, cache), [], []
+    try:
+        model = parse(rel.target_part.blob)
+    except (ValueError, ET.XMLSyntaxError):
+        return asset_diff.related_stamp(rel, cache), [], []
+    drawings = []
+    for ext in model.iter("{http://schemas.microsoft.com/office/drawing/2008/diagram}dataModelExt"):
+        drawing = owner.part.rels.get(ext.get("relId"))
+        if drawing is not None:
+            del ext.attrib["relId"]
+            drawings.append(asset_diff.related_stamp(drawing, cache))
+    return (rel.reltype, rel.target_part.content_type, signature(model)), drawings, list(diagram_nodes(model))
+
+
+def object_parts(owner, layer, cache, nodes):
+    """A compatibility fallback or cached preview can stay unchanged after an edit."""
+    result = {}
+    for node in owner.element.iter(A14+"m", DGM+"relIds", P+"oleObj"):
+        sid = asset_diff.object_id(node)
+        if node.tag == A14+"m":
+            key = layer, sid, "equation", "markup"
+            result.setdefault(key, []).append(signature(node))
+            continue
+        if node.tag == P+"oleObj":
+            kind, refs = "embedded_object", {"id": "payload"}
+            result.setdefault((layer, sid, kind, "program"), []).append(node.get("progId"))
+        else:
+            kind = "SmartArt"
+            refs = {"dm": "data", "lo": "layout", "qs": "style", "cs": "colors"}
+        for attr, field in refs.items():
+            rel = owner.part.rels.get(node.get(RID+attr))
+            if attr == "dm":
+                stamp, drawings, labels = diagram_data(rel, owner, cache)
+                nodes.setdefault((layer, sid), []).append(labels)
+                if drawings:
+                    result.setdefault((layer, sid, kind, "drawing"), []).append(drawings)
+            else:
+                stamp = asset_diff.related_stamp(rel, cache)
+            result.setdefault((layer, sid, kind, field), []).append(stamp)
+    return result
 
 
 def timeline(root):
@@ -216,7 +262,7 @@ def snapshot(path, *, raw_formats=False):
     # Native saves may rename parts. Track sharing by first use, not by file name.
     pages, review = [None] * len(ids), []
     charts, books, notes_parts, layers = {}, {}, {}, {}
-    formats, themes = {}, {}
+    formats, themes, payloads = {}, {}, {}
     slides = list(zip(ids, deck.slides, strict=True))
     order = {s.part: sid for sid, s in slides}
     if len(order) != len(ids):
@@ -235,7 +281,7 @@ def snapshot(path, *, raw_formats=False):
                     transitions=[signature(t) for t in slide.element.findall(P+"transition")],
                     table_borders=[table_borders(t) for t in slide.element.iter(A+"tbl")], table_grid={},
                     charts=[], chart_sources=[], chart_titles=[], workbooks={}, images={}, _books={}, _points={},
-                    chart_labels={}, _declared_charts={})
+                    chart_labels={}, object_parts={}, _diagram_nodes={}, _declared_charts={})
         if page["layout"] is None:
             review.append((n, "layout outside slide masters"))
         review.extend((n, issue) for issue in data_issues(page["objects"]))
@@ -249,12 +295,13 @@ def snapshot(path, *, raw_formats=False):
         page["numbers"] = [[f.findtext(A+"t") for f in p.element.iter(A+"fld")
                             if f.get("type", "").lower() == "slidenum"] for p in parts]
         for owner in parts:
+            layer = "slide" if owner is slide else "notes"
+            page["object_parts"].update(object_parts(owner, layer, payloads, page["_diagram_nodes"]))
             for blip in owner.element.iter(A+"blip"):
                 image = image_ref(owner.part, blip)
                 if image.part is None or image.linked:
                     review.append((n, "missing or linked image"))
                 if image.part is not None:
-                    layer = "slide" if owner is slide else "notes"
                     asset_diff.image_stamp(page["images"], layer, owner.part, blip, image.part)
         for shape in shapes(slide.shapes):
             if shape.has_table:

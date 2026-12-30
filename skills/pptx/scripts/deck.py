@@ -18,12 +18,10 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.opc.constants import CONTENT_TYPE as CT
 from pptx.package import Package
 from pptx.util import Inches
-from format_checks import A, MAX_AXIS_ID, MC, P, bullet_size, connector_info, partial_content
+from format_checks import A, DGM, M, MAX_AXIS_ID, MC, P, bullet_size, connector_info, diagram_nodes, partial_content
 from package_io import RID, check_conversion, parse, save
 
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
-DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
-M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 
 
 def check_chart(chart):
@@ -109,9 +107,7 @@ def supplemental_content(slide):
                 continue
             try:
                 model = parse(rel.target_part.blob)
-                points = model.findall(DGM+"ptLst/"+DGM+"pt")
-                labels = ["".join(t.text or "" for t in point.iter(A+"t")) for point in points
-                          if point.get("type", "node") in ("node", "asst")]
+                labels = [text for _, text in diagram_nodes(model)]
                 yield dict(shape=sid, kind="SmartArt", labels=[v for v in labels if v])
             except (ValueError, ET.XMLSyntaxError, KeyError):
                 yield dict(shape=sid, kind="SmartArt", error="unreadable diagram data")

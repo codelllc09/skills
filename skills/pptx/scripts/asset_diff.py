@@ -15,10 +15,14 @@ from table_totals import flatten
 X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
 
-def image_stamp(images, layer, part, blip, primary):
-    parent = next(blip.iterancestors(*SHAPES), None)
+def object_id(element):
+    parent = next(element.iterancestors(*SHAPES), None)
     node = parent.find("./*/"+P+"cNvPr") if parent is not None else None
-    owner = layer, unsigned(node.get("id")) if node is not None else None
+    return unsigned(node.get("id")) if node is not None else None
+
+
+def image_stamp(images, layer, part, blip, primary):
+    owner = layer, object_id(blip)
     # A vector original and its raster fallback are independently editable.
     stamps = [sha256(primary.blob).digest()]
     rel = part.rels.get(blip.get(RID+"embed"))
@@ -26,6 +30,18 @@ def image_stamp(images, layer, part, blip, primary):
             and rel.target_part != primary):
         stamps.append(sha256(rel.target_part.blob).digest())
     images.setdefault(owner, []).append(stamps)
+
+
+def related_stamp(rel, cache):
+    """Compare an internal target by bytes, never by its package path or local rId."""
+    if rel is None:
+        return None
+    if rel.is_external:
+        return rel.reltype, "external", rel.target_ref
+    part = rel.target_part
+    if part not in cache:
+        cache[part] = part.content_type, sha256(part.blob).digest()
+    return rel.reltype, "internal", cache[part]
 
 
 def series_rows(root):
@@ -193,6 +209,17 @@ def book_changes(a, b, *, raw_formats=False):
         yield dict(reason="unreadable")
 
 
+def node_changes(before, after, key):
+    # Only give a position when both models agree on the ordered, unique node IDs.
+    left, right = (page["_diagram_nodes"].get(key, []) for page in (before, after))
+    if len(left) != 1 or len(right) != 1:
+        return []
+    ids = [i for i, _ in left[0]]
+    if not all(ids) or len(set(ids)) != len(ids) or ids != [i for i, _ in right[0]]:
+        return []
+    return [i for i, (a, b) in enumerate(zip(left[0], right[0]), 1) if a != b]
+
+
 def locate(report, slide, before, after, *, raw_formats=False):
     def add(**what):
         record(report, "locations", slide, what)
@@ -203,6 +230,13 @@ def locate(report, slide, before, after, *, raw_formats=False):
             add(kind="table", shape=shape, field=field, **coords)
 
     table_changes(before["table_grid"], after["table_grid"])
+    for layer, shape, kind, field in changed(before["object_parts"], after["object_parts"]):
+        nodes = node_changes(before, after, (layer, shape)) if field == "data" else []
+        if nodes:
+            for i in nodes:
+                add(layer=layer, shape=shape, kind=kind, field=field, node=i)
+        else:
+            add(layer=layer, shape=shape, kind=kind, field=field)
     if before["objects"] != after["objects"]:
         table_changes(table_text(before["objects"]), table_text(after["objects"]))
     for owner in changed(before["images"], after["images"]):

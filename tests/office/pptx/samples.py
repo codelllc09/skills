@@ -91,7 +91,7 @@ def pictures(folder):
     deck.save(folder/"missing.pptx")
 
 
-def objects(folder):
+def objects(folder, *, drawing=False):
     deck = Presentation()
     page = deck.slides.add_slide(deck.slide_layouts[6])
     box = page.shapes.add_textbox(*map(Inches, [1, 1, 7, 1]))
@@ -126,6 +126,16 @@ def objects(folder):
     ET.SubElement(layout, DGM+"layoutNode")
     style = ET.Element(DGM+"styleDef")
     ET.SubElement(style, DGM+"styleLbl", name="node")
+    if drawing:
+        # Office references the fallback drawing from the slide's relationship list.
+        dsp = "http://schemas.microsoft.com/office/drawing/2008/diagram"
+        fallback = ET.Element("{"+dsp+"}drawing")
+        ET.SubElement(fallback, qn("a:t")).text = "报名"
+        part = Part(PackURI("/ppt/diagrams/drawing7.xml"), "application/vnd.ms-office.drawingml.diagramDrawing+xml",
+                    deck.part.package, ET.tostring(fallback))
+        rid = page.part.relate_to(part, "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing")
+        ext = ET.SubElement(ET.SubElement(model, DGM+"extLst"), qn("a:ext"), uri=dsp)
+        ET.SubElement(ext, "{"+dsp+"}dataModelExt", relId=rid)
     for key, node, mime, kind in [
         ("dm", model, CT.DML_DIAGRAM_DATA, RT.DIAGRAM_DATA),
         ("lo", layout, CT.DML_DIAGRAM_LAYOUT, RT.DIAGRAM_LAYOUT),

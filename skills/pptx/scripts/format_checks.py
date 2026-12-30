@@ -8,6 +8,9 @@ P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+A14 = "{http://schemas.microsoft.com/office/drawing/2010/main}"
+DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 AXES = {C+kind for kind in ("catAx", "dateAx", "valAx", "serAx")}
 # The chart schema allows unsignedInt. Desktop PowerPoint rejects IDs above INT32_MAX.
 MAX_AXIS_ID = 2**31-1
@@ -191,11 +194,16 @@ def slide_issues(root):
             yield ("missing animation target", node.get("spid"))
 
 
+def diagram_nodes(model):
+    for point in model.iterfind(DGM+"ptLst/"+DGM+"pt"):
+        if point.get("type", "node") in ("node", "asst"):
+            yield point.get("modelId"), "".join(t.text or "" for t in point.iter(A+"t"))
+
+
 def partial_content(root):
     """Flag objects the shape API does not fully expose. Do not activate embeds."""
     tags = {MC+"AlternateContent": "alternate content",
-            "{http://schemas.microsoft.com/office/drawing/2010/main}m": "equation",
-            "{http://schemas.openxmlformats.org/drawingml/2006/diagram}relIds": "SmartArt",
+            A14+"m": "equation", DGM+"relIds": "SmartArt",
             P+"oleObj": "embedded object"}
     for node in root.iter(*tags):
         if next(node.iterancestors(MC+"Fallback"), None) is not None:

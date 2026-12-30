@@ -21,7 +21,7 @@ from pptx.util import Inches, Pt
 from edit import SCRIPTS, batch, cli
 from charts import replace_book, rewrite_part
 from fixture import defense
-from samples import MC, P, P14, structured
+from samples import MC, P, P14, objects, structured
 from templates import fixed
 
 sys.path.insert(0, str(SCRIPTS))
@@ -495,6 +495,60 @@ def paragraph_styles(tmp):
                 assert "invalid bullet percentage" in cli(tool, dest, *args, fails=True)
 
 
+def object_edits(tmp):
+    tmp.mkdir()
+    defense(tmp/"source.pptx")
+    objects(tmp, drawing=True)
+    src, dst = tmp/"objects.pptx", tmp/"changed.pptx"
+
+    def check(original, slide, kind, field, **details):
+        result = compare(original, dst)
+        assert result["changes"] == [[slide, "object_parts"]], result
+        assert result["locations"] == [dict(slide=slide, shape=2, layer="slide", kind=kind, field=field, **details)]
+        assert "私密" not in str(result) and result["review_delta"]["only_after"] == []
+
+    for part, field in (("dm", "data"), ("lo", "layout"), ("qs", "style"), ("cs", "colors"), ("drawing", "drawing")):
+        def mutate(node):
+            if part in ("dm", "drawing"):
+                node.find(".//"+qn("a:t")).text = "私密"
+            else:
+                node.set("name", "私密")
+        rewrite(src, dst, f"ppt/diagrams/{part}7.xml", mutate)
+        check(src, 2, "SmartArt", field, **({"node": 1} if field == "data" else {}))
+
+    def reorder_model(root):
+        items = root.find("{*}ptLst")
+        items.insert(0, items[1])
+    rewrite(src, dst, "ppt/diagrams/dm7.xml", reorder_model)
+    check(src, 2, "SmartArt", "data")
+    # Replace the embedded presentation while preserving its icon and relationship.
+    with ZipFile(src) as package, ZipFile(dst, "w") as output:
+        for name in package.namelist():
+            output.writestr(name, src.read_bytes() if name.startswith("ppt/embeddings/") else package.read(name))
+    check(src, 3, "embedded_object", "payload")
+
+    def unwrap(root):
+        group = root.find(".//"+MC+"AlternateContent")
+        group.getparent().replace(group, group[0][0])
+
+    standalone = tmp/"formula.pptx"
+    part = "ppt/slides/slide1.xml"
+    rewrite(src, standalone, part, unwrap)
+    for replacement in ("私密", "x+y "):
+        def edit_math(root):
+            root.find(".//{*}oMath//{*}t").text = replacement
+        rewrite(standalone, dst, part, edit_math)
+        check(standalone, 1, "equation", "markup")
+    # A relationship identifier is local to the part. Renumbering it is harmless.
+    with ZipFile(src) as package, ZipFile(dst, "w") as output:
+        for name in package.namelist():
+            value = package.read(name)
+            if name in ("ppt/slides/slide2.xml", "ppt/slides/_rels/slide2.xml.rels", "ppt/diagrams/dm7.xml"):
+                value = value.replace(b'"rId2"', b'"rId222"').replace(b'"rId3"', b'"rId333"')
+            output.writestr(name, value)
+    assert compare(src, dst)["changes"] == []
+
+
 def compatibility(tmp):
     src, saved = tmp/"old.pptx", tmp/"branches.pptx"
     d = Presentation()
@@ -539,4 +593,5 @@ if __name__ == "__main__":
         limit(tmp)
         templates(tmp)
         paragraph_styles(tmp)
+        object_edits(tmp/"complex")
         compatibility(tmp)

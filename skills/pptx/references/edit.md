@@ -65,6 +65,7 @@ with open("draft.pptx", "xb") as output:
 - `details` 标出符合 `expected`、漏改 `missing`、值不对 `wrong` 和额外修改 `unexpected`。不回显正文或网址。核对失败时看 `mismatched_parts` 和计划外的 `other_parts`。按 `review_slides` 复查指定页，出现 `review_deck` 则查整稿。
 - 经其他编辑器重存可能改写大量部件。比较同源两版用 `"${py[@]}" "$S/scripts/roundtrip.py" input.pptx revised.pptx`。支持 POTX 原稿。按页 ID 配对，`moves` 列原页码和新页码，删除按原页码，其余按新页码。重建 ID 的文稿需人工配对。空模板、未用版式另用 `deck.py --template` 核对。
 - `locations` 定位原生表格、页内和备注图片、图表缓存及内嵌 XLSX。表格按行列定位文字，`table_grid` 查行高、列宽和合并范围。图表按对象、子图、系列、字段和点编号，均从 1 起。工作簿按内部路径和单元格定位，含共享字符串引用。重打包 `repacked` 表示各文件内容未变，`binding` 表示绑定变化，`unreadable` 需另查。定位不回显数值或标签，不推算公式。
+- `object_parts` 区分公式标记、嵌入对象及 SmartArt 的数据、版式、样式、颜色和备用绘图。节点 ID 唯一且顺序一致时，`node` 按 `supplement.labels` 从 1 起定位文字变化。公式标记或部件字节变化不一定改变含义，保留 `review`。不激活嵌入对象或访问外链。
 - `chart_labels` 检查标签开关、数字格式、位置和文字。`point: null` 表示系列级设置。`chart_rewrites` 列出仅改变图表格式写法的页，例如相同的标签字样从图表移到系列。加 `--raw-formats` 查看原格式声明差异及空字符串的空格保留标记。
 - `formats` 核对字体、字号、字色、语言、段落方向与对齐、项目符号及填充等声明，覆盖组内文字、表格、图表、备注及可见的母版和版式固定对象。`theme` 提示主题色或字体变化。实际显示仍看预览。段落、表格行列和固定对象序号 `ordinal` 从 1 起，字符偏移 `offset` 从 0 起。每类明细最多 50 条，局部核对优先保留异常，`omitted` 为省略总数。
 
