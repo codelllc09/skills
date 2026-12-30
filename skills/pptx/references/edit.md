@@ -70,7 +70,7 @@ with open("draft.pptx", "xb") as output:
 - `object_parts` 区分公式标记、嵌入对象及 SmartArt 的数据、版式、样式、颜色和备用绘图。节点 ID 唯一且顺序一致时，`node` 按 `supplement.labels` 从 1 起定位文字变化。公式标记或部件字节变化不一定改变含义，保留 `review`。不激活嵌入对象或访问外链。
 - `chart_labels` 按实际采用的标签块检查开关、数字格式、位置和文字。系列自设标签后不再合并子图的开关。`point: null` 表示整组设置。`chart_rewrites` 提示格式写法变动。加 `--raw-formats` 查原声明与空字符串的空格保留标记。此时 `series: null` 表示子图级声明。
 - `formats` 核对字体、字号、字色、语言、段落方向与对齐、项目符号及填充等声明，覆盖组内文字、表格、图表、备注及可见的母版和版式固定对象。`theme` 提示主题色或字体变化。实际显示仍看预览。段落、表格行列和固定对象序号 `ordinal` 从 1 起，字符偏移 `offset` 从 0 起。每类明细最多 50 条，局部核对优先保留异常，`omitted` 为省略总数。
-- 外框不变也核对形状、轮廓、翻转和旋转角度。`adjustments` 的 `indices` 是变化的形状参数序号，从 1 起。
+- `formats` 中固定对象的 `x`、`y`、`width`、`height` 用英寸，组内为局部值。`child_*` 表示组内坐标原点和范围。外框不变也核对轮廓、翻转、旋转和形状参数。`adjustments` 的 `indices` 从 1 起。
 
 ## 字体检查
 
@@ -179,7 +179,7 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 
 要实测拖动可加 `-CheckConnectors`。在重开的只读副本里逐端移动，检查线条跟随及原节点绑定，丢弃移动。核对 `unbound` 中两端自由的线是否为分隔线等。仅一端绑定或没有可测连线会报错。不测试组内拖动，独立标注另看位置。
 
-回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 做[修改比对](#修改比对)。另核对文字、表格及显式边线、备注和缩图占位符、图片、母版与版式归属、链接、图表标题、引用区域及内嵌工作簿。`inherited` 核对固定文字、链接和图片内容，含背景图，不比固定对象位置。外链图片和缺图需复查。`connectors` 比对两端对象、连接点、线型和箭头。页内动画和换页只比标记，播放效果仍需放映确认。
+回到 Bash，用 `"${py[@]}" "$S/scripts/roundtrip.py" deck.pptx checked/deck.pptx` 做[修改比对](#修改比对)。另核对文字、表格及显式边线、备注和缩图占位符、图片、母版与版式归属、链接、图表标题、引用区域及内嵌工作簿。`inherited` 核对固定文字、链接和图片内容，含背景图。固定对象位置见 `formats`。外链图片和缺图需复查。`connectors` 比对两端对象、连接点、线型和箭头。页内动画和换页只比标记，播放效果仍需放映确认。
 
 `changes` 列出差异，`review` 标出未覆盖或可疑对象。任一非空返回非零。`review_delta` 按页和原因区分共有提示数及单边提示。同一提示下的内容仍可能变化，`alternate_content` 提示兼容分支标记有改动。工作簿字节变化需复查，不能直接判作数据丢失。再对重存稿做结构检查。
 

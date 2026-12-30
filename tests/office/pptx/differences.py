@@ -214,6 +214,52 @@ def inherited(tmp):
                for f in result["formats"])
 
 
+def shared_positions(tmp):
+    src, dst = tmp/"anchors.pptx", tmp/"moved.pptx"
+    for layer in ("layout", "master"):
+        d = Presentation()
+        first, second = [d.slides.add_slide(d.slide_layouts[6]) for _ in range(2)]
+        second.element.set("showMasterSp", "0")
+        owner = first.slide_layout if layer == "layout" else d.slide_master
+        stamp = fixed(first, owner, "内部", 75)
+        d.save(src)
+        stamp.left += Inches(.5)
+        d.save(dst)
+        report = compare(src, dst)
+        assert report["changes"] == [[1, "formats"]], report
+        move, = report["formats"]
+        assert move["layer"] == layer and move["property"] == "x" and move["ordinal"] > 0
+        assert move["before"] == 1 and move["after"] == 1.5 and "内部" not in str(report)
+        stamp.left -= Inches(.5)
+        stamp.element.find(".//"+P+"cNvPr").set("id", "203")
+        d.save(dst)
+        assert not compare(src, dst)["changes"]
+        origin = stamp.element.find(".//"+qn("a:xfrm")+"/"+qn("a:off"))
+        origin.set("x", "72pt")
+        d.save(dst)
+        assert not compare(src, dst)["changes"]
+        origin.set("x", str(Inches(1)))
+        group = fixed(first, owner, "方向", 84, group=True)
+        d.save(src)
+        group.width -= Inches(1)
+        d.save(dst)
+        report = compare(src, dst)
+        assert report["changes"] == [[1, "formats"]] and report["formats"][0]["property"] == "width", report
+
+    d = Presentation()
+    group = d.slides.add_slide(d.slide_layouts[6]).shapes.add_group_shape()
+    group.shapes.add_textbox(*map(Inches, (1, 2, 3, .8))).text = "范围"
+    xf = group.element.find(P+"grpSpPr/"+qn("a:xfrm"))
+    for tag, attr, field in [("chOff", "x", "child_x"), ("chExt", "cy", "child_height")]:
+        d.save(src)
+        node = xf.find(qn("a:"+tag))
+        node.set(attr, str(int(node.get(attr))+Inches(.2)))
+        d.save(dst)
+        report = compare(src, dst)
+        assert report["changes"] == [[1, "formats"]] and report["formats"][0]["property"] == field, report
+        assert report["formats"][0]["shape"] == group.shape_id and "范围" not in str(report)
+
+
 def styles(tmp):
     src, saved = tmp/"fills.pptx", tmp/"fonts.pptx"
     d = Presentation()
@@ -700,6 +746,7 @@ if __name__ == "__main__":
         selected(tmp)
         reorder(tmp)
         inherited(tmp)
+        shared_positions(tmp)
         styles(tmp)
         boundaries(tmp)
         charts(tmp)

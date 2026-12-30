@@ -106,7 +106,33 @@ def drawing_fields(props):
     return {k: [(0, v)] for k, v in fields.items()}
 
 
-def geometry_fields(shape, props):
+def frame_fields(xf, shared):
+    # Slide objects already include xywh. Shared shapes and the child coordinate
+    # system of a group do not. Normalize equivalent units before comparing.
+    for tag, attrs, fields in (("off", ("x", "y"), ("x", "y")),
+                               ("ext", ("cx", "cy"), ("width", "height")),
+                               ("chOff", ("x", "y"), ("child_x", "child_y")),
+                               ("chExt", ("cx", "cy"), ("child_width", "child_height"))):
+        if not shared and tag in ("off", "ext"):
+            continue
+        point = xf.find(A+tag)
+        if point is None:
+            continue
+        for attr, field in zip(attrs, fields):
+            if attr in point.attrib:
+                value = point.get(attr)
+                try:
+                    if value[-2:].isalpha():
+                        from pptx.oxml.simpletypes import ST_Coordinate
+                        emu = ST_Coordinate.from_xml(value)
+                    else:
+                        emu = int(value)
+                    yield field, round(emu / 914400, 6)
+                except (KeyError, ValueError, OverflowError):
+                    raise ValueError("invalid drawing coordinate") from None
+
+
+def geometry_fields(shape, props, shared):
     """Bounds do not encode orientation, line bends or the outline of a shape."""
     xf = shape.find(P+"xfrm") if shape.tag == P+"graphicFrame" else None
     if props is not None:
@@ -125,6 +151,8 @@ def geometry_fields(shape, props):
         if custom is not None:
             yield "custom_geometry", signature(custom)
     if xf is not None:
+        if shared or shape.tag == P+"grpSp":
+            yield from frame_fields(xf, shared)
         try:
             angle = int(xf.get("rot", "0")) % 21600000
         except ValueError:
@@ -157,7 +185,7 @@ def collect(root, layer="slide", *, defaults=None, links=None):
             raise AmbiguousShapeID("invalid or duplicate shape ID in "+layer)
         props = shape.find(P+"grpSpPr" if shape.tag == P+"grpSp" else P+"spPr")
         fields = drawing_fields(props)
-        fields.update({k: [(0, v)] for k, v in geometry_fields(shape, props)})
+        fields.update({k: [(0, v)] for k, v in geometry_fields(shape, props, shared)})
         style = shape.find(P+"style")
         if style is not None:
             for tag, field in (("fillRef", "fill"), ("lnRef", "line"), ("fontRef", "font_ref")):
