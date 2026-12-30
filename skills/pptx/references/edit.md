@@ -70,6 +70,7 @@ with open("draft.pptx", "xb") as output:
 - `object_parts` 区分公式标记、嵌入对象及 SmartArt 的数据、版式、样式、颜色和备用绘图。节点 ID 唯一且顺序一致时，`node` 按 `supplement.labels` 从 1 起定位文字变化。公式标记或部件字节变化不一定改变含义，保留 `review`。不激活嵌入对象或访问外链。
 - `chart_labels` 检查标签开关、数字格式、位置和文字。`point: null` 表示系列级设置。`chart_rewrites` 列出仅改变图表格式写法的页，例如相同的标签字样从图表移到系列。加 `--raw-formats` 查看原格式声明差异及空字符串的空格保留标记。
 - `formats` 核对字体、字号、字色、语言、段落方向与对齐、项目符号及填充等声明，覆盖组内文字、表格、图表、备注及可见的母版和版式固定对象。`theme` 提示主题色或字体变化。实际显示仍看预览。段落、表格行列和固定对象序号 `ordinal` 从 1 起，字符偏移 `offset` 从 0 起。每类明细最多 50 条，局部核对优先保留异常，`omitted` 为省略总数。
+- 外框不变也核对形状、轮廓、翻转和旋转角度。`adjustments` 的 `indices` 是变化的形状参数序号，从 1 起。
 
 ## 字体检查
 
@@ -127,6 +128,8 @@ deck.save("revised.pptx")
 ## 结构检查
 
 整稿 `deck.py --check` 另查 JPEG 类型。遇到 `unsupported plot data` 时只确认了图表类型，核对原图和数据源。不要把未读出的数值当零。
+
+`incompatible shape adjustments` 表示形状参数可能导致 PowerPoint 拒开。按提示顺序提供完整参数。确实要用默认形状时才清空参数列表。
 
 非默认起始页码另查 `firstSlideNum` 与幻灯片、备注的动态字段。LibreOffice 预览可能从 1 起算，最终显示以 PowerPoint 为准。
 

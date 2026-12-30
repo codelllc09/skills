@@ -106,6 +106,36 @@ def drawing_fields(props):
     return {k: [(0, v)] for k, v in fields.items()}
 
 
+def geometry_fields(shape, props):
+    """Bounds do not encode orientation, line bends or the outline of a shape."""
+    xf = shape.find(P+"xfrm") if shape.tag == P+"graphicFrame" else None
+    if props is not None:
+        xf = props.find(A+"xfrm")
+        preset = props.find(A+"prstGeom")
+        if preset is not None:
+            name = preset.get("prst")
+            # Default rectangles and the two straight connector names are
+            # interchangeable on resave. Connector types are compared separately.
+            if shape.tag != P+"cxnSp" and name != "rect":
+                yield "preset", name
+            guides = preset.find(A+"avLst")
+            if guides is not None and len(guides):
+                yield "adjustments", signature(guides)
+        custom = props.find(A+"custGeom")
+        if custom is not None:
+            yield "custom_geometry", signature(custom)
+    if xf is not None:
+        try:
+            angle = int(xf.get("rot", "0")) % 21600000
+        except ValueError:
+            raise ValueError("invalid shape rotation") from None
+        if angle:
+            yield "rotation", angle / 60000
+        for flag in ("flipH", "flipV"):
+            if xf.get(flag) in ("1", "true", "on"):
+                yield flag, True
+
+
 def collect(root, layer="slide", *, defaults=None, links=None):
     """Index fields by layer, object, optional table cell and paragraph."""
     result = {}
@@ -127,6 +157,7 @@ def collect(root, layer="slide", *, defaults=None, links=None):
             raise AmbiguousShapeID("invalid or duplicate shape ID in "+layer)
         props = shape.find(P+"grpSpPr" if shape.tag == P+"grpSp" else P+"spPr")
         fields = drawing_fields(props)
+        fields.update({k: [(0, v)] for k, v in geometry_fields(shape, props)})
         style = shape.find(P+"style")
         if style is not None:
             for tag, field in (("fillRef", "fill"), ("lnRef", "line"), ("fontRef", "font_ref")):
@@ -269,7 +300,11 @@ def differences(before, after, expected=None):
                     item["cell"] = cell
                 if paragraph:
                     item.update(paragraph=paragraph, offset=offset)
-                if field not in ("text", "link"):
+                if field == "adjustments":
+                    from itertools import zip_longest
+                    item["indices"] = [i for i, (a, b) in enumerate(zip_longest(
+                        old[2] if old else (), actual[2] if actual else ()), 1) if a != b]
+                elif field not in ("text", "link", "custom_geometry"):
                     item.update(before=display(old), after=display(actual))
                 if expected is not None:
                     wanted = values[2]

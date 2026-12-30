@@ -164,6 +164,39 @@ def bullet_size(value):
     return size if size is not None and 25000 <= size <= 400000 else None
 
 
+def adjustment_names(preset):
+    """Order matters to the native reader, even when a partial list passes XSD."""
+    from pptx.shapes.autoshape import AutoShapeType
+    connector = re.fullmatch(r"(?:bent|curved)Connector([3-5])", preset)
+    if connector:
+        return tuple(f"adj{i}" for i in range(1, int(connector[1])-1))
+    # ECMA-376 Part 1 presetShapeDefinitions. In python-pptx 1.0.2 foldedCorner
+    # lacks its guide and upDownArrow repeats each guide.
+    if preset == "foldedCorner":
+        return ("adj",)
+    try:
+        shape = AutoShapeType.id_from_prst(preset)
+        return tuple(dict.fromkeys(key for key, _ in AutoShapeType.default_adjustment_values(shape)))
+    except (KeyError, ValueError):
+        return ()
+
+
+def adjustment_issues(root):
+    for geom in root.iter(A+"prstGeom"):
+        props = geom.getparent()
+        if props is None or props.tag != P+"spPr" or props.getparent() is None:
+            continue
+        guides = geom.findall(A+"avLst/"+A+"gd")
+        if not guides or next(geom.iterancestors(MC+"Fallback"), None) is not None:
+            continue
+        preset = geom.get("prst", "")
+        expected = adjustment_names(preset)
+        if expected and tuple(n.get("name") for n in guides) != expected:
+            meta = props.getparent().find("./*/"+P+"cNvPr")
+            sid = unsigned(meta.get("id")) if meta is not None else None
+            yield ("incompatible shape adjustments", sid, preset, ",".join(expected))
+
+
 def slide_issues(root):
     # A compatibility choice and its fallback may deliberately reuse IDs.
     shapes = {}
@@ -178,6 +211,7 @@ def slide_issues(root):
         else:
             shapes[sid] = meta.getparent().getparent()
     yield from connector_issues(shapes)
+    yield from adjustment_issues(root)
     for size in root.iter(A+"buSzPct"):
         if bullet_size(size.get("val")) is None:
             yield ("invalid bullet percentage", size.get("val"))
@@ -325,6 +359,9 @@ class Checks:
                 yield (name, str(error))
         elif root.tag == P+"sld":
             for issue in slide_issues(root):
+                yield (name, *issue)
+        elif root.tag in {P+"sldLayout", P+"sldMaster", P+"notes", P+"notesMaster"}:
+            for issue in adjustment_issues(root):
                 yield (name, *issue)
         elif root.tag == C+"chartSpace":
             for issue in chart_issues(root):

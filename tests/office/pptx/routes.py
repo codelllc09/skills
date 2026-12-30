@@ -177,6 +177,45 @@ def geometry(tmp):
         assert page["review"] == want, (i, want, page["review"])
 
 
+def adjustments(tmp):
+    deck = Presentation()
+    cases = [
+        ("rightArrow", (), True),
+        ("rightArrow", ("adj1", "adj2"), True),
+        ("rightArrow", ("adj",), False),
+        ("rightArrow", ("adj1",), False),
+        ("rightArrow", ("adj2", "adj1"), False),
+        ("rightArrow", ("adj1", "adj1"), False),
+        ("rightArrow", ("adj1", "adj2", "adj3"), False),
+        ("roundRect", ("adj1",), False),
+        ("roundRect", ("adj",), True),
+        ("foldedCorner", ("adj",), True),
+        ("upDownArrow", ("adj1", "adj2"), True),
+        ("star5", ("adj",), False),
+        ("star5", ("adj", "hf", "vf"), True),
+        ("bentConnector4", ("adj1",), False),
+        ("bentConnector4", ("adj1", "adj2"), True),
+    ]
+    for preset, names, _ in cases:
+        page = deck.slides.add_slide(deck.slide_layouts[6])
+        if "Connector" in preset:
+            shape = page.shapes.add_connector(MSO_CONNECTOR.ELBOW, *map(Inches, (1, 1, 6, 3)))
+        else:
+            shape = page.shapes.add_shape(MSO_SHAPE.RECTANGLE, *map(Inches, (1, 1, 5, 3)))
+        geom = shape.element.find(".//"+A+"prstGeom")
+        geom.set("prst", preset)
+        guides = geom.find(A+"avLst")
+        for name in names:
+            ET.SubElement(guides, A+"gd", name=name, fmla="val 15000")
+    path = tmp/"adjustments.pptx"
+    deck.save(path)
+    result = json.loads(cli("validate_pptx", path, "--final", fails=True))
+    expected = {f"ppt/slides/slide{n}.xml" for n, (_, _, valid) in enumerate(cases, 1) if not valid}
+    assert {p for p, msg, *_ in result["issues"] if msg == "incompatible shape adjustments"} == expected
+    assert "incompatible shape adjustments" in cli("deck", path, "--slide", 4, "--check", fails=True)
+    cli("deck", path, "--slide", 2, "--check")
+
+
 def ordering(tmp, schema):
     deck = Presentation()
     page = deck.slides.add_slide(deck.slide_layouts[6])
@@ -211,4 +250,5 @@ if __name__ == "__main__":
         move(tmp, schema)
         guarded_moves(tmp, schema)
         geometry(tmp)
+        adjustments(tmp)
         ordering(tmp, schema)

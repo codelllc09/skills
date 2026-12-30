@@ -14,6 +14,7 @@ from openpyxl import Workbook, load_workbook
 from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE
 from pptx.opc.constants import CONTENT_TYPE as CT
 from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
@@ -495,6 +496,38 @@ def paragraph_styles(tmp):
                 assert "invalid bullet percentage" in cli(tool, dest, *args, fails=True)
 
 
+def shape_geometry(tmp):
+    path, changed = tmp/"arrow.pptx", tmp/"arrow-changed.pptx"
+    deck = Presentation()
+    page = deck.slides.add_slide(deck.slide_layouts[6])
+    box = page.shapes.add_shape(MSO_SHAPE.RIGHT_ARROW, *map(Inches, (1, 2, 6, 2)))
+    box.adjustments[0] = .15
+    deck.save(path)
+    part = "ppt/slides/slide1.xml"
+
+    def test(field, selector, attr, value):
+        rewrite(path, changed, part, lambda root: root.find(".//{*}sp/{*}spPr/"+selector).set(attr, value))
+        report = compare(path, changed)
+        if not field:
+            assert not report["changes"], report
+            return
+        assert report["changes"] == [[1, "formats"]], report
+        delta, = report["formats"]
+        assert delta["property"] == field and delta["shape"] == box.shape_id
+        if field == "adjustments":
+            assert delta["indices"] == [1] and "before" not in delta and "after" not in delta
+        assert "私密" not in str(report)
+
+    test("preset", "{*}prstGeom", "prst", "leftArrow")
+    test("adjustments", "{*}prstGeom/{*}avLst/{*}gd", "fmla", "val 80000")
+    test("adjustments", "{*}prstGeom/{*}avLst/{*}gd", "name", "私密")
+    test("rotation", "{*}xfrm", "rot", "1620000")
+    test("flipH", "{*}xfrm", "flipH", "1")
+    test("flipV", "{*}xfrm", "flipV", "true")
+    test(None, "{*}xfrm", "rot", "21600000")
+    test(None, "{*}xfrm", "flipH", "false")
+
+
 def ambiguous_ids(tmp):
     """An old collision blocks attribution on its own page, not an entire comparison."""
     source, bad, saved = (tmp/f"id-{name}.pptx" for name in ("ok", "bad", "saved"))
@@ -677,5 +710,6 @@ if __name__ == "__main__":
         paragraph_styles(tmp)
         notes_master(tmp)
         ambiguous_ids(tmp)
+        shape_geometry(tmp)
         object_edits(tmp/"complex")
         compatibility(tmp)
