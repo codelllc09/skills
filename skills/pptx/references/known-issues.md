@@ -13,6 +13,7 @@
 
 ## 已处理
 
+- [x] ~~[Open XML SDK #1709](https://github.com/dotnet/Open-XML-SDK/issues/1709) · 插页缺少页 ID。~~ 公开前后稿静态复检，自制同类稿原生拒开。母版和版式编号另验 CN117–118。
 - [x] ~~乙 #16315 评论 5448772434 · 箭头参数名写错。~~ CN112–113，另测缺项和错序。检出 16 份原生拒开的自制稿，另验 123 种正常形状和连线。原帖故障稿仍待验证。
 - [x] ~~[python-pptx #1134](https://github.com/scanny/python-pptx/issues/1134) · 条形图标签靠右导致拒开。~~ CN114，原附件检出新增错误，自制稿另验子图、系列和单点设置。
 - [x] ~~[PptxGenJS #1236](https://github.com/gitbrent/PptxGenJS/issues/1236) · 复制图表并重存。~~ 附件复检 CN109–110。区分原有内表错误、重号页和新增副本。未证实修复提示的原因。

@@ -273,12 +273,16 @@ def partial_content(root):
         yield dict(kind=tags[node.tag], shape=attr.get("id") if attr is not None else None)
 
 
+def index_id(value):
+    # Desktop PowerPoint accepts leading zeros and '+', but not surrounding spaces.
+    if value and value == value.strip():
+        return unsigned(value)
+
+
 def slide_id(node):
-    # IDs are unsigned integers. Different spellings can identify the same slide.
-    digits = node.get("id", "").strip().removeprefix("+").lstrip("0")
-    if re.fullmatch(r"[0-9]{1,10}", digits) and 256 <= int(digits) < 2**31:
-        return int(digits)
-    return None
+    number = index_id(node.get("id"))
+    if number is not None and 256 <= number < 2**31:
+        return number
 
 
 def slide_rows(root):
@@ -348,18 +352,69 @@ def sections(root):
     return listing, owners
 
 
+class MasterIndex:
+    """Follow listed masters and layouts. Unused relationships alone do not declare either."""
+    def __init__(self):
+        self.presentations = {}
+        self.masters = {}
+        self.layouts = set()
+
+    def scan(self, part, root):
+        if root.tag == P+"sldLayout":
+            self.layouts.add(part)
+            return
+        if root.tag == P+"presentation":
+            table, tag = self.presentations, P+"sldMasterId"
+        elif root.tag == P+"sldMaster":
+            table, tag = self.masters, P+"sldLayoutId"
+        else:
+            return
+        listing = root.find(tag+"Lst")
+        table[part] = [] if listing is None else [(e.get(RID+"id"), e.get("id")) for e in listing.findall(tag)]
+
+    def resolve(self, links):
+        issues, numbers = [], {}
+        masters, layouts = {}, {}
+
+        def bind(owner, rows, label, role, available, declared):
+            for rid, raw in rows:
+                if raw is not None:  # Both numeric IDs are optional and share one number space.
+                    num = index_id(raw)
+                    if num is None or num < 2**31:
+                        issues.append((owner, f"invalid {label} ID", raw))
+                    elif num in numbers:
+                        issues.append((owner, "duplicate master or layout ID", str(num), numbers[num]))
+                    else:
+                        numbers[num] = owner
+                kind, dest = links.get(owner, {}).get(rid, (None, None))
+                if not rid or kind != role or dest not in available or dest in declared:
+                    issues.append((owner, f"invalid {label} reference", rid))
+                else:
+                    declared[dest] = owner
+
+        for part, rows in self.presentations.items():
+            bind(part, rows, "master", "slideMaster", self.masters, masters)
+        for part in masters:
+            bind(part, self.masters[part], "layout", "slideLayout", self.layouts, layouts)
+        for layout, owner in layouts.items():
+            back = [p for kind, p in links.get(layout, {}).values() if kind == "slideMaster"]
+            if back != [owner]:
+                issues.append((layout, "invalid layout backlink", owner))
+        return layouts, issues
+
+
 class Checks:
     def __init__(self):
         self.master_refs = []
         self.slides = []
-        self.presentations = set()
+        self.index = MasterIndex()
         self.jumps = []
         self.start = 1
         self.numbers = {}
 
     def scan(self, name, root):
+        self.index.scan(name, root)
         if root.tag == P+"presentation":
-            self.presentations.add(name)
             self.start = int(root.get("firstSlideNum", "1"))
             for tag in ("sldMasterId", "notesMasterId", "handoutMasterId"):
                 self.master_refs.extend((name, e.get(RID+"id")) for e in root.findall(P+tag+"Lst/"+P+tag))
@@ -401,6 +456,8 @@ class Checks:
                                   and (n.findtext(A+"t") or "").isdecimal()}
 
     def finish(self, links):
+        layouts, issues = self.index.resolve(links)
+        yield from issues
         themes = {}
         for name, rid in self.master_refs:
             master = links.get(name, {}).get(rid, (None, None))[1]
@@ -411,7 +468,7 @@ class Checks:
                     themes[part] = master
         seen, notes = set(), set()
         indexed = set(self.slides)
-        for name in self.presentations:
+        for name in self.index.presentations:
             for rid, (role, _) in links.get(name, {}).items():
                 if role == "slide" and (name, rid) not in indexed:
                     yield (name, "unlisted slide relationship", rid)
@@ -425,8 +482,11 @@ class Checks:
             for page in [slide, *(p for k, p in rels if k == "notesSlide")]:
                 if self.numbers.get(page, set()) - {number}:
                     yield (page, "stale slide number", number)
-            if sum(k == "slideLayout" and bool(v) for k, v in rels) != 1:
+            targets = [v for k, v in rels if k == "slideLayout"]
+            if len(targets) != 1 or not targets[0]:
                 yield (slide, "expected one layout")
+            elif targets[0] not in layouts:
+                yield (slide, "layout outside slide masters", targets[0])
             for role, part in rels:
                 if role != "notesSlide":
                     continue

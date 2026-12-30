@@ -15,6 +15,7 @@ from zipfile import BadZipFile, ZipFile
 from lxml import etree as ET
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.exc import InvalidXmlError
 from pptx.opc.constants import CONTENT_TYPE as CT
 from pptx.package import Package
 from pptx.util import Inches
@@ -424,7 +425,6 @@ def main():
         print(json.dumps(dict(inches=[width, height], slides=len(deck.slides), **details),
                          ensure_ascii=False, separators=(",", ":")))
         return
-    layouts = [[layout.name for layout in master.slide_layouts] for master in deck.slide_masters]
     structural = []
     if args.check and not selected:
         from presentation_types import audit_presentation
@@ -433,6 +433,13 @@ def main():
             if (part.content_type.lower() != "image/jpeg" and part.partname.lower().endswith((".jpeg", ".jpg"))
                     and part.blob.startswith(b"\xff\xd8\xff")):
                 structural.append((part.partname.lstrip("/"), "wrong JPEG content type", part.content_type))
+    try:
+        layouts = [[layout.name for layout in master.slide_layouts] for master in deck.slide_masters]
+    except (AttributeError, InvalidXmlError, KeyError) as exc:
+        if not structural:
+            raise ValueError("invalid master or layout reference; run validate_pptx.py") from exc
+        print(json.dumps(dict(inches=[width, height], slides=len(deck.slides), layouts=None, structural=structural)))
+        raise SystemExit(1) from None
     if args.totals:
         from table_totals import load_rules, table_issues
         rules = load_rules(args.totals, numbers)

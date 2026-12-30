@@ -11,6 +11,7 @@ from pptx import Presentation
 
 from edit import cli
 from fixture import defense
+from samples import appendix_master
 
 MAIN = "ppt/presentation.xml"
 RELS = "ppt/_rels/presentation.xml.rels"
@@ -77,6 +78,62 @@ def main_types(source, tmp, schemas):
                 cli("spot", *edits, "--verify", changed)
                 cli("validate_pptx", changed, "--final")
         assert path.read_bytes() == before
+
+
+def master_bindings(tmp, schemas):
+    deck = Presentation()
+    for _ in range(2):
+        page = deck.slides.add_slide(deck.slide_layouts[6])
+    appendix_master(deck, page)
+    source = tmp/"masters.pptx"
+    deck.save(source)
+    first = "ppt/slideMasters/slideMaster1.xml"
+    second = "ppt/slideMasters/slideMaster2.xml"
+    back = "ppt/slideLayouts/_rels/slideLayout12.xml.rels"
+
+    def master(r):
+        return r.find("{*}sldMasterIdLst")[1]
+
+    def layout(r):
+        return r.find("{*}sldLayoutIdLst")[0]
+
+    def loose(root):
+        for item in root.find("{*}sldLayoutIdLst"):
+            item.attrib.pop("id")
+        # Unused relationship with no listed layout is harmless.
+        root.find("{*}sldLayoutIdLst").remove(layout(root))
+
+    ok = tmp/"optional.pptx"
+    make(source, ok, {MAIN: lambda r: master(r).attrib.pop("id"), first: loose,
+                      second: lambda r: layout(r).set("id", "+04294967295")})
+    cli("validate_pptx", ok, "--final", *schemas)
+    assert not cli("deck", ok, "--check")[0]["structural"]
+
+    cases = [
+        (MAIN, lambda r: master(r).set("id", "02147483648"), "duplicate master or layout ID"),
+        (MAIN, lambda r: master(r).set("id", "1"), "invalid master ID"),
+        (MAIN, lambda r: master(r).set(RID, r.find("{*}sldIdLst")[0].get(RID)), "invalid master reference"),
+        (MAIN, lambda r: r.find("{*}sldMasterIdLst").remove(master(r)), "layout outside slide masters"),
+        (MAIN, lambda r: r.find("{*}sldIdLst")[0].set("id", " 256"), "invalid slide ID"),
+        (second, lambda r: layout(r).set("id", "2147483648"), "duplicate master or layout ID"),
+        (second, lambda r: layout(r).set("id", "2147483649"), "duplicate master or layout ID"),
+        (second, lambda r: layout(r).set("id", "4294967296"), "invalid layout ID"),
+        (second, lambda r: layout(r).set("id", " 2147483661"), "invalid layout ID"),
+        (second, lambda r: layout(r).attrib.pop(RID), "invalid layout reference"),
+        (first, lambda r: layout(r).set(RID, r.find("{*}sldLayoutIdLst")[1].get(RID)), "invalid layout reference"),
+        (second, lambda r: r.remove(r.find("{*}sldLayoutIdLst")), "layout outside slide masters"),
+        (back, lambda r: r[0].set("Target", "../slideMasters/slideMaster1.xml"), "invalid layout backlink"),
+        (back, lambda r: r.remove(r[0]), "invalid layout backlink"),
+    ]
+    for i, (part, change, reason) in enumerate(cases):
+        bad = tmp/f"binding-{i}.pptx"
+        make(source, bad, {part: change})
+        report = json.loads(cli("validate_pptx", bad, "--final", fails=True))
+        assert reason in [item[1] for item in report["issues"]], report
+        if reason in ("invalid master reference", "invalid layout reference", "invalid layout backlink"):
+            assert reason in cli("deck", bad, "--check", fails=True)
+            result = cli("roundtrip", source, bad, fails=True)
+            assert reason in result and "Traceback" not in result, result
 
 
 def index_errors(source, tmp):
@@ -224,6 +281,7 @@ if __name__ == "__main__":
         defense(source)
         schemas = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
         main_types(source, tmp, schemas)
+        master_bindings(tmp, schemas)
         index_errors(source, tmp)
         prefixes(source, tmp, schemas)
         baseline(source, tmp)

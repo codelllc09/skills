@@ -12,7 +12,7 @@ import asset_diff
 from chart_edit import parse_range
 from deck import describe, read_deck
 from font_usage import inherited_styles, linked
-from format_checks import (A, A14, C, DGM, M, MC, P, P14, connector_info, diagram_nodes,
+from format_checks import (A, A14, C, DGM, M, MC, P, P14, MasterIndex, connector_info, diagram_nodes,
                            partial_content, sections, slide_id, slide_rows, unsigned)
 import format_diff
 from package_io import RID, parse
@@ -339,8 +339,27 @@ def page_stamp(slide, order, books):
     return result
 
 
+def check_masters(deck):
+    # Compare resolved layouts, never the raw part names or regenerated numeric IDs.
+    index, links = MasterIndex(), {}
+    for part in deck.part.package.iter_parts():
+        root = getattr(part, "_element", None)
+        if root is None or root.tag not in (P+"presentation", P+"sldMaster", P+"sldLayout"):
+            continue
+        name = part.partname.lstrip("/")
+        index.scan(name, root)
+        links[name] = {rel.rId: (rel.reltype.rsplit("/", 1)[-1],
+                                 None if rel.is_external else rel.target_part.partname.lstrip("/"))
+                       for rel in part.rels.values()}
+    _, issues = index.resolve(links)
+    if issues:
+        part, reason, *_ = issues[0]
+        raise ValueError(f"{part}: {reason}")
+
+
 def snapshot(path, *, raw_formats=False):
     deck = read_deck(path)
+    check_masters(deck)
     groups, _ = sections(deck._element)
     ids = [slide_id(s) for s in slide_rows(deck._element)]
     if None in ids or len(ids) != len(set(ids)):
