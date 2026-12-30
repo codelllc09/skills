@@ -8,6 +8,7 @@ from zipfile import BadZipFile
 from lxml import etree as ET
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
+import asset_diff
 from chart_edit import parse_range
 from deck import describe, read_deck
 from font_usage import inherited_styles, linked
@@ -233,7 +234,7 @@ def snapshot(path):
                     layout=layouts.get(slide.slide_layout.part), animations=timeline(slide.element),
                     transitions=[signature(t) for t in slide.element.findall(P+"transition")],
                     table_borders=[table_borders(t) for t in slide.element.iter(A+"tbl")],
-                    charts=[], chart_sources=[], chart_titles=[], workbooks=[], images=[])
+                    charts=[], chart_sources=[], chart_titles=[], workbooks={}, images={}, _books={}, _points={})
         if page["layout"] is None:
             review.append((n, "layout outside slide masters"))
         review.extend((n, issue) for issue in data_issues(page["objects"]))
@@ -252,13 +253,17 @@ def snapshot(path):
                 if image.part is None or image.linked:
                     review.append((n, "missing or linked image"))
                 if image.part is not None:
-                    page["images"].append(sha256(image.part.blob).digest())
+                    layer = "slide" if owner is slide else "notes"
+                    asset_diff.image_stamp(page["images"], layer, owner.part, blip, image.part)
         for shape in shapes(slide.shapes):
             if not shape.has_chart:
                 continue
             chart = shape.chart.part
             owner = sid, shape.shape_id
+            if shape.shape_id in page["_books"]:
+                review.append((n, "duplicate chart shape ID"))
             page["formats"].update(format_diff.chart_fields(chart._element, shape.shape_id))
+            page["_points"].update(asset_diff.points(chart._element, shape.shape_id))
             page["charts"].append(charts.setdefault(chart, owner))
             page["chart_sources"].append(list(chart_sources(chart)))
             page["chart_titles"].append(["".join(t.text or "" for t in title.iter(A+"t", C+"v"))
@@ -269,7 +274,8 @@ def snapshot(path):
             else:
                 if book not in books:
                     books[book] = (owner, sha256(book.blob).digest())
-                page["workbooks"].append(books[book])
+                page["workbooks"][shape.shape_id] = books[book]
+                page["_books"][shape.shape_id] = book.blob
         for item in partial_content(slide.element):
             review.append((n, item["kind"]))
         pages[n-1] = page
@@ -293,9 +299,12 @@ def compare(original, saved):
             changes.append([n, "added"])
             continue
         before, after = left[old[k]-1], right[n-1]
+        asset_diff.locate(report, n, before, after)
         for field in before:
+            if field.startswith("_"):
+                continue
             if field != "formats":
-                if before[field] != after[field]:
+                if before[field] != after[field] or field == "objects" and before["_points"] != after["_points"]:
                     changes.append([n, field])
                 continue
             for item in format_diff.differences(before[field], after[field]):

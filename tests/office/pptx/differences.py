@@ -1,5 +1,6 @@
 """Challenge an edit plan and compare two independent copies of a deck."""
 from copy import deepcopy
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from lxml import etree as ET
+from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.opc.constants import CONTENT_TYPE as CT
@@ -16,6 +18,7 @@ from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
 
 from edit import SCRIPTS, batch, cli
+from charts import replace_book, rewrite_part
 from fixture import defense
 from samples import MC, P, P14, structured
 from templates import fixed
@@ -279,6 +282,62 @@ def charts(tmp):
         ("chart/plotArea/barChart/ser", "fill", "931413"), ("txPr", "size", 22)}
 
 
+def assets(tmp):
+    src, saved = tmp/"data.pptx", tmp/"wrong-cache.pptx"
+    defense(src)
+    original = src.read_bytes()
+
+    def cache(root):
+        points = root.findall(".//{*}ser/{*}val/{*}numRef/{*}numCache/{*}pt/{*}v")
+        assert points[-1].text == "85"
+        points[-1].text = "92.5"
+
+    rewrite(src, saved, "ppt/charts/chart1.xml", cache)
+    report = compare(src, saved)
+    assert report["changes"] == [[2, "objects"]]
+    assert report["locations"] == [dict(slide=2, shape=4, kind="cache", series=1, plot=1, field="val", point=3)]
+    assert "92.5" not in str(report) and "平均分" not in str(report)
+    sheet = "xl/worksheets/sheet1.xml"
+    data = tmp/"wrong-book.pptx"
+    replace_book(saved, data, lambda blob: rewrite_part(blob, sheet, lambda b: b.replace(b">85<", b">92.5<")))
+    both = compare(src, data)
+    assert both["changes"] == [[2, "objects"], [2, "workbooks"]]
+    assert dict(slide=2, shape=4, kind="workbook", part=sheet, cell="B4") in both["locations"]
+    assert report["locations"][0] in both["locations"]
+    assert "92.5" not in str(both) and "样本" not in str(both)
+    for stem, transform in (("repacked", repack), ("unreadable", lambda b: b"not an xlsx")):
+        altered = tmp/(stem+".pptx")
+        replace_book(src, altered, transform)
+        result = compare(src, altered)
+        assert result["changes"] == [[2, "workbooks"]]
+        assert result["locations"] == [dict(slide=2, shape=4, kind="workbook", reason=stem)]
+    assert src.read_bytes() == original
+
+    def pictures(path, color):
+        d = Presentation()
+        slide = d.slides.add_slide(d.slide_layouts[6])
+        group = slide.shapes.add_group_shape()
+        for i, shade in enumerate(("gray", color)):
+            stream = BytesIO()
+            Image.new("RGB", (60, 40), shade).save(stream, format="PNG")
+            group.shapes.add_picture(stream, *map(Inches, [1+i*3, 1, 2, 1]))
+        d.save(path)
+    pics, swapped = tmp/"images.pptx", tmp/"image-change.pptx"
+    pictures(pics, "#229988")
+    pictures(swapped, "#338811")
+    images = compare(pics, swapped)
+    assert images["changes"] == [[1, "images"]], images
+    assert images["locations"] == [dict(slide=1, shape=4, kind="image", layer="slide", index=1)]
+
+
+def repack(blob):
+    buffer = BytesIO()
+    with ZipFile(BytesIO(blob)) as before, ZipFile(buffer, "w") as after:
+        for name in reversed(before.namelist()):
+            after.writestr(name, before.read(name))
+    return buffer.getvalue()
+
+
 def limit(tmp):
     src, saved, extra = tmp/"long.pptx", tmp/"large.pptx", tmp/"more.pptx"
     d = Presentation()
@@ -358,6 +417,7 @@ if __name__ == "__main__":
         styles(tmp)
         boundaries(tmp)
         charts(tmp)
+        assets(tmp)
         limit(tmp)
         templates(tmp)
         compatibility(tmp)

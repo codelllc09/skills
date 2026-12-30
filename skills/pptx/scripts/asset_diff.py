@@ -1,0 +1,133 @@
+"""Locate media and chart changes without returning labels, values or links."""
+from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+from io import BytesIO
+import re
+from zipfile import BadZipFile, ZipFile
+
+from lxml import etree as ET
+
+from format_checks import C, P, unsigned
+from format_diff import SHAPES, record
+from package_io import RID, parse
+
+X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def image_stamp(images, layer, part, blip, primary):
+    parent = next(blip.iterancestors(*SHAPES), None)
+    node = parent.find("./*/"+P+"cNvPr") if parent is not None else None
+    owner = layer, unsigned(node.get("id")) if node is not None else None
+    # A vector original and its raster fallback are independently editable.
+    stamps = [sha256(primary.blob).digest()]
+    rel = part.rels.get(blip.get(RID+"embed"))
+    if (rel is not None and not rel.is_external and rel.reltype.endswith("/image")
+            and rel.target_part != primary):
+        stamps.append(sha256(rel.target_part.blob).digest())
+    images.setdefault(owner, []).append(stamps)
+
+
+def points(root, shape):
+    result = {}
+    area = root.find(".//"+C+"plotArea")
+    plots = (g for g in area if g.find(C+"ser") is not None)
+    for plot, group in enumerate(plots, 1):
+        for series, row in enumerate(group.findall(C+"ser"), 1):
+            for field in ("cat", "val", "xVal", "yVal", "bubbleSize"):
+                for pt in row.iterfind(C+field+"//"+C+"pt"):
+                    index = unsigned(pt.get("idx"))
+                    if index is None:
+                        continue
+                    value = pt.findtext(C+"v", "")
+                    if pt.getparent().tag in (C+"numCache", C+"numLit"):
+                        try:
+                            number = Decimal(value)
+                            if number.is_finite():
+                                value = number
+                        except InvalidOperation:
+                            pass
+                    result.setdefault((shape, plot, series, field, index+1), []).append(value)
+    return result
+
+
+def stamp(node):
+    return node.tag, sorted(node.items()), node.text, [stamp(c) for c in node]
+
+
+def cells(data, strings):
+    result = {}
+    for node in parse(data).iterfind(X+"sheetData/"+X+"row/"+X+"c"):
+        ref = node.get("r", "")
+        if re.fullmatch("[A-Z]{1,3}[1-9][0-9]{0,6}", ref):
+            index = unsigned(node.findtext(X+"v")) if node.get("t") == "s" else None
+            text = strings[index] if index is not None and index < len(strings) else None
+            result.setdefault(ref, []).append((stamp(node), text))
+    return result
+
+
+def changed(left, right):
+    for key, item in left.items():
+        if key not in right or item != right[key]:
+            yield key
+    for key in right:
+        if key not in left:
+            yield key
+
+
+def book_changes(a, b):
+    """Open changed books only. Equal member bytes still leave a container change."""
+    try:
+        with ZipFile(BytesIO(a)) as left, ZipFile(BytesIO(b)) as right:
+            names = []
+            for book in (left, right):
+                parts = [i.filename for i in book.infolist() if not i.is_dir()]
+                names.append(set(parts))
+                if len(names[-1]) != len(parts):
+                    yield dict(reason="duplicate parts")
+                    return
+            sst = "xl/sharedStrings.xml"
+            strings = [book.read(sst) if sst in ns else None for book, ns in zip((left, right), names)]
+            changed_strings = strings[0] != strings[1]
+            tables = [[stamp(item) for item in parse(data).findall(X+"si")] if data and changed_strings else []
+                      for data in strings]
+            found = False
+            for name in sorted(names[0] | names[1]):
+                x = left.read(name) if name in names[0] else None
+                y = right.read(name) if name in names[1] else None
+                if x and y and (x != y or changed_strings) and re.fullmatch(r"xl/worksheets/sheet[0-9]+\.xml", name):
+                    specific = False
+                    for address in changed(cells(x, tables[0]), cells(y, tables[1])):
+                        specific = found = True
+                        yield dict(part=name, cell=address)
+                    if specific:
+                        continue
+                if x == y:
+                    continue
+                found = True
+                public = re.fullmatch(r"xl/(?:worksheets/sheet\d+|tables/table\d+|workbook|styles|sharedStrings)\.xml", name)
+                yield dict(part=name if public else "other", reason="added" if x is None else
+                           "removed" if y is None else "changed")
+            if not found:
+                yield dict(reason="repacked")
+    except (BadZipFile, KeyError, OSError, ValueError, RuntimeError, ET.LxmlError):
+        yield dict(reason="unreadable")
+
+
+def locate(report, slide, before, after):
+    def add(**what):
+        record(report, "locations", slide, what)
+
+    for owner in changed(before["images"], after["images"]):
+        a, b = (page["images"].get(owner, []) for page in (before, after))
+        for i in range(max(len(a), len(b))):
+            if i >= min(len(a), len(b)) or a[i] != b[i]:
+                add(kind="image", layer=owner[0], shape=owner[1], index=i+1)
+    for shape, plot, series, field, point in changed(before["_points"], after["_points"]):
+        add(kind="cache", shape=shape, plot=plot, series=series, field=field, point=point)
+    for shape in changed(before["workbooks"], after["workbooks"]):
+        left, right = (page["_books"].get(shape) for page in (before, after))
+        if left is None or right is None or left == right:
+            add(kind="workbook", shape=shape, reason="binding")
+        else:
+            for item in book_changes(left, right):
+                add(kind="workbook", shape=shape, **item)

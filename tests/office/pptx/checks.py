@@ -148,6 +148,8 @@ def resave_check(source, folder):
     cli("deck", saved, "--check")
     report = json.loads(cli("roundtrip", source, saved, fails=True))
     assert report["changes"] == [[2, "workbooks"]], report
+    assert dict(slide=2, shape=4, kind="workbook", part="xl/worksheets/sheet2.xml",
+                cell="A1") in report["locations"], report
 
 
 def equal_columns(source, folder):

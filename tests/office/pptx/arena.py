@@ -134,7 +134,7 @@ def check(number, source, result, reference):
             return [(s["slide"], s["review"]) for s in map(json.loads, rows.splitlines()) if "slide" in s]
         assert review(result) == review(source)
         schemas = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
-        cli("validate", result, "--original", source, *schemas)
+        cli("validate_pptx", result, "--original", source, *schemas)
 
 
 if __name__ == "__main__":

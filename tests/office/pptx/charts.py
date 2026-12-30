@@ -206,6 +206,29 @@ def variant(source, dest, mutate):
             new.writestr(item, data)
 
 
+def cache_cases(tmp):
+    # The second plot's category names are not exposed by the first plot.
+    for kind, field, plot, series in (("combo", "cat", 2, 1), ("bar", "val", 1, 2), ("bubble", "bubbleSize", 1, 1)):
+        def alter(tree):
+            point = tree.findall(".//"+C+"ser/"+C+field)[-1].findall(".//"+C+"pt/"+C+"v")[-1]
+            point.text = "新类别" if field == "cat" else "93.25"
+        source, dest = tmp/(kind+".pptx"), tmp/(kind+"-cache.pptx")
+        variant(source, dest, alter)
+        result = json.loads(cli("roundtrip", source, dest, fails=True))
+        assert result["changes"] == [[1, "objects"]]
+        assert result["locations"] == [dict(slide=1, shape=3, kind="cache", plot=plot, series=series,
+                                             field=field, point=4)]
+        assert "新类别" not in str(result) and "93.25" not in str(result)
+    source, dest = tmp/"bar.pptx", tmp/"shared.pptx"
+    replace_book(source, dest, lambda blob: rewrite_part(blob, "xl/sharedStrings.xml",
+                 lambda b: b.replace("四月".encode(), "五月".encode())))
+    shared = json.loads(cli("roundtrip", source, dest, fails=True))
+    assert shared["changes"] == [[1, "workbooks"]]
+    assert dict(slide=1, shape=3, kind="workbook", part="xl/worksheets/sheet1.xml",
+                cell="A5") in shared["locations"], shared
+    assert "五月" not in str(shared)
+
+
 def check_extensions(tmp, schemas):
     # Recreate the empty label extension observed in native resaves, alongside
     # a populated extension with the same URI that must stay untouched.
@@ -254,6 +277,7 @@ if __name__ == "__main__":
         schemas = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
         table_cases(tmp, schemas)
         real_table(tmp, schemas)
+        cache_cases(tmp)
         for kind in KINDS:
             check_chart(tmp/(kind+".pptx"), schemas)
         bad = tmp/"axis.pptx"

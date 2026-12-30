@@ -61,7 +61,8 @@ with open("draft.pptx", "xb") as output:
 - `verified` 表示符合计划。按修改要求重算目标部件，容许同样式文字拆并。其余部件只比 ZIP 目录中的大小和 CRC，限可信文件。
 - `details` 标出符合 `expected`、漏改 `missing`、值不对 `wrong` 和额外修改 `unexpected`。不回显正文或网址。核对失败时看 `mismatched_parts` 和计划外的 `other_parts`。按 `review_slides` 复查指定页，出现 `review_deck` 则查整稿。
 - 经其他编辑器重存可能改写大量部件。比较同源两版用 `"${py[@]}" "$S/scripts/roundtrip.py" input.pptx revised.pptx`。支持 POTX 原稿。按页 ID 配对，`moves` 列原页码和新页码，删除按原页码，其余按新页码。重建 ID 的文稿需人工配对。空模板、未用版式另用 `deck.py --template` 核对。
-- `formats` 核对字体、字号、字色、填充等声明，覆盖组内文字、表格、图表、备注及可见的母版和版式固定对象。`theme` 提示主题色或字体变化。实际显示仍看预览。段落、表格行列和固定对象序号 `ordinal` 从 1 起，字符偏移 `offset` 从 0 起。两种比对各显示前 50 条明细，超出时优先保留异常，`omitted` 为省略条数。
+- `locations` 定位页内和备注图片、图表缓存及内嵌 XLSX。图表按对象、子图、系列、字段和点编号，均从 1 起。工作簿按内部路径和单元格定位，含共享字符串引用。重打包 `repacked` 表示各文件内容未变，`binding` 表示绑定变化，`unreadable` 需另查。定位不回显数值或标签，不推算公式。
+- `formats` 核对字体、字号、字色、填充等声明，覆盖组内文字、表格、图表、备注及可见的母版和版式固定对象。`theme` 提示主题色或字体变化。实际显示仍看预览。段落、表格行列和固定对象序号 `ordinal` 从 1 起，字符偏移 `offset` 从 0 起。每类明细最多 50 条，局部核对优先保留异常，`omitted` 为省略总数。
 
 ## 字体检查
 
