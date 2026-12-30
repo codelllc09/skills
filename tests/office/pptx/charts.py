@@ -398,6 +398,61 @@ def label_positions(tmp):
             assert "invalid label position" in cli("deck", dest, "--check", "--slide", 1, fails=True)
 
 
+def label_overrides(tmp):
+    """A missing display flag differs from an explicit zero, even on one point."""
+    source = tmp/"default.pptx"
+
+    def sample(mode, point=False):
+        def change(root):
+            group = root.find(".//"+C+"barChart")
+            series = group.find(C+"ser/"+C+"dLbls")
+            common = group.find(C+"dLbls")
+            if mode == "shadow":
+                common.find(C+"showLegendKey").addprevious(ET.Element(C+"dLblPos", val="inEnd"))
+                return
+            if mode == "plot":
+                series.getparent().remove(series)
+                return
+            labels = series
+            if point:
+                labels = ET.Element(C+"dLbl")
+                series.insert(0, labels)
+                ET.SubElement(labels, C+"idx", val="0")
+                for item in common:
+                    if item.tag.startswith(C+"show") and item.tag != C+"showLeaderLines":
+                        labels.append(deepcopy(item))
+            for node in list(labels):
+                if node.tag.startswith(C+"show") and node.tag not in (C+"showVal", C+"showLeaderLines"):
+                    if mode == "all":
+                        node.set("val", "1")
+                    elif mode == "implicit":
+                        labels.remove(node)
+
+        path = tmp/f"{mode}-{point}.pptx"
+        variant(source, path, change)
+        return path
+
+    for point in (False, True):
+        base = sample("one", True) if point else sample("plot")
+        implicit, explicit = sample("implicit", point), sample("all", point)
+        diff = json.loads(cli("roundtrip", base, implicit, fails=True))
+        assert diff["changes"] == [[1, "chart_labels"]], diff
+        assert {v["point"] for v in diff["locations"]} == {1 if point else None}
+        assert {v["field"] for v in diff["locations"]} == {
+            "showLegendKey", "showCatName", "showSerName", "showPercent", "showBubbleSize"}
+        same, = cli("roundtrip", implicit, explicit)
+        assert not same["changes"] and same["chart_rewrites"] == [1]
+        raw = json.loads(cli("roundtrip", implicit, explicit, "--raw-formats", fails=True))
+        assert raw["changes"] == [[1, "chart_labels"]] and len(raw["locations"]) == 5
+
+    covered = sample("shadow")
+    same, = cli("roundtrip", source, covered)
+    assert not same["changes"] and same["chart_rewrites"] == [1]
+    raw = json.loads(cli("roundtrip", source, covered, "--raw-formats", fails=True))
+    item, = raw["locations"]
+    assert item["series"] is None and item["field"] == "position"
+
+
 def native_styles(tmp):
     """Model a native redistribution of defaults, then introduce one real change."""
     def rewrite(root):
@@ -424,7 +479,11 @@ def native_styles(tmp):
         report, = cli("roundtrip", src, copy)
         assert report["chart_rewrites"] == [1] and not report["changes"]
         raw = json.loads(cli("roundtrip", src, copy, "--raw-formats", fails=True))
-        assert raw["changes"] == [[1, "formats"]]
+        expected = [[1, "formats"]]
+        if kind == "bubble":
+            expected.append([1, "chart_labels"])  # original plot block was copied to the series
+            assert all(i["series"] == 1 for i in raw["locations"])
+        assert raw["changes"] == expected
 
     def alter(path, attr, value):
         def apply(root):
@@ -512,6 +571,7 @@ if __name__ == "__main__":
         real_table(tmp, schemas)
         cache_cases(tmp)
         label_positions(tmp)
+        label_overrides(tmp)
         native_styles(tmp)
         for kind in KINDS:
             check_chart(tmp/(kind+".pptx"), schemas)

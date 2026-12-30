@@ -382,7 +382,7 @@ def snapshot(path, *, raw_formats=False):
                     transitions=[signature(t) for t in slide.element.findall(P+"transition")],
                     table_borders=[table_borders(t) for t in slide.element.iter(A+"tbl")], table_grid={},
                     charts=[], chart_sources=[], chart_titles=[], workbooks={}, images={}, _books={}, _points={},
-                    chart_labels={}, object_parts={}, _diagram_nodes={}, _declared_charts={})
+                    chart_labels={}, object_parts={}, _diagram_nodes={}, _declared_charts={}, _declared_labels={})
         if page["layout"] is None:
             review.append((n, "layout outside slide masters"))
         review.extend((n, issue) for issue in data_issues(page["objects"]))
@@ -418,7 +418,9 @@ def snapshot(path, *, raw_formats=False):
                 page["_declared_charts"].update(fields)
                 fields = format_diff.effective_chart_fields(chart._element, shape.shape_id, fields)
             page["formats"].update(fields)
-            page["chart_labels"].update(asset_diff.labels(chart._element, shape.shape_id))
+            active, declared = asset_diff.labels(chart._element, shape.shape_id)
+            page["chart_labels"].update(declared if raw_formats else active)
+            page["_declared_labels"].update(declared)
             page["_points"].update(asset_diff.points(chart._element, shape.shape_id))
             page["charts"].append(charts.setdefault(chart, owner))
             page["chart_sources"].append(list(chart_sources(chart)))
@@ -477,7 +479,9 @@ def compare(original, saved, *, raw_formats=False):
                 if not changes or changes[-1] != [n, field]:
                     changes.append([n, field])
                 format_diff.record(report, "formats", n, item)
-            if not chart_change and before["_declared_charts"] != after["_declared_charts"]:
+            if (not chart_change and before["chart_labels"] == after["chart_labels"]
+                    and (before["_declared_charts"] != after["_declared_charts"]
+                         or before["_declared_labels"] != after["_declared_labels"])):
                 report.setdefault("chart_rewrites", []).append(n)
     previous = {(new[left[n-1]["id"]], issue) for n, issue in notes_a if left[n-1]["id"] in new}
     current = set(notes_b)

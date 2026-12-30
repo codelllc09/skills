@@ -41,16 +41,19 @@ def positions(group):
 
 
 LABEL_CONTENT = ("showLegendKey", "showVal", "showCatName", "showSerName", "showPercent", "showBubbleSize")
+LABEL_FLAGS = {C+k for k in (*LABEL_CONTENT, "delete", "showLeaderLines")}
 
 
-def label_content(labels):
+def label_switches(labels):
+    return {item.tag[len(C):]: item.get("val", "1") in ("1", "true", "on")
+            for item in labels if item.tag in LABEL_FLAGS}
+
+
+def label_content(switches):
     """An omitted display switch in a label block is on in desktop PowerPoint."""
-    def enabled(name, default):
-        node = labels.find(C+name)
-        return default if node is None else node.get("val", "1") in ("1", "true", "on")
-    if enabled("delete", False):
+    if switches.get("delete"):
         return set()
-    return {field for field in LABEL_CONTENT if enabled(field, True)}
+    return {field for field in LABEL_CONTENT if switches.get(field, True)}
 
 
 def label_positions(group):
@@ -58,7 +61,7 @@ def label_positions(group):
     # Native readers check explicit series positions even on hidden labels.
     yield from group.iterfind(C+"ser//"+C+"dLblPos")
     common = group.find(C+"dLbls")
-    if (common is not None and label_content(common)
+    if (common is not None and label_content(label_switches(common))
             and any(row.find(C+"dLbls") is None for row in group.findall(C+"ser"))):
         yield from common.iter(C+"dLblPos")
 

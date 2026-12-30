@@ -7,7 +7,7 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 
-from format_checks import A, C, P, unsigned
+from format_checks import A, C, P, LABEL_CONTENT, label_content, label_switches, unsigned
 from format_diff import SHAPES, record
 from package_io import RID, parse
 from table_totals import flatten
@@ -73,12 +73,9 @@ def points(root, shape):
 
 
 def label_settings(node):
-    result = {}
+    result = label_switches(node)
     for item in node:
-        if item.tag in (C+"delete", C+"showVal", C+"showCatName", C+"showSerName", C+"showLegendKey",
-                        C+"showPercent", C+"showBubbleSize", C+"showLeaderLines"):
-            result[item.tag[len(C):]] = item.get("val", "1") in ("1", "true", "on")
-        elif item.tag == C+"numFmt":
+        if item.tag == C+"numFmt":
             result["numFmt"] = item.get("formatCode"), item.get("sourceLinked")
         elif item.tag == C+"dLblPos":
             result["position"] = item.get("val")
@@ -89,31 +86,60 @@ def label_settings(node):
     return result
 
 
-def labels(root, shape):
-    """A native save can move plot-wide settings to every series."""
-    result = {}
-    for plot, series, group, row in series_rows(root):
-        defaults, overrides = {}, {}
-        for owner in (group, row):
-            block = owner.find(C+"dLbls")
-            if block is None:
-                continue
-            defaults.update(label_settings(block))
-            for label in block.findall(C+"dLbl"):
-                idx = label.find(C+"idx")
-                index = unsigned(idx.get("val")) if idx is not None else None
-                if index is not None:
-                    overrides.setdefault(index+1, {}).update(label_settings(label))
-        # Desktop saves make disabled switches explicit. Resolve series and
-        # point overrides before omitting them, so an explicit off still wins.
-        for field, value in defaults.items():
-            if value is not False:
-                result[shape, plot, series, None, field] = value
-        for index, settings in overrides.items():
-            for field, value in settings.items():
-                if defaults.get(field, False) != value:
-                    result[shape, plot, series, index, field] = value
+def label_block(owner, key, declared):
+    block = owner.find(C+"dLbls")
+    if block is None:
+        return {}
+    rows = {None: label_settings(block)}
+    for point in block.findall(C+"dLbl"):
+        idx = point.find(C+"idx")
+        index = unsigned(idx.get("val")) if idx is not None else None
+        if index is not None:
+            rows[index+1] = label_settings(point)
+    for index, fields in rows.items():
+        for field, value in (fields or {"block": True}).items():
+            declared[(*key, index, field)] = value
+    return rows
+
+
+def active_label(group, settings, *, point=False):
+    """Explicit points have their own content flags. Formatting can be inherited."""
+    enabled = label_content(settings)
+    result = {k: v for k, v in settings.items() if k not in ("delete", "showLeaderLines")}
+    for key in LABEL_CONTENT:
+        result[key] = key in enabled
+    if not enabled and "text" not in result:
+        result.pop("position", None)
+        return result
+    if not point and group.tag == C+"barChart" and group.find(C+'grouping[@val="clustered"]') is not None:
+        result.setdefault("position", "outEnd")
+    # Desktop strips this switch on automatically placed labels in these plots.
+    if settings.get("showLeaderLines") and (group.tag not in (C+"barChart", C+"lineChart", C+"radarChart")
+            or group.find(".//"+C+"manualLayout") is not None or group.find(".//"+C+"leaderLines") is not None):
+        result["showLeaderLines"] = True
     return result
+
+
+def labels(root, shape):
+    """Keep the declared scope for raw comparison, including fully shadowed settings."""
+    result, declared, common = {}, {}, {}
+    for plot, series, group, row in series_rows(root):
+        if series == 1:
+            common = label_block(group, (shape, plot, None), declared)
+            if common and not label_content(common[None]) and not any("text" in v for v in common.values()):
+                common = {}
+        # A series block replaces the whole plot block, including its points.
+        block = label_block(row, (shape, plot, series), declared) or common
+        if not block:
+            continue
+        defaults = active_label(group, block[None])
+        for index, fields in block.items():
+            inherited = {} if index is None else defaults
+            values = defaults if index is None else active_label(group, fields, point=True)
+            for field, value in values.items():
+                if inherited.get(field, False) != value:
+                    result[shape, plot, series, index, field] = value
+    return result, declared
 
 
 def stamp(node):
