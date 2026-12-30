@@ -12,6 +12,8 @@
 
 ## 已处理
 
+- [x] ~~[PptxGenJS #1236](https://github.com/gitbrent/PptxGenJS/issues/1236) · 复制图表并重存。~~ 附件复检 CN109–110。区分原有内表错误、重号页和新增副本。未证实修复提示的原因。
+- [x] ~~[python-pptx #972](https://github.com/scanny/python-pptx/issues/972) · 高位页 ID 导致加页失败。~~ 1.0.2 原附件连加 6 页成功，CN111。
 - [x] ~~乙 #59355 · 分式、下标失真。~~ CN101、107，按需复用同稿 PowerPoint 原图，拒绝旧图。仅用 LibreOffice 时限制仍在，保留提示。
 - [x] ~~甲 #2076、PR #2096 · 中日韩窄栏断行。~~ CN86、97，文本框和表格继承语言，原生 36 个窄栏对照。
 - [x] ~~甲 PR #2248 · 项目符号百分比。~~ CN98，兼容[整数](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.bulletsizepercentage)和百分比，预览在副本转换。原生重存整数仍按所选 XSD 报告。

@@ -307,6 +307,21 @@ def empty_template(tmp, schema):
     assert json.loads(cli("roundtrip", draft, changed, fails=True))["changes"] == [[1, "inherited"]]
 
 
+def append_near_limit(tmp, schema):
+    deck = Presentation()
+    layout = deck.slide_layouts[6]
+    deck.slides.add_slide(layout)
+    deck._element.sldIdLst[0].set("id", "2147483644")
+    part = str(layout.part.partname).lstrip("/")
+    for _ in range(6):
+        append_slide(deck, part)
+    saved = tmp/"near-limit.pptx"
+    deck.save(saved)
+    ids = [s.slide_id for s in Presentation(saved).slides]
+    assert ids[0] == 2147483644 and len(set(ids)) == 7 and all(256 <= i < 2**31 for i in ids)
+    cli("validate", saved, "--final", *schema)
+
+
 def append_section(tmp, schema):
     sections(tmp)
     source, saved = tmp/"sections.pptx", tmp/"appended.pptx"
@@ -345,4 +360,5 @@ if __name__ == "__main__":
         linked(tmp, schema)
         reference(tmp)
         empty_template(tmp, schema)
+        append_near_limit(tmp, schema)
         append_section(tmp, schema)

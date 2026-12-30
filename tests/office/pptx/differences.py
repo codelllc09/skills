@@ -495,6 +495,39 @@ def paragraph_styles(tmp):
                 assert "invalid bullet percentage" in cli(tool, dest, *args, fails=True)
 
 
+def ambiguous_ids(tmp):
+    """An old collision blocks attribution on its own page, not an entire comparison."""
+    source, bad, saved = (tmp/f"id-{name}.pptx" for name in ("ok", "bad", "saved"))
+    defense(source)
+
+    def duplicate(root):
+        props = root.findall(".//"+P+"cNvPr")
+        props[2].set("id", props[1].get("id"))
+
+    rewrite(source, bad, "ppt/slides/slide2.xml", duplicate)
+    cli("spot", bad, "--slide", 3, "--shape", 2, "--size", 36, "-o", saved)
+    result = json.loads(cli("roundtrip", bad, saved, fails=True))
+    assert result["changes"] == [[3, "formats"]] and result["page_only"] == [2], result
+    assert result["review_delta"]["both"] == 1 and result["workbooks"] == [1, 1]
+    assert compare(bad, source)["changes"] == [[2, "shape_ids"]]
+    assert compare(source, bad)["review_delta"]["only_after"] == [(2, "invalid or duplicate shape ID in slide")]
+    rewrite(bad, saved, "ppt/slides/slide2.xml",
+            lambda r: setattr(r.find(".//"+qn("a:t")), "text", "私密"))
+    result = compare(bad, saved)
+    assert result["changes"] == [[2, "page_parts"]] and "私密" not in str(result)
+    # A repeated slide ID cannot be made unambiguous by falling back to whole pages.
+    def conflict(root):
+        ids = root.find(P+"sldIdLst")
+        ids[1].set("id", ids[0].get("id"))
+
+    rewrite(bad, saved, "ppt/presentation.xml", conflict)
+    assert "duplicate slide ID" in cli("roundtrip", bad, saved, fails=True)
+    changed = tmp/"id-data.pptx"
+    replace_book(bad, changed, lambda data: rewrite_part(data, "xl/worksheets/sheet1.xml",
+                                                        lambda b: b.replace(b">85<", b">81<")))
+    assert compare(bad, changed)["changes"] == [[2, "page_parts"]]
+
+
 def notes_master(tmp):
     src, dst = tmp/"notes-master.pptx", tmp/"notes-copy.pptx"
     deck = Presentation()
@@ -643,5 +676,6 @@ if __name__ == "__main__":
         templates(tmp)
         paragraph_styles(tmp)
         notes_master(tmp)
+        ambiguous_ids(tmp)
         object_edits(tmp/"complex")
         compatibility(tmp)

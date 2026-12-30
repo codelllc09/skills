@@ -7,6 +7,10 @@ FILLS = tuple(A+k for k in ("noFill", "solidFill", "gradFill", "pattFill", "blip
 SHAPES = tuple(P+k for k in ("sp", "pic", "cxnSp", "grpSp", "graphicFrame"))
 
 
+class AmbiguousShapeID(ValueError):
+    """Object-level comparisons must stop if a shape key could be overwritten."""
+
+
 def signature(node):
     # Picture bytes and links are checked separately, regardless of relationship IDs.
     return (node.tag, tuple(sorted((k, v) for k, v in node.items() if not k.startswith(RID))),
@@ -120,7 +124,7 @@ def collect(root, layer="slide", *, defaults=None, links=None):
         sid = index if shared else unsigned(meta.get("id"))
         key = layer, sid
         if sid is None or key+((), 0) in result:
-            raise ValueError("invalid or duplicate shape ID in "+layer)
+            raise AmbiguousShapeID("invalid or duplicate shape ID in "+layer)
         props = shape.find(P+"grpSpPr" if shape.tag == P+"grpSp" else P+"spPr")
         fields = drawing_fields(props)
         style = shape.find(P+"style")

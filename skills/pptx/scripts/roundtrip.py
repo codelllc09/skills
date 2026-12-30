@@ -312,6 +312,33 @@ def theme(slide, cache):
     return result
 
 
+def page_stamp(slide, order, books):
+    """On ambiguous pages compare reachable parts, never pairing individual objects."""
+    parts = [slide.part]
+    ids = {slide.part: 0}
+    result = []
+    for part in parts:
+        edges = []
+        for rid, rel in sorted(part.rels.items()):
+            if rel.is_external:
+                target = ("external", rel.target_ref)
+            elif rel.target_part in order:
+                target = ("slide", order[rel.target_part])
+            elif part is not slide.part and rel.reltype.endswith("/slideLayout"):
+                continue  # A master points back to every layout, including unused ones.
+            else:
+                other = rel.target_part
+                if other not in ids:
+                    ids[other] = len(parts)
+                    parts.append(other)
+                if rel.reltype.endswith("/package") and other.partname.lower().endswith(".xlsx"):
+                    books.add(other)
+                target = ("part", ids[other])
+            edges.append((rid, rel.reltype, target))
+        result.append((part.content_type, sha256(part.blob).digest(), edges))
+    return result
+
+
 def snapshot(path, *, raw_formats=False):
     deck = read_deck(path)
     groups, _ = sections(deck._element)
@@ -329,6 +356,7 @@ def snapshot(path, *, raw_formats=False):
     # Native saves may rename parts. Track sharing by first use, not by file name.
     pages, review = [None] * len(ids), []
     charts, books, notes_parts, layers = {}, {}, {}, {}
+    page_books = set()
     formats, themes, payloads = {}, {}, {}
     slides = list(zip(ids, deck.slides, strict=True))
     order = {s.part: sid for sid, s in slides}
@@ -338,9 +366,15 @@ def snapshot(path, *, raw_formats=False):
                for j, layout in enumerate(master.slide_layouts)}
     # Give shared parts stable owners even when the presentation order changes.
     for n, (sid, slide) in sorted(enumerate(slides, 1), key=lambda pair: pair[1][0]):
+        try:
+            fields = formatting(slide, formats)
+        except format_diff.AmbiguousShapeID as error:
+            review.append((n, str(error)))
+            pages[n-1] = dict(id=sid, _parts=page_stamp(slide, order, page_books))
+            continue
         page = dict(id=sid, hidden=slide.element.get("show") in ("false", "0", "off"),
                     objects=[describe(s, connectors=False) for s in slide.shapes], notes=None,
-                    formats=formatting(slide, formats), theme=theme(slide, themes),
+                    formats=fields, theme=theme(slide, themes),
                     inherited=list(inherited(slide, layers, order, n, review)),
                     connectors=[(s.shape_id, connector_info(s.element))
                                 for s in shapes(slide.shapes) if s.element.tag == P+"cxnSp"],
@@ -402,7 +436,7 @@ def snapshot(path, *, raw_formats=False):
             review.append((n, item["kind"]))
         pages[n-1] = page
     info["slides"] = len(pages)
-    return info, pages, review, len(books)
+    return info, pages, review, len(books.keys() | page_books)
 
 
 def compare(original, saved, *, raw_formats=False):
@@ -422,6 +456,13 @@ def compare(original, saved, *, raw_formats=False):
             changes.append([n, "added"])
             continue
         before, after = left[old[k]-1], right[n-1]
+        if "_parts" in before or "_parts" in after:
+            report.setdefault("page_only", []).append(n)
+            if "_parts" not in before or "_parts" not in after:
+                changes.append([n, "shape_ids"])
+            elif before["_parts"] != after["_parts"]:
+                changes.append([n, "page_parts"])
+            continue
         asset_diff.locate(report, n, before, after, raw_formats=raw_formats)
         for field in before:
             if field.startswith("_"):
