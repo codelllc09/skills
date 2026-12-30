@@ -495,6 +495,55 @@ def paragraph_styles(tmp):
                 assert "invalid bullet percentage" in cli(tool, dest, *args, fails=True)
 
 
+def notes_master(tmp):
+    src, dst = tmp/"notes-master.pptx", tmp/"notes-copy.pptx"
+    deck = Presentation()
+    for _ in range(3):
+        deck.slides.add_slide(deck.slide_layouts[6]).notes_slide.notes_text_frame.text = "私密"
+    deck.save(src)
+    part = "ppt/notesMasters/notesMaster1.xml"
+
+    def erase(root):
+        for shape in root.findall(".//"+P+"sp"):
+            shape.getparent().remove(shape)
+
+    rewrite(src, dst, part, erase)
+    delta = compare(src, dst)
+    assert delta["changes"] == [["deck", "notes_master"]], delta
+    assert "私密" not in str(delta)
+    assert {p["placeholder"] for p in delta["locations"] if p["field"] == "removed"} == {
+        "hdr", "dt", "sldImg", "body", "ftr", "sldNum"}
+    assert all(p["slide"] == "deck" and p["kind"] == "notes_master" for p in delta["locations"])
+    assert {p["field"] for p in compare(dst, src)["locations"]} == {"added"}
+
+    def move(root):
+        body = next(s for s in root.iter(P+"sp") if s.find(".//"+P+"ph[@type='body']") is not None)
+        body.find(P+"spPr/"+qn("a:xfrm")+"/"+qn("a:ext")).set("cy", "0")
+
+    rewrite(src, dst, part, move)
+    item, = compare(src, dst)["locations"]
+    assert item["placeholder"] == "body" and item["field"] == "layout"
+    rewrite(src, dst, "ppt/presentation.xml", lambda root: root.find(P+"notesSz").set("cy", "9200000"))
+    assert compare(src, dst)["changes"] == [["deck", "notes_size"]]
+    rewrite(src, dst, part, lambda root: root.find(".//"+P+"sp/"+P+"nvSpPr/"+P+"cNvPr").set("id", "83"))
+    assert compare(src, dst)["changes"] == []
+    rewrite(src, dst, "ppt/notesMasters/_rels/notesMaster1.xml.rels",
+            lambda root: next(e for e in root if e.get("Type").endswith("/theme")).set(
+                "Target", "../theme/theme1.xml"))
+    assert compare(src, dst)["locations"] == [
+        dict(slide="deck", master=1, kind="notes_master", field="theme_binding")]
+    rewrite(src, dst, "ppt/notesSlides/_rels/notesSlide2.xml.rels",
+            lambda root: root.remove(next(e for e in root if e.get("Type").endswith("/notesMaster"))))
+    assert compare(src, dst)["changes"] == [[2, "notes"]]
+
+    # A note can be the only remaining path to its master.
+    alternate = tmp/"only-in-notes.pptx"
+    rewrite(src, alternate, "ppt/_rels/presentation.xml.rels",
+            lambda root: root.remove(next(e for e in root if e.get("Type").endswith("/notesMaster"))))
+    rewrite(alternate, dst, part, erase)
+    assert compare(alternate, dst)["changes"] == [["deck", "notes_master"]]
+
+
 def object_edits(tmp):
     tmp.mkdir()
     defense(tmp/"source.pptx")
@@ -593,5 +642,6 @@ if __name__ == "__main__":
         limit(tmp)
         templates(tmp)
         paragraph_styles(tmp)
+        notes_master(tmp)
         object_edits(tmp/"complex")
         compatibility(tmp)

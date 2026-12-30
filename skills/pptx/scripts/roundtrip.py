@@ -13,7 +13,7 @@ from chart_edit import parse_range
 from deck import describe, read_deck
 from font_usage import inherited_styles, linked
 from format_checks import (A, A14, C, DGM, M, MC, P, P14, connector_info, diagram_nodes,
-                           partial_content, sections, slide_id, slide_rows)
+                           partial_content, sections, slide_id, slide_rows, unsigned)
 import format_diff
 from package_io import RID, parse
 from template_info import (background, background_image, background_layers, fixed_content,
@@ -201,7 +201,69 @@ def inherited(slide, cache, order, n, review):
         yield "background", digest(image)
 
 
-def note_content(notes):
+def notes_masters(deck):
+    """Follow explicit and implicit links without synthesizing a default master."""
+    def targets(part, kind):
+        return {r.target_part for r in part.rels.values() if not r.is_external and r.reltype.endswith("/"+kind)}
+
+    masters, bindings = [], {}
+    slide_themes = {theme for m in deck.slide_masters for theme in targets(m.part, "theme")}
+    def index(part):
+        if part in bindings:
+            return bindings[part]
+        bindings[part] = len(masters)+1
+        themes = targets(part, "theme")
+        placeholders = {}
+        for shape in parse(part.blob).iter(P+"sp", P+"pic", P+"graphicFrame"):
+            ph = shape.find("./*/"+P+"nvPr/"+P+"ph")
+            if ph is None:
+                continue
+            props = shape.find("./*/"+P+"cNvPr")
+            hidden = props is not None and props.get("hidden") in ("1", "true", "on")
+            geom = shape.find(P+"spPr/"+A+"xfrm")
+            if geom is None:
+                geom = shape.find(P+"xfrm")
+            layout = (unsigned(ph.get("idx", "0")), hidden, signature(geom) if geom is not None else None)
+            placeholders.setdefault(ph.get("type", "obj"), []).append(layout)
+        masters.append((len(themes), bool(themes & slide_themes), placeholders))
+        return bindings[part]
+
+    for node in deck._element.findall(P+"notesMasterIdLst/"+P+"notesMasterId"):
+        rel = deck.part.rels.get(node.get(RID+"id"))
+        if rel is None or rel.is_external or not rel.reltype.endswith("/notesMaster"):
+            masters.append(None)
+        else:
+            index(rel.target_part)
+    # Some writers only declare the presentation relationship. Notes themselves
+    # can also point to a master absent from the presentation relationships.
+    for rel in deck.part.rels.values():
+        if not rel.is_external and rel.reltype.endswith("/notesMaster"):
+            index(rel.target_part)
+    return masters, index
+
+
+def master_changes(report, before, after):
+    for i in range(max(len(before), len(after))):
+        old = before[i] if i < len(before) else None
+        new = after[i] if i < len(after) else None
+        if old == new:
+            continue
+        attrs = dict(master=i+1, kind="notes_master")
+        if old is None or new is None:
+            attrs["field"] = "added" if old is None else "removed"
+            format_diff.record(report, "locations", "deck", attrs)
+            continue
+        if old[:2] != new[:2]:
+            format_diff.record(report, "locations", "deck", dict(**attrs, field="theme_binding"))
+        for key in sorted(old[2].keys() | new[2].keys()):
+            if old[2].get(key) == new[2].get(key):
+                continue
+            field = "removed" if key not in new[2] else "added" if key not in old[2] else "layout"
+            role = key if key in {"hdr", "dt", "sldImg", "body", "ftr", "sldNum"} else "other"
+            format_diff.record(report, "locations", "deck", dict(**attrs, placeholder=role, field=field))
+
+
+def note_content(notes, master_index):
     """A notes thumbnail has no slide text and may have any placeholder index."""
     frame = notes.notes_text_frame
     thumbs = []
@@ -211,7 +273,9 @@ def note_content(notes):
             thumbs.append(shape.element.find("./*/"+P+"cNvPr").get("hidden") in ("1", "true", "on"))
     extra = [s.text for s in visible_shapes(notes.shapes)
              if not s.is_placeholder and s.has_text_frame and s.text.strip()]
-    return frame.text if frame is not None else "", thumbs, extra
+    masters = sorted(master_index(r.target_part) for r in notes.part.rels.values()
+                     if not r.is_external and r.reltype.endswith("/notesMaster"))
+    return frame.text if frame is not None else "", thumbs, extra, masters
 
 
 def formatting(slide, cache):
@@ -256,6 +320,9 @@ def snapshot(path, *, raw_formats=False):
         raise ValueError("invalid or duplicate slide ID")
     info = dict(size=(deck.slide_width, deck.slide_height), masters=len(deck.slide_masters),
                 first=int(deck._element.get("firstSlideNum", "1")), sections=[])
+    info["notes_master"], master_index = notes_masters(deck)
+    size = deck._element.find(P+"notesSz")
+    info["notes_size"] = tuple(unsigned(size.get(k)) for k in ("cx", "cy")) if size is not None else None
     if groups is not None:
         info["sections"] = [(s.get("id").upper(), s.get("name"), len(s.findall(P14+"sldIdLst/"+P14+"sldId")))
                             for s in groups.findall(P14+"section")]
@@ -289,7 +356,7 @@ def snapshot(path, *, raw_formats=False):
         if slide.has_notes_slide:
             notes = slide.notes_slide
             parts.append(notes)
-            page["notes"] = (notes_parts.setdefault(notes.part, sid), note_content(notes))
+            page["notes"] = (notes_parts.setdefault(notes.part, sid), note_content(notes, master_index))
         page["links"] = [links(p, order) for p in parts]
         page["alternate_content"] = {p.element.tag: items for p in parts if (items := alternatives(p.element))}
         page["numbers"] = [[f.findtext(A+"t") for f in p.element.iter(A+"fld")
@@ -345,6 +412,7 @@ def compare(original, saved, *, raw_formats=False):
     old = {p["id"]: n for n, p in enumerate(left, 1)}
     new = {p["id"]: n for n, p in enumerate(right, 1)}
     report = dict(slides=[len(left), len(right)], workbooks=[books_a, books_b], changes=changes)
+    master_changes(report, a["notes_master"], b["notes_master"])
     if [k for k in old if k in new] != [k for k in new if k in old]:
         changes.append(["deck", "order"])
         report["moves"] = [[old[k], n] for k, n in new.items() if k in old and old[k] != n]
