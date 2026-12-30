@@ -12,8 +12,10 @@ from zlib import error as CompressionError
 from lxml import etree as ET
 
 from chart_edit import CELL, X, coord
+from format_checks import W
 from package_io import CT, REL, RID, TYPES, relpath, target, xml
-from validate import STRICT_R, Schemas, audit as audit_package
+from opc_schemas import Schemas
+from validate import STRICT_R, audit as audit_package
 
 WORKBOOK = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 TABLE = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"
@@ -22,6 +24,8 @@ PARTS = {WORKBOOK+".main+xml": "workbook", TABLE: "table",
          "application/vnd.openxmlformats-officedocument.spreadsheetml.dialogsheet+xml": "dialogsheet",
          "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml": "worksheet"}
 STRICT_X = "{http://purl.oclc.org/ooxml/spreadsheetml/main}"
+DOCUMENT_ROOTS = {W+"document", "{http://purl.oclc.org/ooxml/wordprocessingml/main}document"}
+UNCHECKED_MAIN = "main part not checked by Transitional schemas"
 MAX_BOOK = 32 * 1024 * 1024
 MAX_UNPACKED = 64 * 1024 * 1024
 
@@ -125,7 +129,7 @@ def workbook(name, data, schemas=None):
             if sum(item.file_size for item in book.infolist()) > MAX_UNPACKED:
                 return [(name, "uncompressed XLSX exceeds review limit")], [], []
             types = part_types(book)
-            problems, checked, skipped = audit_package(inner, schemas)
+            problems, checked, skipped = audit_parts(inner, book, schemas, document=False)
             malformed = {p[0] for p in problems if p[1] == "XML syntax"}
             problems.extend(structure(book, types, malformed))
     except (BadZipFile, CompressionError, ValueError, KeyError, OSError, RuntimeError, ET.LxmlError) as exc:
@@ -141,10 +145,31 @@ def require_valid(name, data):
     return data
 
 
+def audit_parts(path, package, schemas, *, document):
+    """Check the main part before counting metadata or embedded parts as validated."""
+    issues, checked, skipped = audit_package(path, schemas)
+    links = xml(package, "_rels/.rels").findall(REL+"Relationship") if "_rels/.rels" in package.NameToInfo else ()
+    targets = [target("", link.get("Target")) for link in links
+               if link.get("Type", "").endswith("/officeDocument") and link.get("TargetMode") != "External"
+               and link.get("Id") and link.get("Target")]
+    main = targets[0] if len(targets) == 1 else None
+    if schemas and main not in checked:
+        issues.append((main or "_rels/.rels", UNCHECKED_MAIN))
+    if document and main in package.NameToInfo and not any(p[:2] == (main, "XML syntax") for p in issues):
+        # The namespace schema also accepts unrelated roots such as w:styles.
+        with package.open(main) as stream:
+            _, root = next(ET.iterparse(stream, events=("start",), no_network=True, resolve_entities=False))
+            if root.tag not in DOCUMENT_ROOTS:
+                issues.append((main, "invalid Word document root"))
+    if getattr(schemas, "expanded", False):
+        schemas.check_package(package, issues, checked, skipped)
+    return issues, checked, skipped
+
+
 def audit(path, schemas=None, *, only=None, baseline=False):
     with ZipFile(path) as package:
         books = {name for name, mime in part_types(package).items() if mime == WORKBOOK}
-        problems, checked, skipped = audit_package(path, schemas) if only is None else ([], [], [])
+        problems, checked, skipped = audit_parts(path, package, schemas, document=True) if only is None else ([], [], [])
         books.update(n for n in package.namelist() if n.lower().endswith(".xlsx"))
         if only is not None:
             if baseline and only not in package.NameToInfo:
@@ -170,7 +195,7 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("--original", type=Path, help="separate inherited findings")
     parser.add_argument("--final", action="store_true", help="also fail on inherited findings")
-    parser.add_argument("--schemas", type=Path, help="verified local ECMA-376 Part 4 ZIP or Transitional XSD ZIP")
+    parser.add_argument("--schemas", type=Path, help="local Part 4 ZIP, Transitional XSD ZIP or prepared OPC directory")
     parser.add_argument("--workbook", help="check only the named embedded XLSX part")
     args = parser.parse_args()
     if args.workbook is not None and args.final:
@@ -179,14 +204,17 @@ def main():
     issues, checked, skipped = audit(args.source, schemas, only=args.workbook)
     inherited = []
     if args.original:
-        baseline = Counter(audit(args.original, schemas, only=args.workbook, baseline=True)[0])
+        old, _, _ = audit(args.original, schemas, only=args.workbook, baseline=True)
+        # Unavailable validation is not an inherited markup finding.
+        baseline = Counter(item for item in old if item[1] != UNCHECKED_MAIN)
         current = Counter(issues)
         inherited = list((current & baseline).elements())
         issues = list((current - baseline).elements())
     if schemas and not checked:
         issues.append(("schema", "no supported parts"))
+    schema_set = "none" if schemas is None else "part4+opc" if schemas.expanded else "part4"
     print(json.dumps(dict(issues=issues, preexisting=len(inherited), inherited=inherited, workbook=args.workbook,
-                          schema_checked=len(checked), schema_skipped=skipped), ensure_ascii=False))
+                          schema_set=schema_set, schema_checked=len(checked), schema_skipped=skipped), ensure_ascii=False))
     return int(bool(issues or args.final and inherited))
 
 

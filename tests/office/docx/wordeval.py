@@ -155,7 +155,7 @@ def main():
     parser.add_argument("--word", action="store_true", help="also refresh field results in an idle Windows desktop Word")
     parser.add_argument("--reuse-refresh", type=Path, help="recheck matching field outputs from a previous desktop run")
     parser.add_argument("--skill", type=Path, default=SKILL)
-    parser.add_argument("--schemas", type=Path, help="local ECMA-376 Part 4 archive for --probe")
+    parser.add_argument("--schemas", type=Path, help="local Part 4 ZIP or prepared OPC directory for --probe")
     args = parser.parse_args()
     if (args.schemas or args.reuse_refresh) and not args.probe:
         parser.error("--schemas and --reuse-refresh need --probe")

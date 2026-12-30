@@ -2,10 +2,6 @@
 
 2026-12-30 核对。同因合并。链接指向 GitHub 原始记录，I 是 issue，PR 是改动提议。外部状态不决定本地结论。测试名来自本仓库 `tests/office/docx`。
 
-## 待验
-
-- [ ] **核心属性的 XSD** [I#1864](https://api.github.com/repositories/1061953414/issues/1864)。`docProps/core.xml` 目前只查 XML 及关系，按标准验收时列入 `schema_skipped`。
-
 ## 桌面 Word 实测
 
 - [x] ~~桌面列表重启~~ [I#40814](https://api.github.com/repositories/965415649/issues/40814)。Word 16.0.20625 另存重开并核对 PDF，81、82 之后的两项为圆点，新组从 1、2 开始，续编为 3。
@@ -13,6 +9,7 @@
 
 ## 已修复
 
+- [x] ~~核心属性的 XSD~~ [I#1864](https://api.github.com/repositories/1061953414/issues/1864)。[扩展标准目录](edit.md#结构检查)校验文稿和内嵌工作簿的核心属性、关系和内容类型。见 `test_opc.py`。
 - [x] ~~Windows 中文及空格路径预览~~ [I#24210](https://api.github.com/repositories/965415649/issues/24210) [I#27957](https://api.github.com/repositories/965415649/issues/27957) [I#30649](https://api.github.com/repositories/965415649/issues/30649) [I#2144](https://api.github.com/repositories/1061953414/issues/2144) [PR#2372](https://api.github.com/repositories/1061953414/pulls/2372)。Windows 11、Writer 25.2.7.2、Poppler 25.02.0 实测 30 页中 5 页与整稿对应页一致。子进程使用独立临时目录。见 `test_preview.py`。
 - [x] ~~只看局部也整稿转图~~ [I#38313](https://api.github.com/repositories/965415649/issues/38313) [I#44583](https://api.github.com/repositories/965415649/issues/44583)。局部改字自动回读。指定离散页时只导出所选页，`OFFICE_RENDER=1` 时 `test_preview.py` 比对每页图像。
 - [x] ~~复制编号格式仍共用计数定义~~ [I#40814](https://api.github.com/repositories/965415649/issues/40814)。`--like` 复制定义与实例，`--continue-from` 沿用原实例。见 `test_independent_list_and_explicit_continuation`。

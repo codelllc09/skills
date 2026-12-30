@@ -72,16 +72,15 @@ blind=("${py[@]}" "$S/scripts/blind.py")
 
 `"${py[@]}" "$S/scripts/validate_docx.py" final.docx` 检查文档及内嵌 XLSX 的部件、关系、XML 和表格引用。问题路径中 `!` 后为工作簿内部文件。加 `--original input.docx` 分列原有问题，默认仅新增问题返回失败。定稿加 `--final` 同时检查原有问题。
 
-首尾空格问题按部件和段号计数。同段内修好一处又新增一处时，`--original` 可能无法区分，定稿用 `--final`。
+首尾空格按部件和段号计数，XSD 按部件、路径和错误类型计数。同一位置修好一处又新增同类问题时，`--original` 可能无法区分。
 
 单独改过图表数据时可用 `--workbook word/embeddings/data1.xlsx` 只查实际改动的工作簿。日常改字无需此步。单个工作簿超过 32 MiB 或解压后超过 64 MiB 需另验。
 
-按标准验收时加 `--schemas "$XSD_ZIP"`，传本地 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或内含的 Transitional XSD 压缩包。需要时可在临时目录准备，校验器会核对内层压缩包摘要。
+按标准验收时用 `--schemas`。将 `SCHEMAS` 设为可保留的新目录。首次显式运行准备命令，下载并核对 [ECMA-376 第 2、4 部分](https://ecma-international.org/publications-and-standards/standards/ecma-376/)、[Dublin Core](https://www.dublincore.org/schemas/xmls/) 和 [XML 定义](https://www.w3.org/2001/03/xml.xsd)。之后只需离线校验。
 
 ```bash
-XSD_ZIP="$T/part4.zip"
-curl -fL --proto '=https' --max-time 90 --max-filesize 50000000 -o "$XSD_ZIP" https://ecma-international.org/wp-content/uploads/ECMA-376-4_5th_edition_december_2016.zip
-"${py[@]}" "$S/scripts/validate_docx.py" final.docx --final --schemas "$XSD_ZIP"
+"${py[@]}" "$S/scripts/opc_schemas.py" "$SCHEMAS"
+"${py[@]}" "$S/scripts/validate_docx.py" final.docx --final --schemas "$SCHEMAS"
 ```
 
-`schema_checked` 为 0 表示未做 XSD 检查。仅验证基础标记，扩展、跳过项和实际渲染另验。
+`schema_set` 为 `part4+opc` 时，文稿和内嵌工作簿均加验核心属性、关系和内容类型。只传第 4 部分 ZIP 或其中的 Transitional XSD ZIP 时为 `part4`。两者均不支持 Strict 正文，主部件未受检即失败。省略时为 `none`。另看 `schema_checked` 数量和 `schema_skipped` 清单，扩展和渲染另验。

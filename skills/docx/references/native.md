@@ -73,7 +73,10 @@ eq=("${py[@]}" "$S/scripts/equations.py")
 
 `cells` 依次为表号、上、左、下、右，均从 1 起。`--direction up|down|horizontal` 控制文字方向。`layout` 也可用 `--fit window`、`--fit contents` 或 `--outside double`。
 
-`table-styles in.docx` 列出可用样式。`layout in.docx out.docx 1 --style TableGrid` 按 ID 套用。`--clear-style` 去掉显式样式，保留直接格式。要移除直接边框另加 `--reset-borders`。`--preset grid|plain|header|dark|colorful` 优先复用同名定义，后三种可加 `--accent 2` 选主题色 1–6。
+`table-styles in.docx` 列出可用样式。`layout in.docx out.docx 1 --style TableGrid` 按 ID 套用。`--preset grid|plain|header|dark|colorful` 优先复用同名定义，后三种可加 `--accent 2` 选主题色 1–6。
+
+- 仅移除显式样式用 `--clear-style`，保留手工格式。单独清边框或底纹用 `--reset-borders` 或 `--clear-shading`。
+- 按 Word 的“清除表格样式”操作用 `--clear-formatting`。同时清除直接边框、底纹、单元格边距、表格对齐和单元格垂直对齐，取消重复表头与禁止跨页断行。保留段落对齐、文字格式、行高、列宽和嵌套表。长表复查分页。
 
 `sort in.docx out.docx 1 2 --header-rows 1 --expect-header 分数 --numeric --descending` 保留首行，按第二列数值降序移动整行。同值顺序不变。默认文本按忽略大小写的 Unicode 顺序，中文无拼音排序。只接受简单表格和非空键。
 

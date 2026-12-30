@@ -8,6 +8,7 @@ from package_io import RID
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 MAIN = "word/document.xml"
+CORE_TYPE = "application/vnd.openxmlformats-package.core-properties+xml"
 STORIES = {W+n for n in ("document", "hdr", "ftr", "footnotes", "endnotes")}
 KINDS = ("footnote", "endnote", "comment")
 
@@ -71,6 +72,7 @@ def duplicates(name, rows, key, what):
 class Checks:
     media_types = {kind: "application/vnd.openxmlformats-officedocument.wordprocessingml."+kind+"+xml"
                    for kind in ("comments", "commentsExtended", "footnotes", "endnotes", "header", "footer")}
+    media_types["core-properties"] = CORE_TYPE
 
     def __init__(self):
         self.defined = defaultdict(set)

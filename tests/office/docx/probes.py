@@ -158,7 +158,7 @@ def plans():
     for n, flag, param in [(268, "--fit", "contents"), (269, "--fit", "window"),
                            (289, "--distribute", "columns"), (294, "--distribute", "rows")]:
         add(n, "native layout", [1, flag, param], "layout", param)
-    add(298, "native layout", [1, "--clear-style"], "layout", "clear")
+    add(298, "native layout", [1, "--clear-formatting"], "layout", "clear-formatting")
     for n, edge in enumerate(("dotDash", "dotDotDash", "dashed", "dashSmallGap", "dotted", "double", "single", "triple"), 307):
         add(n, "native layout", [1, "--outside", edge], "layout", edge)
     for n, align in enumerate(("bottom-center", "bottom-left", "bottom-right",
@@ -627,14 +627,23 @@ def verify(src, out, kind, exp, args):
                     for cell in table.iter(W+"tc"):
                         check_props(prop(cell, "tcPr"), {"vAlign": "center"})
                         check_props(cell.find(W+"p/"+W+"pPr"), {"jc": "center"})
-            elif exp == "clear":
+            elif exp in {"clear", "clear-formatting"}:
                 require(prop(props, "tblStyle") is None, "style remains")
                 old, = before.iter(W+"tbl")
                 source = prop(old, "tblPr")
                 style, = source.findall(W+"tblStyle")
                 source.remove(style)
+                if exp == "clear-formatting":
+                    for group, tags in (("tblPr", {"jc", "tblBorders", "shd", "tblCellMar"}),
+                                        ("tblPrEx", {"jc", "tblBorders", "shd", "tblCellMar"}),
+                                        ("trPr", {"jc", "tblHeader", "cantSplit"}),
+                                        ("tcPr", {"tcBorders", "shd", "tcMar", "vAlign"})):
+                        for parent in old.iter(W+group):
+                            for node in list(parent):
+                                if node.tag in {W+t for t in tags}:
+                                    parent.remove(node)
                 require(et.tostring(before, method="c14n") == et.tostring(after, method="c14n"),
-                        "clearing the table style also changed direct formatting or other content")
+                        "unexpected direct formatting or other content after clearing the table style")
             else:
                 check_props(prop(props, "tblBorders"), {side: exp for side in ("top", "bottom", "left", "right")})
                 for side in ("insideH", "insideV", "tcBorders"):
@@ -692,8 +701,9 @@ def execute(skill, row, src, dest, entry, flags, exp):
 
 
 def inspect_output(path, schemas, baseline):
-    from validate_docx import audit
+    from validate_docx import UNCHECKED_MAIN, audit
     issues, checked, skipped = audit(path, schemas)
+    require(not any(i[1] == UNCHECKED_MAIN for i in issues), UNCHECKED_MAIN)
     new = Counter(issues) - baseline
     require(not new, f"new structural issues: {list(new)[:2]}")
     return dict(inherited=list((Counter(issues) & baseline).elements()),

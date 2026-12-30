@@ -588,7 +588,7 @@ def outside_override(table):
 def layout(parts, args):
     from sections import require_untracked, settings
     require_untracked(settings(parts)[1])
-    if not (args.outside or args.distribute or args.clear_style or args.fit or args.style or args.preset
+    if not (args.outside or args.distribute or args.clear_style or args.clear_formatting or args.fit or args.style or args.preset
             or args.reset_borders or args.clear_shading or args.width_mm is not None):
         raise ValueError("choose a table layout option")
     table = top_table(parts.doc, args.table)

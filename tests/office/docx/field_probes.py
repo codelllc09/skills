@@ -142,7 +142,7 @@ def previews():
     from probes import inspect_output, publish
     from wordeval import SKILL, cases
     sys.path.insert(0, str(SKILL/"scripts"))
-    from validate import Schemas, audit
+    from validate_docx import Schemas, audit
     from word_refresh import preflight
 
     parser = argparse.ArgumentParser(description=previews.__doc__)

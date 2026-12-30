@@ -299,6 +299,57 @@ class WordTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "direct formatting"):
             verify("grid.docx", "lost.docx", "layout", "clear", [])
 
+    def test_clear_table_formatting_limits_scope_and_preserves_content(self):
+        doc = defaults(Document())
+        table = doc.add_table(rows=2, cols=4)
+        table.autofit = False
+        table.cell(0, 1).merge(table.cell(0, 2))
+        table.rows[0].height = Pt(24)
+        nested = table.cell(1, 3).add_table(rows=1, cols=1)
+        nested.style = "Table Grid"
+        nested.cell(0, 0).vertical_alignment = 3
+        nested.cell(0, 0).text = "内表"
+        text = table.cell(0, 0).paragraphs[0]
+        text.alignment = 2
+        text.add_run("保留").bold = True
+        doc.add_table(rows=1, cols=2, style="Table Grid").cell(0, 0).text = "另一张表"
+        doc.save("plain.docx")
+        def style(root):
+            outer = root.find(W+"body/"+W+"tbl")
+            pr = outer.find(W+"tblPr")
+            pr.insert(0, ET.Element(W+"tblStyle", {W+"val": "TableGrid"}))
+            layout = pr.find(W+"tblLayout")
+            layout.addprevious(ET.Element(W+"jc", {W+"val": "center"}))
+            layout.addprevious(ET.Element(W+"tblBorders"))
+            layout.addnext(ET.Element(W+"tblCellMar"))
+            first = outer.find(W+"tr")
+            extra = ET.Element(W+"tblPrEx")
+            first.insert(0, extra)
+            ET.SubElement(extra, W+"shd", {W+"val": "clear", W+"fill": "00BBCC"})
+            tr = first.find(W+"trPr")
+            tr.insert(0, ET.Element(W+"cantSplit"))
+            ET.SubElement(tr, W+"tblHeader")
+            for i, cell in enumerate(outer.findall(W+"tr/"+W+"tc/"+W+"tcPr")):
+                ET.SubElement(cell, W+"tcBorders")
+                ET.SubElement(cell, W+"shd", {W+"val": "clear", W+"fill": "FFFFFF"})
+                ET.SubElement(cell, W+"tcMar")
+                ET.SubElement(cell, W+"vAlign", {W+"val": ("top", "center", "bottom")[i%3]})
+        change("plain.docx", "direct.docx", style)
+        native("layout", "direct.docx", "result.docx", 1, "--clear-formatting")
+        after = tree("result.docx")
+        extra = after.find(W+"body/"+W+"tbl/"+W+"tr/"+W+"tblPrEx")
+        self.assertEqual(len(extra), 0)
+        extra.getparent().remove(extra)
+        self.assertEqual(ET.tostring(after, method="c14n"), ET.tostring(tree("plain.docx"), method="c14n"))
+        self.valid("result.docx")
+        for flag in ("--clear-style", "--style", "--outside"):
+            values = {"--clear-style": [], "--style": ["TableGrid"], "--outside": ["single"]}[flag]
+            native("layout", "direct.docx", "fail.docx", 1, "--clear-formatting", flag, *values, fail=True)
+        def revised(root):
+            ET.SubElement(next(root.iter(W+"tcPr")), W+"tcPrChange")
+        change("direct.docx", "revision.docx", revised)
+        native("layout", "revision.docx", "fail.docx", 1, "--clear-formatting", fail=True)
+
     def test_native_lists_and_tables(self):
         original = tree("in.docx", "word/numbering.xml")
         native("list", "in.docx", "list.docx", 2, "outline", "--through", 4, "--levels", "1,2,3")

@@ -57,9 +57,7 @@ def reset_format(table, *, shading=False):
             discard(cell.find(W+"tcPr"), "shd" if shading else "tcBorders")
 
 
-def three_line(table, header_rows=None, outer_pt="1.5", inner_pt="0.75"):
-    """Apply to one w:tbl, including python-docx Table._tbl. Never descend into nested tables."""
-    outer, inner = rule_size(outer_pt), rule_size(inner_pt)
+def editable_rows(table):
     rows = table.findall(W+"tr")
     if not rows or any(n.tag not in {W+"tblPr", W+"tblGrid", W+"tr"} for n in table):
         raise ValueError("expected a table with unwrapped rows")
@@ -69,7 +67,30 @@ def three_line(table, header_rows=None, outer_pt="1.5", inner_pt="0.75"):
                  "cellIns", "cellDel", "cellMerge")
     if (next(table.iter(*(W+n for n in revisions)), None) is not None or
             any(row.find(W+"trPr/"+W+k) is not None for row in rows for k in ("ins", "del"))):
-        raise ValueError("resolve table revisions before changing borders")
+        raise ValueError("resolve table revisions before changing formatting")
+    return rows
+
+
+def clear_formatting(table):
+    """Clear the selected table's appearance. Retain text, paragraph properties, geometry and nested tables."""
+    rows = editable_rows(table)
+    props = table.find(W+"tblPr")
+    discard(props, "tblStyle")
+    for prop in [props, *table.findall(W+"tr/"+W+"tblPrEx")]:
+        for tag in ("jc", "tblBorders", "shd", "tblCellMar"):
+            discard(prop, tag)
+    for row in rows:
+        for tag in ("tblHeader", "cantSplit", "jc"):
+            discard(row.find(W+"trPr"), tag)
+        for cell in row.findall(W+"tc"):
+            for tag in ("tcBorders", "shd", "tcMar", "vAlign"):
+                discard(cell.find(W+"tcPr"), tag)
+
+
+def three_line(table, header_rows=None, outer_pt="1.5", inner_pt="0.75"):
+    """Apply to one w:tbl, including python-docx Table._tbl. Never descend into nested tables."""
+    outer, inner = rule_size(outer_pt), rule_size(inner_pt)
+    rows = editable_rows(table)
     if header_rows is None:
         header_rows = 0
         for row in rows:
@@ -115,7 +136,10 @@ def options(cmd, *, inserting):
     if inserting:
         presets.append("inherit")
     else:
-        group.add_argument("--clear-style", action="store_true")
+        group.add_argument("--clear-style", action="store_true", help="detach the named style, keep direct formatting")
+        group.add_argument("--clear-formatting", action="store_true",
+                           help="clear table style, borders, shading, margins, table and vertical alignment, "
+                                "repeating headers and row split restrictions. Keep paragraph and text formatting")
         cmd.add_argument("--reset-borders", action="store_true", help="remove direct table, row and cell borders")
         cmd.add_argument("--clear-shading", action="store_true", help="remove direct table, row and cell shading")
     group.add_argument("--style", help="existing table style ID")
@@ -146,6 +170,10 @@ def format_table(parts, table, args):
                    "0.75" if args.inner_pt is None else args.inner_pt)
     elif any(v is not None for v in (args.header_rows, args.outer_pt, args.inner_pt)):
         raise ValueError("header rows and rule widths require the three-line preset")
+    elif args.action == "layout" and args.clear_formatting:
+        if args.outside:
+            raise ValueError("choose either --outside or --clear-formatting")
+        clear_formatting(table)
     elif args.style is not None or preset in PRESETS:
         apply(parts, put(table, "tblPr"), args)
 

@@ -6,10 +6,10 @@
 
 `test_local_edits.py` 检查查找、同段和相邻段多处修改及修订回退。`test_variants.py` 改变文字切分、定位符、换行和书签位置，另在保存环节注入错稿，检查拒绝及清理。`test_review_methods.py` 覆盖修订和批注。`test_workflows.py` 覆盖文档级操作。
 
-`test_embedded.py` 检查内嵌工作簿及坏表引用。`test_preview.py` 将离散页与整稿对应页逐一比对。`test_interop.py` 覆盖[公开问题清单](../../../skills/docx/references/issues.md)中的跨编辑器用例。完整本地回归需 [XSD 压缩包](../../../skills/docx/references/edit.md#结构检查)、渲染工具和交换依赖。
+`test_embedded.py` 检查内嵌工作簿及坏表引用。`test_preview.py` 将离散页与整稿对应页逐一比对。`test_interop.py` 覆盖[公开问题清单](../../../skills/docx/references/issues.md)中的跨编辑器用例。完整回归需[标准文件目录](../../../skills/docx/references/edit.md#结构检查)、渲染工具和交换依赖。只传第 4 部分 ZIP 时跳过 `test_opc.py` 中依赖扩展目录的用例。
 
 ```bash
-OFFICE_RENDER=1 OFFICE_SCHEMAS="$XSD_ZIP" uv run --isolated --frozen --group exchange --project skills/docx python -B -m unittest discover -s tests/office/docx
+OFFICE_RENDER=1 OFFICE_SCHEMAS="$SCHEMAS" uv run --isolated --frozen --group exchange --project skills/docx python -B -m unittest discover -s tests/office/docx
 ```
 
 ## 期刊格式题
@@ -41,19 +41,19 @@ OFFICE_RENDER=1 OFFICE_SCHEMAS="$XSD_ZIP" uv run --isolated --frozen --group exc
 | J21 | 同上 | 清除图表标题中的署名，保留内嵌数据 | 图表标题恢复署名 |
 | J22 | [Age and Ageing](https://academic.oup.com/ageing/pages/General_Instructions) | 去掉行号及仅含页码的页脚，保留分页 | 重新启用行号 |
 
-仅跑这组用 `uv run --isolated --frozen --project skills/docx python -B -m unittest discover -s tests/office/docx -p test_journals.py -v`。`OFFICE_SCHEMAS` 指向 [XSD 压缩包](../../../skills/docx/references/edit.md#结构检查)可加验结构。定稿另查目标刊当前要求。学位论文按学校模板。
+仅跑这组用 `uv run --isolated --frozen --project skills/docx python -B -m unittest discover -s tests/office/docx -p test_journals.py -v`。`OFFICE_SCHEMAS` 指向[标准文件目录或 ZIP](../../../skills/docx/references/edit.md#结构检查)可加验结构。定稿另查目标刊当前要求。学位论文按学校模板。
 
 ## 公开题库
 
 固定 [WordEval 1.0.0](https://github.com/microsoft/WordEval/tree/97fbcdad451e1d263810aa671640f7fa682a83e9)。546 道单项各 1 步，96 道组合各 2–14 步。单项也可能改全文，组合也可能只改一个词。`建议首检` 按实际影响标注，定稿仍查全部受影响范围。
 
-从仓库根目录运行。`ROOT` 是上游目录，`T` 是临时目录。输出目录和文件均用新名称。
+从仓库根目录运行。`ROOT` 是上游目录，`T` 是临时目录，`SCHEMAS` 是已准备的标准文件目录或 ZIP。输出目录和文件均用新名称。
 
 ```bash
 py=(uv run --isolated --frozen --no-build --no-python-downloads --project skills/docx python -B -X utf8)
 bench=tests/office/docx
 "${py[@]}" "$bench/wordeval.py" "$ROOT" "$T/map"
-"${py[@]}" "$bench/wordeval.py" "$ROOT" "$T/run" --probe --schemas "$XSD_ZIP"
+"${py[@]}" "$bench/wordeval.py" "$ROOT" "$T/run" --probe --schemas "$SCHEMAS"
 ```
 
 - 盘点校验固定版本、指令与分类，按 `source_key` 匹配组合步骤，生成 `coverage.csv` 和 `inputs.txt`。
@@ -61,7 +61,7 @@ bench=tests/office/docx
 - `checks.jsonl` 记录逐题状态、结构检查与文件摘要。通过后才写 `类型/题号/pred.docx`。`pending.docx` 不计分。
 - Windows 交互桌面经授权且 Word 空闲时，在 uv 命令的 `python` 前加 `--group word`，给 `--probe` 加 `--word`，仅刷新可信测试副本。遇到其他窗口停止，不接管、不关闭用户实例。
 - 续跑加 `--reuse-refresh "$T/previous-run"`。只复用 `refreshed.jsonl` 中题号、操作和刷新前后摘要均匹配的答卷。重新检查域与结构，记录来源。未命中仍待刷新，加 `--word` 才调用桌面。
-- 单项 101、138 和组合 17 可另跑 `"${py[@]}" "$bench/field_probes.py" "$ROOT" "$T/run" "$T/preview" --ieee-csl "$T/ieee.csl" --schemas "$XSD_ZIP"`。用本机 [IEEE CSL](https://github.com/citation-style-language/styles/blob/master/ieee.csl)，校验版本摘要。只写离线预览，不改原记录或生成评分答卷。
+- 单项 101、138 和组合 17 可另跑 `"${py[@]}" "$bench/field_probes.py" "$ROOT" "$T/run" "$T/preview" --ieee-csl "$T/ieee.csl" --schemas "$SCHEMAS"`。用本机 [IEEE CSL](https://github.com/citation-style-language/styles/blob/master/ieee.csl)，校验版本摘要。只写离线预览，不改原记录或生成评分答卷。
 
 ## 分批原生验收
 
@@ -80,11 +80,13 @@ score=("${py[@]}" "$bench/native_results.py")
 
 ## 2026-12-30 复核
 
-累计本地验证 **514/642**（单项 442，组合 72）。499 题直接通过，12 题复用已核对摘要的历史刷新稿，本次用 Word 16.0.20625 刷新单项 101、138 和组合 17 并通过 `field_probes.check_result`。37 份沿用原稿的 `b:Sources` 结构问题，未新增。另有 116 题未编排，12 题仅覆盖部分操作。
+本地检查 **514/642**（单项 442，组合 72）。499 题直接通过，14 题复核同卷域结果，组合 17 经 Word 刷新后重开复核。116 题未编排，12 题仅覆盖部分操作。扩展 XSD 发现 37 份原有 `b:Sources` 问题及 34 份原有内嵌工作簿提示。后者的工作簿与输入逐字节一致。未新增结构问题。
 
-桌面 Word 在副本上另存重开 7 份。30 页稿的 5 处改字及页码正确。审阅稿的编号、批注回复、脚注和跨页表头通过。图表与内嵌工作簿的 3 个值一致。单项 298 回读为普通表格，但未重跑上游 `word_object`，保留历史未通过记录。上述复核不计入上游评分。
+桌面 Word 在副本上另存重开 7 份。30 页稿的 5 处改字及页码正确。审阅稿的编号、批注回复、脚注和跨页表头通过。图表与内嵌工作簿的 3 个值一致。另存重开本身不计入上游评分。
 
-匹配历史同卷记录 202 份。完整批次通过 35 份。中断批次记录 166 份通过、单项 298 未通过，仅供复测排程。其余 312 份尚无同卷评分。复测留意三线表默认值影响的单项 196–199 和组合 80、82。单项 315 和组合 21 仅查主题色及系列明暗，未确认 Word 图库预设。单项 316 暂不计入。
+单项 298 在 Word 16.0.20625.20254 的 `word_object` 复测由失败转为通过。仅移除样式会保留垂直居中。用原生命令 `TableStyleClear` 对照公开输入和两张合成表后，改用 [`--clear-formatting`](../../../skills/docx/references/native.md#表格)。新旧两批各只提交这一题，641 题未提交。
+
+另有同卷历史通过 201 份，含完整批次 35 份、中断批次 166 份，仅供排程。其余 312 份无同卷判定。三线表默认值影响的单项 196–199 和组合 80、82 尚待原生判定。单项 315 和组合 21 仅查主题色及系列明暗，未确认 Word 图库预设。单项 316 暂不计入。
 
 ## 2026-12-29 记录
 
