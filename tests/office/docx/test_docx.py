@@ -24,7 +24,7 @@ from wordeval import SKILL, inventory
 sys.path.insert(0, str(SKILL / "scripts"))
 from comments import CID, CEX, W14, W15
 from package_io import CT, TYPES, xml, save
-from validate import Schemas, audit
+from validate_docx import Schemas, audit
 
 
 def tree(path, name=DOC):

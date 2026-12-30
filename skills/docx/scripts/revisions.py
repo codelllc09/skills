@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from lxml import etree as ET
 
+from format_checks import unpreserved_space
 from formatting import MC, field_paragraphs, put
 from review import EDITS, SPACE, W, apply_span, text
 
@@ -154,8 +155,7 @@ def coalesce(root):
             continue
         prev = key = None
         for r in list(p):
-            if not simple_run(r) or any(set(n.attrib)-{SPACE} or ((n.text or "").strip() != (n.text or "")
-                                        and n.get(SPACE) != "preserve") for n in r.findall(W+"t")):
+            if not simple_run(r) or any(set(n.attrib)-{SPACE} or unpreserved_space(n) for n in r.findall(W+"t")):
                 prev = key = None
                 continue
             props = r.find(W+"rPr")

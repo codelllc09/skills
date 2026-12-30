@@ -242,7 +242,8 @@ class Scan:
                         with TemporaryDirectory() as folder:
                             tmp = Path(folder)/"chart.xlsx"
                             save(inner, tmp, edits)
-                            changes[name] = tmp.read_bytes()
+                            from validate_docx import require_valid
+                            changes[name] = require_valid(name, tmp.read_bytes())
                 continue
             if "/embeddings/" in path or path.endswith((".bin", ".vba", ".exe")):
                 self.blocks["unsupported_embedding"] += 1

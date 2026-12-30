@@ -6,9 +6,23 @@ from typing import NamedTuple
 from package_io import RID
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 MAIN = "word/document.xml"
 STORIES = {W+n for n in ("document", "hdr", "ftr", "footnotes", "endnotes")}
 KINDS = ("footnote", "endnote", "comment")
+
+
+def preserves_space(node):
+    """The nearest xml:space declaration wins, including an explicit reset to default."""
+    while node is not None:
+        if SPACE in node.attrib:
+            return node.get(SPACE) == "preserve"
+        node = node.getparent()
+    return False
+
+
+def unpreserved_space(node):
+    return bool(node.text and node.text.strip(" \t\r\n") != node.text and not preserves_space(node))
 
 
 class Field(NamedTuple):
@@ -68,6 +82,14 @@ class Checks:
 
     def scan(self, name, root):
         self.roots[name] = root.tag
+        if root.tag in STORIES or root.tag == W+"comments":
+            positions = None
+            for node in root.iter(W+"t", W+"delText"):
+                if unpreserved_space(node):
+                    if positions is None:
+                        positions = {p: i for i, p in enumerate(root.iter(W+"p"), 1)}
+                    p = next(node.iterancestors(W+"p"), None)
+                    yield (name, "unpreserved leading or trailing whitespace", positions.get(p))
         if root.tag == W+"styles":
             yield from duplicates(name, root.findall(W+"style"), "styleId", "style")
         if root.tag == W+"numbering":
@@ -127,6 +149,20 @@ class Checks:
                     self.running.append((name, kind, ref.get(RID+"id")))
 
     def finish(self, links):
+        # A glossary may contain a second document.xml with unrelated references.
+        linked = {dest for owner, items in links.items()
+                  if owner == MAIN or self.roots.get(owner) == W+"glossaryDocument"
+                  for role, dest in items.values() if role == "comments"}
+        for name, tag in self.roots.items():
+            if tag == W+"comments" and name not in linked and self.defined[name, "comment"]:
+                yield (name, "unlinked comments part")
+        related = links.get(MAIN, {}).values()
+        stories = {MAIN} | {dest for role, dest in related if role in {"header", "footer", "footnotes", "endnotes"}}
+        anchored = {key for name, kind, key in self.refs if name in stories and kind == "comment"}
+        for role, part in related:
+            if role == "comments" and part:
+                for key in sorted(self.defined[part, "comment"] - anchored, key=str):
+                    yield (part, "unanchored comment", key)
         for origin, kind, key in sorted(self.refs, key=str):
             role = "numbering" if kind == "num" else kind+"s"
             parts = [part for rel, part in links.get(MAIN, {}).values() if rel == role and part]

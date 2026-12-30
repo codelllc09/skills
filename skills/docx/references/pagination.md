@@ -17,6 +17,7 @@ sec=("${py[@]}" "$S/scripts/sections.py")
 ```
 
 - `split` 在指定正文段后另起一节。`--type oddPage` 另起奇数页。只换页用 `break in.docx out.docx 3 '原文'`，加 `--blank` 插两次分页。
+- 封面后接正文，先看分节符、手动分页和正文段前分页。已能另起一页就直接接正文。预览交界页，保留有意留白和奇偶页要求。
 - `rule in.docx out.docx 3 '原文' --thickness-pt 1 --color 333333` 在匹配后分段，插入栏宽横线。
 - `set` 按节号修改。横向附录用 `--orientation landscape --start continue`。`--different-first` 启用首页，`even-odd in.docx out.docx on` 在全文启用奇偶页。先查各节的备用页眉页脚。
 - 审稿连续行号用 `set in.docx out.docx 1 --line-numbers continuous`，逐节设置，再加页眉页脚。另可选 `newPage`、`newSection` 或 `off`。用 `list` 查 `line_numbers`，跨页核对行号和页码。

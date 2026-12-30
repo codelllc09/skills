@@ -1,4 +1,4 @@
-"""Inspect, format, comment on or track a unique passage in a Word story."""
+"""Inspect, edit or track selected passages in a Word story."""
 import argparse
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -18,6 +18,10 @@ MAIN = "word/document.xml"
 STORY = re.compile(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml")
 TEXT = (W+"t", W+"delText", W+"tab", W+"ptab", W+"br", W+"cr")
 EDITS = (W+"ins", W+"del", W+"moveFrom", W+"moveTo")
+OBJECTS = {W+name: "\ufffc" for name in ("drawing", "pict", "object", "sym", "footnoteReference", "endnoteReference")}
+OBJECTS.update({W+"noBreakHyphen": "\u2011", W+"softHyphen": "\u00ad",
+                "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath": "\ufffc"})
+VISIBLE = (*TEXT, *OBJECTS)
 
 
 def save(package, output, changes, *, keep=None, verify=None):
@@ -52,13 +56,18 @@ def properties(node):
     return result
 
 
-def describe(p, detail):
+def token(node):
+    return OBJECTS[node.tag] if node.tag in OBJECTS else text(node)
+
+
+def describe(p, detail, *, search=False):
     pieces = []
-    for node in p.iter(*TEXT):
+    tags = VISIBLE if search else TEXT
+    for node in p.iter(*tags):
         if next(node.iterancestors(W+"p")) is not p or node.tag == W+"tab" and node.getparent().tag != W+"r":
             continue
         rev = next(node.iterancestors(*EDITS), None)
-        piece = {"text": text(node)}
+        piece = {"text": token(node)}
         if rev is not None:
             piece.update(change=ET.QName(rev).localname, author=rev.get(W+"author"), id=rev.get(W+"id"))
         if detail:
@@ -99,26 +108,8 @@ def selected(package, part):
     return [part]
 
 
-def local_window(root, number):
-    """Use story-local neighbours. Text boxes and individual notes have their own text flow."""
-    previous = {}
-    center = None
-    neighbors = {}
-    for i, p in enumerate(root.iter(W+"p"), 1):
-        scope = next(p.iterancestors(W+"txbxContent", W+"footnote", W+"endnote"), root)
-        if i < number:
-            previous[scope] = (i, p)
-        elif i == number:
-            owner, center = scope, p
-            if scope in previous:
-                k, earlier = previous[scope]
-                neighbors[k] = earlier
-        elif center is not None and scope is owner:
-            neighbors[i] = p
-            break
-    if center is None:
-        raise ValueError("paragraph out of range")
-    return center, {i: ET.tostring(p, method="c14n", exclusive=True) for i, p in neighbors.items()}
+def final_text(pieces):
+    return "".join(item["text"] for item in pieces if item.get("change") not in ("del", "moveFrom"))
 
 
 def check_local(root, path, args):
@@ -138,14 +129,28 @@ def inspect(package, args):
         raise ValueError("--expect-text requires --original")
     if (bool(args.match) != has_format(args) or args.match is not None and
             (not args.match or not args.original or args.expect_text is not None)):
-        raise ValueError("verify a format with --original, --match and the requested character options")
+        raise ValueError("use --find TEXT to locate text; verify direct formatting with "
+                         "--original FILE --paragraph N --match TEXT and e.g. --bold (without --expect-text)")
+    if args.find is not None and (not args.find or args.original):
+        raise ValueError("--find requires nonempty text and cannot be combined with --original")
     for path in selected(package, part):
         root = xml(package, path)
         for i, p in enumerate(root.iter(W+"p"), 1):
             if args.paragraph is not None and i != args.paragraph:
                 continue
             found = True
-            row = dict(part=path, paragraph=i, pieces=describe(p, args.paragraph is not None))
+            pieces = describe(p, args.paragraph is not None, search=args.find is not None)
+            row = dict(part=path, paragraph=i)
+            if args.find is not None:
+                value = final_text(pieces)
+                start = value.find(args.find)
+                if start < 0:
+                    continue
+                # Count overlapping matches as ambiguous, just like span().
+                row["matches"] = sum(1 for _ in re.finditer("(?="+re.escape(args.find)+")", value))
+                row["context"] = value[max(0, start-32):start+len(args.find)+32]
+            if args.find is None or args.paragraph is not None:
+                row["pieces"] = pieces
             if args.original:
                 row["checked_neighbors"] = check_local(root, path, args)
             branch = next(p.iterancestors(MC+"Choice", MC+"Fallback"), None)
@@ -162,7 +167,7 @@ def inspect(package, args):
                 break
     if args.paragraph is not None and not found:
         raise ValueError("paragraph out of range")
-    if args.paragraph is None and part == "all":
+    if args.paragraph is None and part == "all" and args.find is None:
         from comments import read_comments
         yield from read_comments(package)
 
@@ -228,7 +233,7 @@ def replacement_runs(affected, new):
     return result
 
 
-def span(root, paragraph, old, *, paired=False):
+def span(root, paragraph, old, *, paired=False, position=None):
     if not old or paragraph < 1:
         raise ValueError("expected nonempty text and a positive paragraph number")
     # Fields can begin in an earlier paragraph and continue into this paragraph.
@@ -250,7 +255,7 @@ def span(root, paragraph, old, *, paired=False):
     spans = []
     for item in p:
         # Count visible text even inside a protected object, but never flatten it.
-        value = "".join(text(t) for t in item.iter(*TEXT)
+        value = "".join(token(t) for t in item.iter(*VISIBLE)
                         if next(t.iterancestors(W+"p")) is p
                         and next(t.iterancestors(W+"del", W+"moveFrom"), None) is None)
         plain = (not depth and item.tag == W+"r" and item.find(W+"t") is not None
@@ -262,9 +267,11 @@ def span(root, paragraph, old, *, paired=False):
             if next(field.iterancestors(W+"p")) is p:
                 depth += {"begin": 1, "end": -1}.get(field.get(W+"fldCharType"), 0)
     original = "".join(value for _, value, _ in spans)
-    start = original.find(old)
-    if start < 0 or start != original.rfind(old):
+    start = original.find(old) if position is None else position
+    if start < 0 or (position is None and start != original.rfind(old)):
         raise ValueError("search text must occur exactly once in the selected paragraph")
+    if not original.startswith(old, start):
+        raise ValueError("selection no longer matches the original paragraph")
     end = start + len(old)
     offset = 0
     affected, splits = [], []
@@ -288,6 +295,33 @@ def span(root, paragraph, old, *, paired=False):
         where = p.index(run)
         p[where:where+1] = pieces
     return p, affected
+
+
+def batch(root, args):
+    """Resolve every selection against the original. Edit from right to left to keep offsets stable."""
+    from local_check import replacements
+    groups = {}
+    for number, old, new in args.replace:
+        if not re.fullmatch(r"[1-9][0-9]*", number):
+            raise ValueError("expected a positive paragraph number for --replace")
+        edit = argparse.Namespace(action="replace", paragraph=int(number), old=old, new=new, author=args.author)
+        groups.setdefault(edit.paragraph, []).append(edit)
+    targets = {n: p for n, p in enumerate(root.iter(W+"p"), 1) if n in groups}
+    missing = groups.keys() - targets.keys()
+    if missing:
+        raise ValueError(f"paragraph {min(missing)} out of range")
+    for n, p in targets.items():
+        if next(p.iterancestors(W+"txbxContent", MC+"AlternateContent"), None) is not None:
+            raise ValueError(f"paragraph {n}: use a single replace for a text box or compatibility branch")
+    plans = {n: replacements(final_text(describe(targets[n], False, search=True)), edits) for n, edits in groups.items()}
+    for n, plan in plans.items():
+        for start, edit in reversed(plan):
+            try:
+                p, affected = span(root, n, edit.old, position=start)
+                apply_span(p, affected, edit, None)
+            except ValueError as exc:
+                raise ValueError(f"paragraph {n}: {exc}") from None
+    return groups
 
 
 def amend(root, args, comment_id=None):
@@ -397,20 +431,22 @@ def tracking(package, changes, enable):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("inspect", "replace", "insert", "format", "paragraph", "comment", "reply", "remove-comments",
+    for action in ("inspect", "replace", "batch", "insert", "format", "paragraph", "comment", "reply", "remove-comments",
                    "thread", "accept", "reject", "check", "edit-comment", "delete-paragraph",
                    "revise-insertion", "merge-runs"):
         cmd = commands.add_parser(action)
         cmd.add_argument("source", type=Path)
         if action not in ("inspect", "check"):
             cmd.add_argument("output", type=Path)
-        if action in ("inspect", "replace", "insert", "format", "paragraph", "accept", "reject"):
+        if action in ("inspect", "replace", "batch", "insert", "format", "paragraph", "accept", "reject"):
             cmd.add_argument("--part", default=None if action == "inspect" else MAIN)
         if action == "inspect":
             cmd.add_argument("--paragraph", type=int, help="one-based paragraph, including direct formatting")
             cmd.add_argument("--original", type=Path, help="verify final text and unchanged adjacent paragraphs")
             cmd.add_argument("--expect-text", help="expected full paragraph after edits (default: unchanged)")
-            cmd.add_argument("--match", help="verify the requested direct formatting on this unique string")
+            cmd.add_argument("--find", help="find literal text in the final view and show matching paragraphs")
+            cmd.add_argument("--match", help="verify formatting with --original FILE --paragraph N and e.g. --bold; "
+                                             "use --find TEXT to locate text")
             options(cmd, "format")
         if action in ("accept", "reject"):
             cmd.add_argument("--author", help="resolve only this reviewer's revisions")
@@ -419,13 +455,18 @@ def main():
             cmd.add_argument("paragraph", type=int)
             if action != "paragraph":
                 cmd.add_argument("old")
-        if action in ("replace", "insert", "format", "paragraph"):
+        if action in ("replace", "batch", "insert", "format", "paragraph"):
             cmd.add_argument("--all-linked", action="store_true", help="edit every use of a shared header/footer")
+        if action in ("replace", "insert", "format", "paragraph"):
             cmd.add_argument("--verify", action=argparse.BooleanOptionalAction,
                              help="check the saved selection and neighbors (default for ordinary single edits)")
-        if action in ("replace", "insert"):
+        if action == "batch":
+            cmd.add_argument("--replace", nargs=3, action="append", required=True, metavar=("PARAGRAPH", "OLD", "NEW"),
+                             help="repeat for distinct literal selections in the original; save and verify together")
+        if action in ("replace", "batch", "insert"):
             cmd.add_argument("--enable-tracking", action="store_true")
-            cmd.add_argument("new")
+            if action != "batch":
+                cmd.add_argument("new")
             mode = cmd.add_mutually_exclusive_group(required=True)
             mode.add_argument("--author", help="record a tracked edit with this author")
             mode.add_argument("--plain", action="store_true", help="edit without tracking")
@@ -503,7 +544,7 @@ def main():
                 amend(changes[MAIN], args, identifier)
             else:
                 anchor_reply(changes[MAIN], args.parent, identifier)
-        elif args.action in ("replace", "insert", "format", "paragraph"):
+        elif args.action in ("replace", "batch", "insert", "format", "paragraph"):
             if args.part == "all":
                 raise ValueError("target exactly one part")
             path, = selected(package, args.part)
@@ -519,6 +560,8 @@ def main():
                     raise ValueError("shared part: detach one section or choose --all-linked")
             if args.action == "paragraph":
                 updated = paragraphs(package, changes[path], args)
+            elif args.action == "batch":
+                groups = batch(changes[path], args)
             else:
                 amend(changes[path], args)
         else:
@@ -535,7 +578,11 @@ def main():
         elif getattr(args, "stop_tracking", False):
             tracking(package, changes, False)
         verification = None
-        if getattr(args, "verify", False) is not False:
+        if args.action == "batch":
+            from local_check import compare_groups
+            def verification(saved):
+                compare_groups(xml(package, path), xml(saved, path), groups)
+        elif getattr(args, "verify", False) is not False:
             from local_check import compare, supported_paragraph
             single = args.action != "paragraph" or (updated == [args.paragraph] and supported_paragraph(args))
             if args.verify and not single:
@@ -546,6 +593,8 @@ def main():
         save(package, args.output, changes, verify=verification)
         if args.action == "paragraph":
             print(json.dumps(dict(part=path, count=len(updated), first=updated[0], last=updated[-1])))
+        elif args.action == "batch":
+            print(json.dumps(dict(part=path, count=len(args.replace), checked=sorted(groups))))
 
 
 if __name__ == "__main__":

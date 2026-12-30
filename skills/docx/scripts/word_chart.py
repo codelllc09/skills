@@ -180,7 +180,8 @@ def chart(parts, anchor, path, *, width_mm=None, height_mm=None, align=None):
             break
         i += 1
     parts.create(name, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml", node)
-    parts.create(embedded, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", source(data, chart=False))
+    from validate_docx import WORKBOOK, require_valid
+    parts.create(embedded, WORKBOOK, require_valid(embedded, source(data, chart=False)))
     rels = ET.Element(REL+"Relationships", nsmap={None: REL[1:-1]})
     ET.SubElement(rels, REL+"Relationship", Id="rId1", Type=RID[1:-1]+"/package",
                   Target=f"../embeddings/data{i}.xlsx")

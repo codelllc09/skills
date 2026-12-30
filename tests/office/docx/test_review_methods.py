@@ -9,7 +9,7 @@ from docx import Document
 from lxml import etree as ET
 
 from test_docx import W, change, defaults, native, review, tree
-from validate import Schemas, audit
+from validate_docx import Schemas, audit
 
 
 class ReviewMethods(unittest.TestCase):

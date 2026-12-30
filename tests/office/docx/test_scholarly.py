@@ -18,7 +18,7 @@ from package_io import CT, REL, RID, TYPES, relpath, save, xml
 from review import MAIN, describe, text
 from sections import field_runs
 from source_list import B, to_csl
-from validate import Schemas, audit
+from validate_docx import Schemas, audit
 from word_refresh import preflight, signature
 
 

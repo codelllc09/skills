@@ -4,7 +4,13 @@
 
 ## 小改回归
 
-`test_variants.py` 改变文字切分、定位符、换行和书签位置，另在保存环节注入错稿，检查拒绝及清理。`test_review_methods.py` 覆盖修订和批注。`test_workflows.py` 覆盖文档级操作。工作表和图像对比用 `uv run --isolated --frozen --group exchange --project skills/docx python -m unittest discover -s tests/office/docx -p test_workflows.py`，图像对比另设 `OFFICE_RENDER=1`。
+`test_local_edits.py` 检查查找、同段和相邻段多处修改及修订回退。`test_variants.py` 改变文字切分、定位符、换行和书签位置，另在保存环节注入错稿，检查拒绝及清理。`test_review_methods.py` 覆盖修订和批注。`test_workflows.py` 覆盖文档级操作。
+
+`test_embedded.py` 检查内嵌工作簿及坏表引用。`test_preview.py` 将离散页与整稿对应页逐一比对。`test_interop.py` 覆盖[公开问题清单](../../../skills/docx/references/issues.md)中的跨编辑器用例。完整本地回归需 [XSD 压缩包](../../../skills/docx/references/edit.md#结构检查)、渲染工具和交换依赖。
+
+```bash
+OFFICE_RENDER=1 OFFICE_SCHEMAS="$XSD_ZIP" uv run --isolated --frozen --group exchange --project skills/docx python -B -m unittest discover -s tests/office/docx
+```
 
 ## 期刊格式题
 

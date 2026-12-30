@@ -692,7 +692,7 @@ def execute(skill, row, src, dest, entry, flags, exp):
 
 
 def inspect_output(path, schemas, baseline):
-    from validate import audit
+    from validate_docx import audit
     issues, checked, skipped = audit(path, schemas)
     new = Counter(issues) - baseline
     require(not new, f"new structural issues: {list(new)[:2]}")
@@ -718,7 +718,7 @@ def run(args, rows, recipes):
     from field_probes import previous_refreshes, refresh_flag, refresh_or_reuse
     from lxml import etree as et
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "skills/docx/scripts"))
-    from validate import Schemas, audit
+    from validate_docx import Schemas, audit
     schemas = Schemas(args.schemas) if args.schemas else None
     previous = previous_refreshes(getattr(args, "reuse_refresh", None), rows)
     original = {}

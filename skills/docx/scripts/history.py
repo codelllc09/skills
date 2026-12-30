@@ -133,7 +133,7 @@ def note_issues(package, require):
 
 
 def check(package, args):
-    from validate import audit
+    from validate_docx import audit, part_types
     issues = audit(args.source)[0]
     issues.extend(note_issues(package, getattr(args, "require_footnotes", False)))
     refs = Counter()
@@ -166,14 +166,18 @@ def check(package, args):
                 issues.append([old["part"], "comment lost or changed", old["comment"]])
     if len(ids) != len(comments):
         issues.append([COMMENTS, "duplicate comment ID"])
-    for row in comments:
-        if not refs[row["comment"]]:
-            issues.append([row["part"], "unanchored comment", row["comment"]])
     for ref in refs:
         if ref not in ids:
             issues.append([COMMENTS, "missing comment", ref])
-    if args.clean and (count or comments):
-        issues.append(["review", "remaining revisions or comments"])
-    print(json.dumps(dict(revisions=count, new_revisions=new, comments=len(comments), issues=issues),
+    total = len(comments)
+    if args.clean:
+        from comments import paths, TYPES_PREFIX
+        main = paths(package).get("comments")
+        for name, mime in part_types(package).items():
+            if mime == TYPES_PREFIX+"comments+xml" and name != main and name in package.NameToInfo:
+                total += len(xml(package, name).findall(W+"comment"))
+        if count or total:
+            issues.append(["review", "remaining revisions or comments"])
+    print(json.dumps(dict(revisions=count, new_revisions=new, comments=total, issues=issues),
                      ensure_ascii=False))
     return int(bool(issues))

@@ -2,13 +2,19 @@
 
 局部修改用 `review.py`，保存时自动回读。已知段号和唯一原文可直接改。复杂对象才用 `"${py[@]}" "$T/edit.py"` 运行自定义脚本。
 
+查文字用 `inspect --find`，略过删除和移出的文字。按 `part` 和 `paragraph` 定位，`matches` 大于 1 时补足上下文，选出段内唯一原文。
+
+多处换字用 `batch`。在同一部件内逐项指定，目标均以原稿为准。替换产生的文字不会再次被命中。选区须互不重叠且不跨域、链接、锚点或已有修订。文本框用单次 `replace`。只需干净稿时用 `--plain` 代替 `--author`。
+
 ```bash
+"${review[@]}" batch input.docx tracked.docx --author 审阅者 --replace 2 预计 估计 --replace 3 '15 mm' '16 mm'
 "${review[@]}" format input.docx styled.docx 2 '预计' --bold
 ```
 
-若用其他程序另存，可独立核对预期。普通命令成功后无需重复执行。
+若用其他程序另存，可独立核对一个目标段及未改邻段。检查完整段落文字用 `--expect-text`，核对直接格式用 `--match` 加格式选项。已自动回读的命令无需重复执行。
 
 ```bash
+"${review[@]}" inspect revised.docx --original input.docx --paragraph 2 --expect-text '修改后的完整段落'
 "${review[@]}" inspect styled.docx --original input.docx --paragraph 2 --match '预计' --bold
 ```
 
@@ -64,4 +70,18 @@ blind=("${py[@]}" "$S/scripts/blind.py")
 
 ## 结构检查
 
-`"${py[@]}" "$S/scripts/validate.py" final.docx` 检查部件、内容类型、关系和 XML。加 `--original input.docx` 分列新增问题和原有问题，默认仅新增问题返回失败。定稿加 `--final` 同时检查原有问题。按标准验收时加 `--schemas "$XSD_ZIP"`，传本地 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或内含的 Transitional XSD 压缩包。仅检查基础标记，扩展、跳过项和实际渲染另验。
+`"${py[@]}" "$S/scripts/validate_docx.py" final.docx` 检查文档及内嵌 XLSX 的部件、关系、XML 和表格引用。问题路径中 `!` 后为工作簿内部文件。加 `--original input.docx` 分列原有问题，默认仅新增问题返回失败。定稿加 `--final` 同时检查原有问题。
+
+首尾空格问题按部件和段号计数。同段内修好一处又新增一处时，`--original` 可能无法区分，定稿用 `--final`。
+
+单独改过图表数据时可用 `--workbook word/embeddings/data1.xlsx` 只查实际改动的工作簿。日常改字无需此步。单个工作簿超过 32 MiB 或解压后超过 64 MiB 需另验。
+
+按标准验收时加 `--schemas "$XSD_ZIP"`，传本地 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或内含的 Transitional XSD 压缩包。需要时可在临时目录准备，校验器会核对内层压缩包摘要。
+
+```bash
+XSD_ZIP="$T/part4.zip"
+curl -fL --proto '=https' --max-time 90 --max-filesize 50000000 -o "$XSD_ZIP" https://ecma-international.org/wp-content/uploads/ECMA-376-4_5th_edition_december_2016.zip
+"${py[@]}" "$S/scripts/validate_docx.py" final.docx --final --schemas "$XSD_ZIP"
+```
+
+`schema_checked` 为 0 表示未做 XSD 检查。仅验证基础标记，扩展、跳过项和实际渲染另验。

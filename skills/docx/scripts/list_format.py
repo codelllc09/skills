@@ -179,17 +179,27 @@ def apply(parts, args):
         parts.link("numbering", path)
     if source is not None:
         instance, allowed, default = reference(parts, ps[source-1], root)
-        if not continuing:
-            instance = deepcopy(instance)
-    else:
+    if not continuing:
         key = max([-1]+[int(n.get(W+"abstractNumId")) for n in root.findall(W+"abstractNum")])+1
-        abstract = definition(key, args.preset)
+        if source is not None:
+            # A new num alone can still continue another list in desktop Word.
+            instance = deepcopy(instance)
+            ref = instance.find(W+"abstractNumId")
+            abstract = deepcopy(next(n for n in root.findall(W+"abstractNum")
+                                     if n.get(W+"abstractNumId") == ref.get(W+"val")))
+            abstract.set(W+"abstractNumId", str(key))
+            for node in list(abstract):
+                if node.tag in (W+"nsid", W+"styleLink"):
+                    abstract.remove(node)
+            ref.set(W+"val", str(key))
+        else:
+            abstract = definition(key, args.preset)
+            instance = ET.Element(W+"num")
+            ET.SubElement(instance, W+"abstractNumId", {W+"val": str(key)})
+            allowed = {i: lvl for i, lvl in enumerate(abstract.findall(W+"lvl"), 1)}
+            default = 1
         position = next((i for i, n in enumerate(root) if n.tag in (W+"num", W+"numIdMacAtCleanup")), len(root))
         root.insert(position, abstract)
-        instance = ET.Element(W+"num")
-        ET.SubElement(instance, W+"abstractNumId", {W+"val": str(key)})
-        allowed = {i: lvl for i, lvl in enumerate(abstract.findall(W+"lvl"), 1)}
-        default = 1
     if args.from_indents:
         levels = from_indents(selected)
     else:

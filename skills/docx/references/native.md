@@ -121,4 +121,4 @@ fmt=("${py[@]}" "$S/scripts/chart_format.py")
 
 `switch in.docx out.docx word/charts/chart1.xml` 互换类别与系列，重读单元格并更新引用和缓存，保留嵌入工作簿。只支持带文字行列标题、数值常量的连续矩形和统一的系列格式。核对图例、横轴和首末数据点。
 
-改现有图表数值，用 `"${py[@]}" "$S/scripts/chart_edit.py" list in.docx` 查部件和数据范围，再用 `set in.docx out.docx word/charts/chart1.xml 'Data!B2' 48`。只改独立活页簿中的数值常量及对应缓存。另查标题、正文与单位。
+改现有图表数值，用 `"${py[@]}" "$S/scripts/chart_format.py" list in.docx` 查部件和数据范围，再用同一脚本的 `set in.docx out.docx word/charts/chart1.xml 'Data!B2' 48`。只改独立工作簿中的数值常量及对应缓存，自动核对工作簿。另查标题、正文与单位。其他工具改过的数据可单独做[工作簿检查](edit.md#结构检查)。

@@ -16,7 +16,7 @@ import xlsxwriter
 
 from test_docx import (CEX, CID, DOC, W, change, cli, defaults, edit, image_fixture, modern,
                        native, plain, review, sec, tree)
-from validate import Schemas, audit
+from validate_docx import Schemas, audit
 
 
 class Workflows(unittest.TestCase):

@@ -18,7 +18,7 @@ from native import Parts
 from package_io import check_conversion, editable, save, xml
 from review import MAIN, W
 from sections import require_untracked, settings
-from validate import audit
+from validate_docx import audit
 
 # Do not execute arbitrary instructions or external data sources when paginating.
 SAFE = set("TOC INDEX XE TC PAGEREF REF NOTEREF SEQ PAGE NUMPAGES SECTION SECTIONPAGES STYLEREF "

@@ -1,4 +1,4 @@
-"""Edit a Word chart's visible elements or switch its series without changing the workbook."""
+"""Edit a Word chart's visible elements, switch series, or change a checked numeric source."""
 import argparse
 from copy import deepcopy
 from decimal import Decimal
@@ -304,11 +304,14 @@ def main():
     show = actions.add_parser("list")
     fmt = actions.add_parser("edit")
     rotate = actions.add_parser("switch", help="switch row/column series of a rectangular data table")
-    for cmd in (show, fmt, rotate):
+    number = actions.add_parser("set", help="edit a numeric chart value and check its embedded workbook")
+    for cmd in (show, fmt, rotate, number):
         cmd.add_argument("source", type=Path)
-    for cmd in (fmt, rotate):
+    for cmd in (fmt, rotate, number):
         cmd.add_argument("output", type=Path)
         cmd.add_argument("chart", help="chart part shown by list")
+    number.add_argument("cell", help="e.g. Data!B2")
+    number.add_argument("value", type=Decimal)
     fmt.add_argument("--title")
     fmt.add_argument("--legend", choices=POSITIONS)
     for name in ("hide-axis", "show-axis"):
@@ -345,12 +348,29 @@ def main():
         root = xml(package, args.chart)
         before = ET.tostring(root)
         changes = {}
-        if args.mode == "switch":
-            from chart_series import switch
+        if args.mode in ("switch", "set"):
+            from validate_docx import MAX_BOOK, require_valid
             book = info["workbook"]
             if not book or not book.lower().endswith(".xlsx"):
                 raise ValueError("expected an embedded XLSX workbook")
-            switch(root, package.read(book))
+            if package.getinfo(book).file_size > MAX_BOOK:
+                raise ValueError("embedded XLSX exceeds review limit")
+            data = require_valid(book, package.read(book))
+            if args.mode == "switch":
+                from chart_series import switch
+                switch(root, data)
+            else:
+                from chart_edit import update_book, update_chart
+                unique_links(package, [book])
+                if (args.source.suffix.lower() != args.output.suffix.lower() or not args.value.is_finite()
+                        or not -307 <= args.value.adjusted() <= 307 or len(args.value.as_tuple().digits) > 15):
+                    raise ValueError("keep the document type and supply a finite number of at most 15 digits")
+                value = str(args.value)
+                sheet, count = update_chart(root, args.cell, value)
+                updated = require_valid(book, update_book(data, sheet, args.cell, value))
+                save(package, args.output, {args.chart: root, book: updated})
+                print(json.dumps(dict(chart=args.chart, workbook=book, cell=args.cell, cache_points=count)))
+                return
         else:
             edit(root, args)
             if args.monochrome:

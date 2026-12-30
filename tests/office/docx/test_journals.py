@@ -16,7 +16,7 @@ from lxml import etree as ET
 from test_docx import DOC, M, W, change, cli, defaults, eq, image_fixture, native, plain, review, rule_runs, sec, tree
 from format_checks import fields
 from review import text
-from validate import Schemas, audit
+from validate_docx import Schemas, audit
 
 
 DATA = [["Mode", "Time (s)"], ["A", "1.20"], ["B", "1.05"]]
