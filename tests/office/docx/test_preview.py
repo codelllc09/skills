@@ -43,6 +43,30 @@ class PreviewPages(unittest.TestCase):
                     preview.main()
                 self.assertFalse(dest.exists())
 
+    def test_writer_scratch_cleanup_on_failure(self):
+        caller = self.folder/"临时 文件"
+        caller.mkdir()
+        existing = caller/"dep-existing.d"
+        existing.write_bytes(b"untouched")
+        folders = []
+
+        def fail(command, *, env, **kwargs):
+            work = Path(command[command.index("--outdir")+1])
+            self.assertEqual({Path(env[k]).resolve() for k in ("TMPDIR", "TEMP", "TMP")}, {work})
+            self.assertEqual(os.environ["TEMP"], str(caller))
+            folders.append(work)
+            (work/"dep-123.d").write_bytes(b"test")
+            raise OSError("conversion failed")
+
+        with patch.dict(os.environ, TEMP=str(caller)), \
+                patch("sys.argv", ["preview.py", str(self.src), str(self.folder/"output")]), \
+                patch("preview.shutil.which", side_effect=lambda name: name), \
+                patch("preview.subprocess.run", side_effect=fail):
+            with self.assertRaisesRegex(OSError, "conversion failed"):
+                preview.main()
+        self.assertFalse(folders[0].exists())
+        self.assertEqual(existing.read_bytes(), b"untouched")
+
     def test_append_after_next_page_section(self):
         cover = defaults(Document())
         cover.add_section()
@@ -68,12 +92,16 @@ class PreviewPages(unittest.TestCase):
     def test_original_page_numbers(self):
         if os.environ.get("OFFICE_RENDER") != "1":
             return
-        baseline, selection, missing = [self.folder/name for name in ("all", "selection", "missing")]
-        cli("preview", self.src, baseline)
-        result, = cli("preview", self.src, selection, "--pages", "7,2,4-5,4")
+        temp, baseline, selection, missing = [self.folder/name for name in ("临时 文件", "all", "选定 页面", "missing")]
+        temp.mkdir()
+        src = self.src.rename(self.folder/"预览 样稿.docx")
+        with patch.dict(os.environ, TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp)):
+            cli("preview", src, baseline)
+            result, = cli("preview", src, selection, "--pages", "7,2,4-5,4")
+            cli("preview", src, missing, "--pages", "2,8", fail=True)
+        self.assertFalse(any(temp.iterdir()))
         self.assertEqual(result, dict(first=2, pages=4, numbers=[2, 4, 5, 7]))
         self.assertEqual({f.name for f in selection.iterdir()}, {f"page-{i}.png" for i in (2, 4, 5, 7)})
         for image in selection.iterdir():
             self.assertEqual(image.read_bytes(), (baseline/image.name).read_bytes())
-        cli("preview", self.src, missing, "--pages", "2,8", fail=True)
         self.assertFalse(missing.exists())

@@ -1,6 +1,7 @@
 """Render selected pages or an entire trusted Word document, retaining original page numbers."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -54,16 +55,18 @@ def main():
         raise ValueError("choose a new preview directory")
     with TemporaryDirectory() as work:
         folder = Path(work).resolve()
+        # Writer on Windows can leave dependency files outside its profile.
+        env = dict(os.environ, TMP=work, TEMP=work, TMPDIR=work)
         result = subprocess.run([office, "-env:UserInstallation="+(folder/"profile").as_uri(), "--headless",
                                  "--convert-to", fmt, "--outdir", str(folder), str(args.source.resolve())],
-                                capture_output=True, timeout=120)
+                                env=env, capture_output=True, timeout=120)
         pdf = folder/(args.source.stem+".pdf")
         if result.returncode or not pdf.is_file():
             detail = (result.stderr or result.stdout).decode(errors="replace").strip()
             raise ValueError("no PDF exported; check LibreOffice Writer (Impress alone cannot read DOCX), "
                              "the input and the requested pages. "+detail[-500:])
         subprocess.run(["pdftoppm", "-scale-to", "1400", "-png", str(pdf), str(folder/"page")],
-                       check=True, timeout=180)
+                       env=env, check=True, timeout=180)
         images = sorted(folder.glob("page-*.png"), key=lambda p: int(p.stem.split("-")[-1]))
         if not images or ranges and len(images) != sum(b-a+1 for a, b in ranges):
             raise ValueError("unexpected page count; verify the requested range")

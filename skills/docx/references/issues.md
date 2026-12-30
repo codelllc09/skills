@@ -4,13 +4,16 @@
 
 ## 待验
 
-- [ ] **桌面列表重启** [I#40814](https://api.github.com/repositories/965415649/issues/40814)。另起列表已分离编号定义。待 Word 另存重开后确认 81、82 之后的新组为 1、2，续编为 3，项目符号仍正确。
-- [ ] **批注与脚注的原生显示** [I#53077](https://api.github.com/repositories/965415649/issues/53077) [I#570](https://api.github.com/repositories/1061953414/issues/570)。待 Word 确认能看到点批注和范围批注的回复，脚注及跨页表格不提示修复。
-- [ ] **Windows 渲染** [I#24210](https://api.github.com/repositories/965415649/issues/24210) [I#27957](https://api.github.com/repositories/965415649/issues/27957) [I#30649](https://api.github.com/repositories/965415649/issues/30649) [I#2144](https://api.github.com/repositories/1061953414/issues/2144) [PR#2372](https://api.github.com/repositories/1061953414/pulls/2372)。临时目录已用 `as_uri()`，待实机验证含空格和中文的路径。
 - [ ] **核心属性的 XSD** [I#1864](https://api.github.com/repositories/1061953414/issues/1864)。`docProps/core.xml` 目前只查 XML 及关系，按标准验收时列入 `schema_skipped`。
+
+## 桌面 Word 实测
+
+- [x] ~~桌面列表重启~~ [I#40814](https://api.github.com/repositories/965415649/issues/40814)。Word 16.0.20625 另存重开并核对 PDF，81、82 之后的两项为圆点，新组从 1、2 开始，续编为 3。
+- [x] ~~批注、脚注和跨页表格的原生回读~~ [I#53077](https://api.github.com/repositories/965415649/issues/53077) [I#570](https://api.github.com/repositories/1061953414/issues/570)。Word 另存重开后，点批注和范围批注各有一条回复，脚注文本正确。三页均有表头，48 行数据连续。未见修复提示。批注按原生对象核对，未检查侧栏外观。
 
 ## 已修复
 
+- [x] ~~Windows 中文及空格路径预览~~ [I#24210](https://api.github.com/repositories/965415649/issues/24210) [I#27957](https://api.github.com/repositories/965415649/issues/27957) [I#30649](https://api.github.com/repositories/965415649/issues/30649) [I#2144](https://api.github.com/repositories/1061953414/issues/2144) [PR#2372](https://api.github.com/repositories/1061953414/pulls/2372)。Windows 11、Writer 25.2.7.2、Poppler 25.02.0 实测 30 页中 5 页与整稿对应页一致。子进程使用独立临时目录。见 `test_preview.py`。
 - [x] ~~只看局部也整稿转图~~ [I#38313](https://api.github.com/repositories/965415649/issues/38313) [I#44583](https://api.github.com/repositories/965415649/issues/44583)。局部改字自动回读。指定离散页时只导出所选页，`OFFICE_RENDER=1` 时 `test_preview.py` 比对每页图像。
 - [x] ~~复制编号格式仍共用计数定义~~ [I#40814](https://api.github.com/repositories/965415649/issues/40814)。`--like` 复制定义与实例，`--continue-from` 沿用原实例。见 `test_independent_list_and_explicit_continuation`。
 - [x] ~~结构检查遗漏孤立批注，词汇表掩盖正文错误~~ [I#1733](https://api.github.com/repositories/1061953414/issues/1733) [PR#1734](https://api.github.com/repositories/1061953414/pulls/1734) [I#1880](https://api.github.com/repositories/1061953414/issues/1880)。分开核对正文与词汇表关系，反查正文锚点。清稿另查遗留批注。见 `test_interop.py`。
