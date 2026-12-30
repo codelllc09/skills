@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from lxml import etree as ET
+from openpyxl import Workbook, load_workbook
 from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
@@ -330,6 +331,90 @@ def assets(tmp):
     assert images["locations"] == [dict(slide=1, shape=4, kind="image", layer="slide", index=1)]
 
 
+def source_table(tmp):
+    """Keep a workbook's two limits distinct through a second, title-only edit."""
+    sheet = tmp/"limits.xlsx"
+    source, filled, final = [tmp/(n+".pptx") for n in ("corporate", "filled", "shorter")]
+    expected = [["직급", "최저(만원)", "최고(만원)"], ["A", "0", "3800"], ["B", "4500", "7800"]]
+    book = Workbook()
+    book.active.append(expected[0])
+    book.active.append(["A", 0, 3800])
+    book.active.append(["B", 4500, 7800])
+    book.save(sheet)
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "급여 범위 비교 보고서"
+    frame = slide.shapes.add_table(3, 3, *map(Inches, [1, 2, 7, 2]))
+    deck.slides.add_slide(deck.slide_layouts[5]).shapes.title.text = "附录"
+    edits = []
+    for r, row in enumerate(load_workbook(sheet, data_only=True).active.values, 1):
+        for c, text in enumerate(row, 1):
+            frame.table.cell(r-1, c-1).text = "—"
+            edits.append(["--slide", "1", "--shape", str(frame.shape_id), "--cell", f"{r},{c}",
+                          "--text", "—", "--replace", str(text)])
+    deck.save(source)
+    batch(source, filled, edits)
+    edit = ["--slide", "1", "--title", "--text", "급여 범위 비교 보고서", "--replace", "급여 범위"]
+    cli("spot", filled, *edit, "-o", final)
+    check(filled, final, *edit, ok=True)
+    _, page = cli("deck", final, "--slide", 1)
+    assert [obj["rows"] for obj in page["objects"] if "rows" in obj] == [expected]
+    with ZipFile(source) as a, ZipFile(final) as b:
+        assert a.namelist() == b.namelist()
+        assert [p for p in a.namelist() if a.read(p) != b.read(p)] == ["ppt/slides/slide1.xml"]
+
+    def change(fn):
+        bad = tmp/"table-edit.pptx"
+        rewrite(final, bad, "ppt/slides/slide1.xml", lambda root: fn(root.find(".//"+qn("a:tbl"))))
+        report = compare(final, bad)
+        assert not any(text in str(report) for text in ["최고", "최저", "7800", "만원"])
+        for loc in report.get("locations", []):
+            assert loc["kind"] == "table" and loc["slide"] == 1 and loc["shape"] == frame.shape_id
+        return report
+
+    def header(tbl):
+        return tbl.find(qn("a:tr")).findall(qn("a:tc"))
+
+    def unit(tbl):
+        header(tbl)[2].find(".//"+qn("a:t")).text = "최고(원)"
+
+    wrong = change(unit)
+    assert wrong["locations"] == [dict(slide=1, shape=frame.shape_id, kind="table", field="text", row=1, column=3)]
+    swapped = change(lambda t: t.find(qn("a:tr")).insert(1, header(t)[2]))
+    assert [(x["row"], x["column"]) for x in swapped["locations"]] == [(1, 2), (1, 3)]
+
+    def extra(tbl):
+        grid = tbl.find(qn("a:tblGrid"))
+        grid.append(deepcopy(grid[-1]))
+        for row, text in zip(tbl.findall(qn("a:tr")), ("차이", "3800", "3300"), strict=True):
+            cell = deepcopy(row.findall(qn("a:tc"))[-1])
+            cell.find(".//"+qn("a:t")).text = text
+            row.append(cell)
+
+    inserted = change(extra)
+    assert [(x["field"], x["column"]) for x in inserted["locations"]] == [("width", 4)] + [("text", 4)]*3
+
+    def merge(tbl, enabled):
+        _, left, right = header(tbl)
+        left.set("gridSpan", "2" if enabled else "1")
+        right.set("hMerge", "true" if enabled else "false")
+
+    assert not change(lambda t: merge(t, False))["changes"]
+    merged = change(lambda t: merge(t, True))
+    assert merged["changes"] == [[1, "table_grid"]]
+    assert [(x["field"], x["row"], x["column"]) for x in merged["locations"]] == [
+        ("merge", 1, 2), ("merge", 1, 3)]
+    for tag, attr, field, axis in [("a:gridCol", "w", "width", "column"), ("a:tr", "h", "height", "row")]:
+        def shrink(tbl):
+            first, second = tbl.findall(".//"+qn(tag))[:2]
+            first.set(attr, str(int(first.get(attr)) + int(second.get(attr)) - 1000))
+            second.set(attr, "1000")
+
+        result = change(shrink)
+        assert result["changes"] == [[1, "table_grid"]]
+        assert [(x["field"], x[axis]) for x in result["locations"]] == [(field, 1), (field, 2)]
+
+
 def repack(blob):
     buffer = BytesIO()
     with ZipFile(BytesIO(blob)) as before, ZipFile(buffer, "w") as after:
@@ -418,6 +503,7 @@ if __name__ == "__main__":
         boundaries(tmp)
         charts(tmp)
         assets(tmp)
+        source_table(tmp)
         limit(tmp)
         templates(tmp)
         compatibility(tmp)

@@ -7,6 +7,7 @@
 ## 沿用模板或借鉴风格
 
 - 沿用原稿。用 `deck.py input.pptx --template` 按母版和版式部件 `part` 找示例页，勿只看同名版式。`slides: []` 表示该版式没有示例页。按内容选页、复制、填入新材料，保留原有标识和版心。确认旧日期、署名、数据和备注是否应当保留。
+- 另有来源表时，用模板定版式，按来源表核对 `objects[].rows` 的表头、列序、单位和数值。保留上下限及零值，未经要求不合列、不加计算列。后续只改文案时沿用已确认的表格和口径。
 - 删页会保留模板。`compose.py` 的 `review_unused_layouts` 列出本次失去全部示例页但仍保留的版式。对外发布前复查整稿 `--template`、备注和嵌入材料。需隔离旧内容时只借风格另建新稿。
 - 加 `--slide N` 查该页固定文字和图片 `fixed`、背景图 `background_images`、版式占位符 `slots`。按 `idx` 对应页内 `slide_ids`，`xywh` 是版式位置。`slide_only` 是未匹配版式的页内占位符。遇到 `ambiguous` 不猜对应关系。用普通 `--slide N` 核对位置与内容。母版和版式的 ID 不能直接交给 `spot.py`。仅改一页时不要改共享部件。
 - 仅借风格。用 `--style` 查主题和母版一级字样 `defaults`，不带文案和备注。可加 `--slide N`，默认略过隐藏页。`direct` 按声明统计字体、字号及纯色 RGB，每层只计一次，每类最多八项。版式占位符和原生图表内部样式另核。
@@ -63,7 +64,7 @@ with open("draft.pptx", "xb") as output:
 - `verified` 表示符合计划。按修改要求重算目标部件，容许同样式文字拆并。其余部件只比 ZIP 目录中的大小和 CRC，限可信文件。
 - `details` 标出符合 `expected`、漏改 `missing`、值不对 `wrong` 和额外修改 `unexpected`。不回显正文或网址。核对失败时看 `mismatched_parts` 和计划外的 `other_parts`。按 `review_slides` 复查指定页，出现 `review_deck` 则查整稿。
 - 经其他编辑器重存可能改写大量部件。比较同源两版用 `"${py[@]}" "$S/scripts/roundtrip.py" input.pptx revised.pptx`。支持 POTX 原稿。按页 ID 配对，`moves` 列原页码和新页码，删除按原页码，其余按新页码。重建 ID 的文稿需人工配对。空模板、未用版式另用 `deck.py --template` 核对。
-- `locations` 定位页内和备注图片、图表缓存及内嵌 XLSX。图表按对象、子图、系列、字段和点编号，均从 1 起。工作簿按内部路径和单元格定位，含共享字符串引用。重打包 `repacked` 表示各文件内容未变，`binding` 表示绑定变化，`unreadable` 需另查。定位不回显数值或标签，不推算公式。
+- `locations` 定位原生表格、页内和备注图片、图表缓存及内嵌 XLSX。表格按行列定位文字，`table_grid` 查行高、列宽和合并范围。图表按对象、子图、系列、字段和点编号，均从 1 起。工作簿按内部路径和单元格定位，含共享字符串引用。重打包 `repacked` 表示各文件内容未变，`binding` 表示绑定变化，`unreadable` 需另查。定位不回显数值或标签，不推算公式。
 - `formats` 核对字体、字号、字色、填充等声明，覆盖组内文字、表格、图表、备注及可见的母版和版式固定对象。`theme` 提示主题色或字体变化。实际显示仍看预览。段落、表格行列和固定对象序号 `ordinal` 从 1 起，字符偏移 `offset` 从 0 起。每类明细最多 50 条，局部核对优先保留异常，`omitted` 为省略总数。
 
 ## 字体检查

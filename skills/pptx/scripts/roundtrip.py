@@ -233,7 +233,7 @@ def snapshot(path):
                                 for s in shapes(slide.shapes) if s.element.tag == P+"cxnSp"],
                     layout=layouts.get(slide.slide_layout.part), animations=timeline(slide.element),
                     transitions=[signature(t) for t in slide.element.findall(P+"transition")],
-                    table_borders=[table_borders(t) for t in slide.element.iter(A+"tbl")],
+                    table_borders=[table_borders(t) for t in slide.element.iter(A+"tbl")], table_grid={},
                     charts=[], chart_sources=[], chart_titles=[], workbooks={}, images={}, _books={}, _points={})
         if page["layout"] is None:
             review.append((n, "layout outside slide masters"))
@@ -256,6 +256,8 @@ def snapshot(path):
                     layer = "slide" if owner is slide else "notes"
                     asset_diff.image_stamp(page["images"], layer, owner.part, blip, image.part)
         for shape in shapes(slide.shapes):
+            if shape.has_table:
+                page["table_grid"].update(asset_diff.table_grid(shape))
             if not shape.has_chart:
                 continue
             chart = shape.chart.part

@@ -1,4 +1,4 @@
-"""Locate media and chart changes without returning labels, values or links."""
+"""Locate table, media and chart changes without returning labels, values or links."""
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO
@@ -10,6 +10,7 @@ from lxml import etree as ET
 from format_checks import C, P, unsigned
 from format_diff import SHAPES, record
 from package_io import RID, parse
+from table_totals import flatten
 
 X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
@@ -74,6 +75,24 @@ def changed(left, right):
             yield key
 
 
+def table_grid(shape):
+    """A merge can conceal unchanged text. Track both spans and covered cells."""
+    table, sid = shape.table, shape.shape_id
+    for col, column in enumerate(table.columns, 1):
+        yield (sid, "width", None, col), column.width
+    for row, line in enumerate(table.rows, 1):
+        yield (sid, "height", row, None), line.height
+        for col, cell in enumerate(line.cells, 1):
+            merge = (cell.span_height, cell.span_width, cell._tc.hMerge, cell._tc.vMerge)
+            if merge != (1, 1, False, False):
+                yield (sid, "merge", row, col), merge
+
+
+def table_text(objects):
+    return {(obj["id"], "text", r, c): text for obj in flatten(objects)
+            for r, row in enumerate(obj.get("rows", ()), 1) for c, text in enumerate(row, 1)}
+
+
 def book_changes(a, b):
     """Open changed books only. Equal member bytes still leave a container change."""
     try:
@@ -117,6 +136,14 @@ def locate(report, slide, before, after):
     def add(**what):
         record(report, "locations", slide, what)
 
+    def table_changes(a, b):
+        for shape, field, row, col in changed(a, b):
+            coords = {k: v for k, v in (("row", row), ("column", col)) if v is not None}
+            add(kind="table", shape=shape, field=field, **coords)
+
+    table_changes(before["table_grid"], after["table_grid"])
+    if before["objects"] != after["objects"]:
+        table_changes(table_text(before["objects"]), table_text(after["objects"]))
     for owner in changed(before["images"], after["images"]):
         a, b = (page["images"].get(owner, []) for page in (before, after))
         for i in range(max(len(a), len(b))):
