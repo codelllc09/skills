@@ -10,7 +10,7 @@ license: MIT
 
 保留原件。未要求定稿时，明确指定的多页独立修改仍按小改处理。
 
-- **小改，用户马上看**。改字号、颜色、短语或备注，只核对目标和相邻对象。用 `spot.py` 单改或 `--batch` 一次写入并回读改动部件。无溢出风险就返回，不再解包、预览或整稿检查。
+- **小改，用户马上看**。改字号、颜色、短语或备注，只核对目标和相邻对象。`spot.py` 不覆盖已有文件。多处改动先找齐目标，用 [`--batch`](references/edit.md#文字与链接) 一次写入并回读。无溢出风险就返回，免做预览和整稿检查。
 - **局部可能溢出**。长标题、图片替换、图表标签变长，只查改动页，如 `deck.py revised.pptx --slides 3,8,13,19,26 --check --summary --preview "$T/pages"`。有遮挡、越界或共享资源才扩大检查。
 - **完整验证**。新建整套、全稿改版、重排分节、改公共样式或页码规则、定稿及一次性交付，按文末验收。改母版、主题、公共版式要覆盖全部引用页。
 
@@ -26,11 +26,13 @@ deck=("${py[@]}" "$S/scripts/deck.py")
 
 定位用 `"${deck[@]}" input.pptx --slide 2`。默认全稿，页码从 1 起。`--slides 3,8,12-14` 按原顺序去重，指定的隐藏页也会预览。首行 JSON 为文稿信息，随后每页一行，含对象 ID、文字、表格、图表和备注。`xywh` 用英寸，组内为局部坐标。`placeholder_type` 区分标题和正文。
 
-单页可加 `--objects top` 只看顶层和子项数，或 `--objects 7,12` 一次读齐指定对象。选组展开全组，选子项保留父组。只看检查或预览结果加 `--summary`。精简输出省略备注，保留整页提示，检查仍需 `--check`。
+`--slide N` 下，已知 ID 用 `--objects 7,12` 一次读齐。选组展开全组，选子项保留父组。只需顶层时用 `--objects top`，组内仅列子项数。跨组查全时读整页。
 
-`spot.py` 修改后回读直接格式，不传修改参数和 `-o` 则只读。用 `--title` 或 `--notes` 代替 `--shape` 选择标题或已有备注，表格加 `--cell 2,3`。用 `--text '原文'` 限定唯一短语，可跨 run，加 `--replace '新文'` 或 `--color 585858`。多处修改见[文字与链接](references/edit.md#文字与链接)。
+只看检查或预览结果加 `--summary`，与 `--objects` 互斥。两者均省略备注，保留整页提示，检查仍需 `--check`。
 
-[核对修改范围](references/edit.md#修改比对)时保留原参数，将 `-o` 换成 `--verify`。同稿版本比对用 `roundtrip.py`。
+`spot.py` 用 `--shape ID` 选单个对象，含普通标题文本框。表格加 `--cell 2,3`。唯一标题占位符用 `--title`，已有备注用 `--notes`。单改后回读直接格式，不传修改参数和 `-o` 则只读。`--text '原文'` 限定唯一短语，可跨 run，加 `--replace '新文'` 或 `--color 585858`。
+
+[核对修改范围](references/edit.md#修改比对)时保留原稿和全部修改参数，将 `-o 结果.pptx` 换成 `--verify 结果.pptx`。同稿版本比对用 `roundtrip.py`。
 
 按[现有模板组稿](references/edit.md#沿用模板或借鉴风格)，用 `"${deck[@]}" input.pptx --template` 查母版和版式，加 `--slide N` 看继承的固定内容和占位符。只借风格用 `--style`，事实取自新材料。
 
@@ -63,7 +65,7 @@ node "$T/create.cjs" deck.pptx
 ```
 
 - `--check` 查越界、遮挡、占位文字、图片几何、母版主题、分节、图表轴与标签、缓存和内嵌表。退出码 1 时查报错、`structural` 和 `review`。`partial` 列出未完整读取的对象，需看原页。`supplement` 提供兼容分支文字、公式片段、SmartArt 节点和嵌入类型。指定合计见[表格验算](references/edit.md#表格验算)。
-- `--preview` 用 LibreOffice 和 pdftoppm 将可信文件渲染到新目录。公式等需原生保真时，可加 [`--powerpoint DIR`](references/edit.md#原生重存检查) 使用同稿原生导出。先看 `overview-*.png`，再逐页看 `slide-*.png` 的缺字、溢出、遮挡、对齐和标签。隐藏页另查。
+- `--preview` 用 LibreOffice 和 pdftoppm 将可信文件渲染到新目录。公式等需原生保真时，可加 [`--powerpoint DIR`](references/edit.md#原生重存检查) 使用同稿原生导出。先看 `overview-*.png`，再逐页看 `slide-*.png` 的缺字、溢出、遮挡、对齐和标签，留意连线压字。隐藏页另查。
 - 跨机播放或疑似缺字时用[字体检查](references/edit.md#字体检查)，可对照播放端字体清单或同稿导出的 PDF。
-- 核对顺序和未修改页。核对备注或图表数值时按需完整读取相应页。改 XML、交付含内嵌工作簿或复杂对象的文件时用 `validate_pptx.py --final` 做[结构检查](references/edit.md#结构检查)。修正后复核受影响范围，缺少渲染条件时说明局限。
+- 核对顺序和未修改页。单查已有备注用 `spot.py 文件.pptx --slide N --notes`，图表数值按需读相应对象。改 XML、交付含内嵌工作簿或复杂对象的文件时用 `validate_pptx.py --final` 做[结构检查](references/edit.md#结构检查)。修正后复核受影响范围，缺少渲染条件时说明局限。
 - 指定 Microsoft PowerPoint 兼容验收时，对可信副本做[原生重存检查](references/edit.md#原生重存检查)，另核内嵌表。日常小改不启动 Office。

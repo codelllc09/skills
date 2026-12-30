@@ -54,7 +54,7 @@ with open("draft.pptx", "xb") as output:
 
 ## 修改比对
 
-核对一次 `spot.py` 操作时，传原稿、原修改要求和结果稿。只读，日常小改无需加跑。
+核对 `spot.py` 修改时，传原稿、修改要求和结果稿。连续改稿可将历次参数按顺序合成 `--batch`，用最初原稿核对最终稿。只传最后一步时，输入应为上一步的结果。日常小改无需加跑。
 
 ```bash
 "${py[@]}" "$S/scripts/spot.py" input.pptx --slide 1 --shape 2 --size 36 --verify revised.pptx
