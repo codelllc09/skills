@@ -12,7 +12,7 @@ def number(value):
     return Decimal(value.rstrip("%").replace(",", "")), value.endswith("%")
 
 
-def load_rules(path, count, selected):
+def load_rules(path, slides):
     rules = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(rules, list) or not rules:
         raise ValueError("expected a nonempty list of table checks")
@@ -25,7 +25,7 @@ def load_rules(path, count, selected):
             if not isinstance(items, list) or not items or any(type(n) is not int or n < 1 for n in items) or (
                     len(set(items)) != len(items)):
                 raise ValueError(f"{key}: use distinct positive integers")
-        if rule["total"] in rule["rows"] or rule["slide"] > count or selected and rule["slide"] != selected:
+        if rule["total"] in rule["rows"] or rule["slide"] not in slides:
             raise ValueError("invalid total row or slide outside selection")
     return rules
 

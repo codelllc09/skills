@@ -1,4 +1,6 @@
 """Native chart data and markup. Exercise the installed generator and CLI."""
+from io import BytesIO
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -6,8 +8,12 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from lxml import etree as ET
+from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter, coordinate_to_tuple
+from openpyxl.worksheet.table import Table
 
 from edit import cli
+from fixture import defense
 from styles import FIGURE, font_pairs, install
 
 KINDS = ("bar", "line", "area", "radar", "pie", "doughnut", "combo", "scatter", "bubble", "bubble3d", "bar3d")
@@ -46,8 +52,117 @@ def generate_charts(tmp, output):
     subprocess.run(["node", "charts.cjs", output, *KINDS], cwd=tmp, check=True, timeout=45)
 
 
+def check_generated_tables(path):
+    """These generated workbooks each contain just one rectangular dataset."""
+    with ZipFile(path) as pkg:
+        books = [n for n in pkg.namelist() if n.endswith(".xlsx")]
+        assert books
+        for name in books:
+            with ZipFile(BytesIO(pkg.read(name))) as book:
+                sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+                table = ET.fromstring(book.read("xl/tables/table1.xml"))
+                cells = sheet.findall("{*}sheetData/{*}row/{*}c")
+                rows, columns = zip(*(coordinate_to_tuple(c.get("r")) for c in cells))
+                expected = f"A1:{get_column_letter(max(columns))}{max(rows)}"
+                assert table.get("ref") == expected, (path.name, table.get("ref"), expected)
+                assert len(table.findall("{*}tableColumns/{*}tableColumn")) == max(columns)
+                assert not sheet.findall("{*}tableParts")  # do not activate an unused Excel table
+
+
+def replace_book(source, output, change):
+    with ZipFile(source) as outer, ZipFile(output, "x") as dest:
+        for n in outer.namelist():
+            blob = outer.read(n)
+            dest.writestr(n, change(blob) if n.endswith(".xlsx") else blob)
+
+
+def rewrite_part(blob, part, change):
+    stream = BytesIO()
+    with ZipFile(BytesIO(blob)) as old, ZipFile(stream, "w") as new:
+        assert part in old.namelist()
+        for name in old.namelist():
+            data = old.read(name)
+            if name == part:
+                changed = change(data)
+                assert data != changed
+                data = changed
+            new.writestr(name, data)
+    return stream.getvalue()
+
+
+def table_cases(tmp, schemas):
+    for kind, ref, issue in (("default", "A1:B5'", "invalid table range"),
+                             ("bubble", "A1:C3", "incomplete generated table range"),
+                             ("line", "A1:D5", "table column count")):
+        source, bad = tmp/(kind+".pptx"), tmp/(kind+"-bad.pptx")
+        def set_ref(data):
+            root = ET.fromstring(data)
+            root.set("ref", ref)
+            return ET.tostring(root)
+
+        replace_book(source, bad, lambda b: rewrite_part(b, "xl/tables/table1.xml", set_ref))
+        before = bad.read_bytes()
+        assert issue in cli("deck", bad, "--slide", 1, "--check", fails=True)
+        result = json.loads(cli("validate_pptx", bad, "--final", fails=True))
+        assert any("!xl/tables/table1.xml" in item[0] and item[1] == issue for item in result["issues"])
+        inherited, = cli("validate_pptx", bad, "--original", bad)
+        assert inherited["preexisting"] and not inherited["issues"]
+        cli("validate_pptx", bad, "--original", bad, "--final", fails=True)
+        assert bad.read_bytes() == before
+        report, = cli("validate_pptx", source, "--final", *schemas)
+        assert report["workbooks"] == 1 and report["xsd_requested"] == bool(schemas)
+        assert (report["schema_checked"] > 0) == (report["embedded_schema_checked"] > 0) == bool(schemas)
+        if kind == "default":
+            twice = tmp/"stale-and-invalid.pptx"
+            replace_book(bad, twice, lambda b: rewrite_part(b, "xl/worksheets/sheet1.xml",
+                         lambda data: data.replace(b">2.5<", b">2.4<")))
+            report = cli("deck", twice, "--check", fails=True)
+            assert issue in report and "inconsistent chart cache" in report
+            if schemas:
+                wrong = tmp/"bad-sheet-attribute.pptx"
+                replace_book(bad, wrong, lambda b: rewrite_part(b, "xl/worksheets/sheet1.xml",
+                             lambda data: data.replace(b"<worksheet ", b'<worksheet unknown="1" ')))
+                plain = json.loads(cli("validate_pptx", wrong, "--final", fails=True))
+                assert not plain["xsd_requested"] and plain["issues"] == result["issues"]
+                strict = json.loads(cli("validate_pptx", wrong, "--final", *schemas, fails=True))
+                assert any(row[1] == issue for row in strict["issues"]), strict
+                assert any(row[1] == "schema" and row[0].endswith("!xl/worksheets/sheet1.xml")
+                           for row in strict["issues"])
+
+
+def real_table(tmp, schemas):
+    """An actual table can be smaller than the data and live next to other worksheets."""
+    def with_table(blob):
+        wb = load_workbook(BytesIO(blob))
+        wb.active["D1"], wb.active["D2"], wb.active["D3"] = "备注", "甲", "乙"
+        wb.active.add_table(Table(displayName="Table1", ref="D1:D3"))
+        out = BytesIO()
+        wb.save(out)
+        return out.getvalue()
+
+    raw, source = tmp/"input.pptx", tmp/"small-table.pptx"
+    defense(raw)
+    replace_book(raw, source, with_table)
+    before = source.read_bytes()
+    cli("validate_pptx", source, "--final", *schemas)
+    cli("deck", source, "--check", "--slide", 2)
+    assert source.read_bytes() == before
+    for part, change, reason in (
+            ("xl/worksheets/_rels/sheet1.xml.rels", lambda b: b.replace(b"/table1.xml", b"/absent.xml"),
+             "missing target"),
+            ("xl/worksheets/_rels/sheet1.xml.rels", lambda b: b.replace(b'/table"', b'/image"'),
+             "invalid worksheet table link"),
+            ("xl/worksheets/sheet2.xml", lambda b: b[:-4], "XML syntax")):
+        bad = tmp/(reason+".pptx")
+        replace_book(source, bad, lambda b: rewrite_part(b, part, change))
+        report = json.loads(cli("validate_pptx", bad, "--final", fails=True))
+        assert any(row[1] == reason for row in report["issues"]), report
+        assert reason in cli("deck", bad, "--check", "--slide", 2, fails=True)
+        cli("deck", bad, "--check", "--slide", 1)
+
+
 def check_chart(path, schemas):
-    cli("validate", path, "--final", *schemas)
+    cli("validate_pptx", path, "--final", *schemas)
     _, page = cli("deck", path, "--check")
     chart, = [obj for obj in page["objects"] if "series" in obj]
     with ZipFile(path) as archive:
@@ -133,7 +248,12 @@ if __name__ == "__main__":
         tmp = Path(folder)
         install(tmp)
         generate_charts(tmp, tmp)
+        subprocess.run(["node", "create.cjs", "default.pptx"], cwd=tmp, check=True, timeout=30)
+        for kind in ("default", *KINDS):
+            check_generated_tables(tmp/(kind+".pptx"))
         schemas = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
+        table_cases(tmp, schemas)
+        real_table(tmp, schemas)
         for kind in KINDS:
             check_chart(tmp/(kind+".pptx"), schemas)
         bad = tmp/"axis.pptx"

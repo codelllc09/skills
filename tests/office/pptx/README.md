@@ -1,4 +1,6 @@
-# PPTX 回归 · 76 题
+# PPTX 回归 · 81 题
+
+[维护清单](TASKS.md)
 
 截至 2026-12-30。4 道 [PPTArena](https://huggingface.co/datasets/mofengenden/PPTArena/tree/d583499733511679cba591d333dda3092a751320) 题，数据卡标注 MIT。按题下载，生成结果后再取参考稿，核对 SHA-256，用完清理。其余为原创中文题。指令由固定脚本执行，独立验收，含只读和诊断题。未做[模型评分](https://github.com/michaelofengenden/PPTArena/blob/ee2924090f05b2ec4d3cec33c052be2b4f39a7a1/run_evaluation.py)或视觉盲评。
 
@@ -82,8 +84,15 @@
 | CN70 · 长列表 | 改 54 段字号并误改邻框 | 50 条明细保留异常，另报省略 5 条 | 无计划比对 → 通过 |
 | CN71 · POTX | 改标题字号后另存 PPTX，对照源模板 | 局部核对通过，整稿仅报标题字号。两份空稿提示另查模板 | 拒读源模板 → 通过 |
 | CN72 · 兼容分支 | 换序，改备用分支文字，在另一页新增分支 | 识别同一提示下的内容变化，按新页码区分已有和新增提示 | 只提示 → 通过 |
+| CN73 · 图表工作簿 | 生成默认示例及 11 种图表 | 按实际单元格核对表范围与列数，不启用闲置表 | 末尾多引号或气泡图行数错误 → 通过 |
+| CN74 · 内表结构 | 改坏表引用、列数、关系或附表 XML | 定位工作簿内路径，合法局部表和附表通过。另改缓存须同时报错 | 只查外层 → 拦截 |
+| CN75 · 内层 XSD | 让坏表与非法工作表属性并存 | 默认报坏表，传标准包后两项均报，分列内外层数量 | 漏检内层 → 通过 |
+| CN76 · 30 页局部改 | 一次改 3、8、13、19、26 页 | 仅这五个部件改变。邻框、备注和原稿不动。第 6 页旧越界只在选中时报告 | 原支持批改 → 返回已核页码 |
+| CN77 · 分散选页 | 在第 4、13、25 页隐藏时预览并验算 | 按页底色复核 5 张选页、单页 13 及 27 张整稿可见页，越界、反向范围或验算超出所选均拒绝 | 只能查一页或整稿 → 通过 |
 
 ## 反例与边界
+
+- CN73–75 见 `charts.py`，CN76–77 见 `selection.py`。PptxGenJS 4.0.1 的内表问题在原库直出也能复现。定稿用 `validate_pptx.py`。有 XSD 才测非法属性，有 `OFFICE_RENDER=1` 才核实渲染像素。
 
 - CN61–72 见 `differences.py`。基线 `d7dc9a9`。比对同源稿的声明，不推断最终像素。局部核对按目标 XML 和非目标部件的大小、CRC 筛查。4 道公开题先核对修改计划，再取参考稿独立验收。
 
@@ -126,7 +135,7 @@ flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 -
 flock -s . uv run --isolated --frozen --no-build --no-python-downloads --project skills/pptx python -B -X utf8 tests/office/pptx/arena.py
 ```
 
-原生回归单独运行。先生成到新目录，需 npm 依赖。再将输入和脚本放到 Windows，输出目录须不存在。最后对照原稿核对原生页码、隐藏状态、分节、母版数及对象数。`verify` 设置 `OFFICE_SCHEMAS` 时也检查重存前后的基础标记。
+原生回归单独运行。先生成到新目录，需 npm 依赖。再将输入和脚本放到空闲 Windows 桌面，输出目录须不存在。最后对照原稿核对原生页码、隐藏状态、分节、母版数及对象数。`verify` 设置 `OFFICE_SCHEMAS` 时也检查重存前后外层和内嵌 XLSX 的基础标记。下列重存不含原生编辑图表数据。
 
 ```bash
 native=(uv run --isolated --frozen --no-build --no-python-downloads --project skills/pptx python -B -X utf8 tests/office/pptx/native.py)

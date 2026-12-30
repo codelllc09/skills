@@ -322,7 +322,8 @@ def main():
         if args.output:
             save(package, args.output, parts.changes)
         if args.batch:
-            result = dict(edits=len(tasks), parts=list(parts.changes))
+            result = dict(edits=len(tasks), parts=list(parts.changes),
+                          checked_slides=sorted({job.slide for job in tasks}))
         elif args.output:
             with ZipFile(args.output) as saved:
                 parts = Parts(saved)

@@ -164,6 +164,27 @@ async function save(deck, output) {
   const put = (path, doc) => zip.file(path, serializer.serializeToString(doc));
   const types = await read("[Content_Types].xml");
   const fonts = reports.get(deck);
+  // PptxGenJS 4.0.1 leaves an unused table in its chart workbooks. Its
+  // range ends in an apostrophe, or uses the column count as the last bubble row.
+  for (const file of zip.file(/^ppt\/embeddings\/Microsoft_Excel_Worksheet\d+\.xlsx$/)) {
+    const book = await JSZip.loadAsync(await file.async("nodebuffer"));
+    const table = book.file("xl/tables/table1.xml"), sheet = book.file("xl/worksheets/sheet1.xml");
+    if (!table || !sheet || book.file(/^xl\/(worksheets|tables)\/[^/]+\.xml$/).length !== 2) continue;
+    const data = parser.parseFromString(await sheet.async("string"), "application/xml");
+    if (data.getElementsByTagNameNS("*", "tableParts").length) continue;
+    const def = parser.parseFromString(await table.async("string"), "application/xml");
+    const ref = def.documentElement.getAttribute("ref");
+    const match = /^A1:([A-Z]+)([1-9]\d*)'?$/.exec(ref);
+    if (!match || def.documentElement.getAttribute("name") !== "Table1") continue;
+    const rows = all(data, "row");
+    const last = rows.at(-1)?.getAttribute("r");
+    if (!last || !all(rows[0], "c").some(c => c.getAttribute("r") === match[1] + "1")) continue;
+    const expected = "A1:" + match[1] + last;
+    if (ref === expected) continue;
+    def.documentElement.setAttribute("ref", expected);
+    book.file(table.name, serializer.serializeToString(def));
+    zip.file(file.name, await book.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }));
+  }
   function splitFonts(doc, chart = false) {
     if (!fonts) return false;
     // The shared pie/ring label style ignores dataLabelFontFace even when each point uses it.

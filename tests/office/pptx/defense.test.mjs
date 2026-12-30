@@ -43,3 +43,5 @@ test("pptx checks inherited links, notes, image content, plot types and numeric 
 	t => suite(t, "integrity.py"));
 test("pptx distinguishes planned edits, formatting drift and slide order",
 	t => suite(t, "differences.py"));
+test("pptx checks and renders disjoint local edits using original slide numbers",
+	t => suite(t, "selection.py"));

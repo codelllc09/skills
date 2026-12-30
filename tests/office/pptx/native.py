@@ -84,7 +84,7 @@ def prepare(out, tmp):
     repair(out/"chart.pptx", tmp/"oversized.pptx", out/"repaired.pptx", 0)
     repair(out/"original.pptx", tmp/"signed.pptx", out/"negative.pptx", 2**32)
     for stem in PAGES:
-        cli("validate", out/(stem+".pptx"), "--final")
+        cli("validate_pptx", out/(stem+".pptx"), "--final")
 
 
 def verify_state(path, state):
@@ -109,21 +109,21 @@ def verify_state(path, state):
 def check_resave(path, schema):
     """Report raw desktop XSD errors separately from the verified repair copy."""
     if not schema or path.stem not in ("pie", "doughnut"):
-        cli("validate", path, "--final", *schema)
+        cli("validate_pptx", path, "--final", *schema)
         return
     with TemporaryDirectory() as tmp:
         copy = Path(tmp)/path.name
         info, = cli("compose", path, copy, "--repair-label-extensions")
         removed = info["label_extensions_removed"]
         if not removed:
-            cli("validate", path, "--final", *schema)
+            cli("validate_pptx", path, "--final", *schema)
             return
-        issues = json.loads(cli("validate", path, "--final", *schema, fails=True))["issues"]
+        issues = json.loads(cli("validate_pptx", path, "--final", *schema, fails=True))["issues"]
         assert len(issues) == removed and all(
             issue[1] == "schema" and "/c:dLbls/" in issue[2] and "/c:extLst/c:ext" in issue[2]
             for issue in issues), issues
         print(path.name, "raw XSD failed:", removed, "empty label extensions. Checking a separate copy.")
-        cli("validate", copy, "--final", *schema)
+        cli("validate_pptx", copy, "--final", *schema)
         cli("roundtrip", path, copy)
 
 
@@ -143,7 +143,7 @@ def verify(inputs, results):
             for phase in ("before", "after"):
                 png = results/(stem+"."+phase)/f"slide-{i}.png"
                 assert sha256(png.read_bytes()).hexdigest().upper() == page["png"], png
-        cli("validate", inputs/name, "--final", *schema)
+        cli("validate_pptx", inputs/name, "--final", *schema)
         check_resave(results/name, schema)
         data, = cli("roundtrip", inputs/name, results/name)
         assert data["slides"] == [count, count], name

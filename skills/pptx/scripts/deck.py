@@ -31,19 +31,22 @@ def check_chart(chart):
     from openpyxl import load_workbook
     from openpyxl.utils.exceptions import InvalidFileException
     from chart_data import compare, values
+    from validate_pptx import workbook
     refs = list(chart.part._element.iter(C+"numRef", C+"strRef", C+"multiLvlStrRef"))
     if not refs:
         return ["no linked data ranges"]
+    findings = []
     try:
         part = chart.part.chart_workbook.xlsx_part
         if part is None:
             return ["missing embedded workbook"]
+        issues, _, _ = workbook(str(part.partname).lstrip("/"), part.blob)
+        findings.extend(f"{entry[1]}: {entry[0]}" for entry in issues)
         with pywarnings.catch_warnings():
             pywarnings.filterwarnings("ignore", message="Workbook contains no stylesheet", module="openpyxl.*")
             book = load_workbook(BytesIO(part.blob), read_only=True, data_only=True, keep_links=False)
-    except (KeyError, ValueError, BadZipFile, InvalidFileException, ET.XMLSyntaxError):
-        return ["external or unreadable workbook"]
-    findings = []
+    except (KeyError, ValueError, OSError, BadZipFile, InvalidFileException, ET.XMLSyntaxError):
+        return findings or ["external or unreadable workbook"]
     try:
         if any(not 0 <= int(n.get("val", "-1")) <= MAX_AXIS_ID
                for n in chart.part._element.iter(C+"axId", C+"crossAx")):
@@ -230,7 +233,7 @@ def issues(objects, width, height, *, parent_hidden=False):
             yield ["overlap", a["id"], b["id"]]
 
 
-def render(source, directory, numbers, single=None):
+def render(source, directory, numbers, selected):
     from PIL import Image, ImageDraw
     with ZipFile(source) as package:
         check_conversion(package)
@@ -242,29 +245,25 @@ def render(source, directory, numbers, single=None):
         folder = Path(tmp)
         profile = (folder / "profile").as_uri()
         export = "pdf"
-        if single is not None:
-            numbers = [single]
+        if selected:
             export = "pdf:impress_pdf_Export:" + json.dumps({
                 "ExportHiddenSlides": {"type": "boolean", "value": "true"},
-                "PageRange": {"type": "string", "value": str(single)}})
+                "PageRange": {"type": "string", "value": ",".join(map(str, numbers))}})
         subprocess.run([office, "-env:UserInstallation=" + profile, "--headless",
                         "--convert-to", export, "--outdir", tmp, str(source.resolve())],
                        check=True, timeout=120, stdout=subprocess.DEVNULL)
         pdf = folder / (source.stem + ".pdf")
         if not pdf.is_file():
             raise SystemExit("LibreOffice did not produce a PDF")
-        subprocess.run(["pdftoppm", "-scale-to", "1440", "-png", str(pdf), str(directory / "slide")],
+        subprocess.run(["pdftoppm", "-scale-to", "1440", "-png", str(pdf), str(folder / "slide")],
                        check=True, timeout=180)
-    pages = sorted(directory.glob("slide-*.png"), key=lambda p: int(p.stem.split("-")[-1]))
-    if len(pages) != len(numbers):
-        raise SystemExit("page count mismatch; verify hidden slides and export settings")
-    # PDF page numbers exclude hidden slides. Restore original slide numbers on disk.
-    for path, number in reversed(list(zip(pages, numbers))):
-        dest = directory/f"slide-{number}.png"
-        if path != dest:
-            path.rename(dest)
-    pages = [directory/f"slide-{number}.png" for number in numbers]
-    if single is not None:
+        rendered = sorted(folder.glob("slide-*.png"), key=lambda p: int(p.stem.split("-")[-1]))
+        if len(rendered) != len(numbers):
+            raise SystemExit("page count mismatch; verify hidden slides and export settings")
+        pages = [directory/f"slide-{number}.png" for number in numbers]
+        for path, dest in zip(rendered, pages):
+            shutil.move(path, dest)
+    if selected and len(numbers) == 1:
         return
     for start in range(0, len(pages), 12):
         chunk = pages[start:start+12]
@@ -294,7 +293,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("--preview", type=Path, help="new directory for preview images")
-    parser.add_argument("--slide", type=int, help="limit inspection and preview to this one-based slide")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--slide", type=int, help="limit inspection and preview to this one-based slide")
+    scope.add_argument("--slides", help="inspect, check or preview slides once in deck order, e.g. 3,8,12-14")
     parser.add_argument("--check", action="store_true", help="flag geometry, placeholders and chart data issues")
     parser.add_argument("--totals", type=Path, help="JSON list of native table totals to verify")
     inspect = parser.add_mutually_exclusive_group()
@@ -302,13 +303,22 @@ def main():
     inspect.add_argument("--style", action="store_true", help="sample fonts and colors without slide text or notes")
     parser.add_argument("--layout", metavar="PART", help="inspect a layout by part even without a sample slide")
     args = parser.parse_args()
+    if args.slides is not None and (args.template or args.style):
+        parser.error("use --slide or the whole deck for template and style inspection")
     if args.layout is not None and (not args.template or args.slide is not None):
         parser.error("use --layout with --template and without --slide")
     if (args.template or args.style) and (args.check or args.preview or args.totals):
         parser.error("inspect the template or style separately from checks and previews")
     deck = read_deck(args.source)
-    if args.slide is not None and not 1 <= args.slide <= len(deck.slides):
-        parser.error("slide out of range")
+    selected = args.slide is not None or args.slides is not None
+    if selected:
+        from compose import selection
+        spec = str(args.slide) if args.slide is not None else args.slides
+        if not spec:
+            raise ValueError("empty slide selection")
+        numbers = sorted(set(selection(spec, len(deck.slides))))
+    else:
+        numbers = range(1, len(deck.slides)+1)
     width, height = (round(v / Inches(1), 4) for v in (deck.slide_width, deck.slide_height))
     if args.template or args.style:
         from template_info import style, template
@@ -320,7 +330,7 @@ def main():
         return
     layouts = [[layout.name for layout in master.slide_layouts] for master in deck.slide_masters]
     structural = []
-    if args.check and args.slide is None:
+    if args.check and not selected:
         from validate import audit
         structural = audit(args.source)[0]
         for part in deck.part.package.iter_parts():
@@ -329,17 +339,16 @@ def main():
                 structural.append((part.partname.lstrip("/"), "wrong JPEG content type", part.content_type))
     if args.totals:
         from table_totals import load_rules, table_issues
-        rules = load_rules(args.totals, len(deck.slides), args.slide)
+        rules = load_rules(args.totals, numbers)
     print(json.dumps(dict(inches=[width, height], slides=len(deck.slides), layouts=layouts,
                           structural=structural), ensure_ascii=False))
     visible = []
     warnings = bool(structural)
     wrong_sum = False
-    numbers = [args.slide] if args.slide else range(1, len(deck.slides)+1)
     for i in numbers:
         slide = deck.slides[i-1]
         hidden = slide.element.get("show", "1") in ("0", "false", "off")
-        if not hidden:
+        if selected or not hidden:
             visible.append(i)
         objects = [describe(shape, args.check) for shape in slide.shapes]
         flags = list(issues(objects, width, height))
@@ -347,7 +356,7 @@ def main():
             from line_checks import crossings
             flags.extend(alternate_chart_issues(slide))
             flags.extend(crossings(slide.element.find(P+"cSld/"+P+"spTree")))
-        if args.check and args.slide is not None:
+        if args.check and selected:
             from format_checks import chart_issues, slide_issues
             flags.extend(slide_issues(slide.element))
             for rel in slide.part.rels.values():
@@ -365,7 +374,7 @@ def main():
                               notes=notes.text if notes is not None else "", objects=objects,
                               review=flags), ensure_ascii=False))
     if args.preview:
-        render(args.source, args.preview, visible, args.slide)
+        render(args.source, args.preview, visible, selected)
     if wrong_sum or (args.check and warnings):
         raise SystemExit(1)
 

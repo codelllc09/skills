@@ -40,7 +40,7 @@ with open("draft.pptx", "xb") as output:
 - 模板可直接用 `deck.py` 查看。用 `spot.py input.potx --slide 1 --title --bold -o revised.pptx` 改标题并另存演示稿，保留模板。
 - `--title` 选择唯一的标题占位符。普通文本框用 `--shape ID`，表格另加 `--cell 行,列`，从 1 起，合并区选左上角。`--level 0` 只改顶层段落。
 - `--text` 不跨段或换行。等长替换保留各段格式，不等长替换须格式和链接一致。已有点击动作不覆盖。给唯一短语加链接用 `--text 资料 --link https://example.org/`。
-- 多处已定位的修改用 `spot.py input.pptx --batch edits.json -o revised.pptx`。依次执行，全部成功才写一次。例中改第 2 页标题和备注。局部修改只回读目标，跨页批改按完整验收。
+- 多处已定位的修改用 `spot.py input.pptx --batch edits.json -o revised.pptx`。依次执行，全部成功才写一次。例中改第 2 页标题和备注。`checked_slides` 为已回读改动部件的页码，`parts` 为部件名。跨页的独立小改也到此为止。担心溢出才用 `deck.py revised.pptx --slides 3,8,13,19,26 --check --preview "$T/pages"`。模板和风格查询只支持单页或整稿。
 
 ```json
 [
@@ -124,7 +124,17 @@ deck.save("revised.pptx")
 
 共用主题的母版用 `"${py[@]}" "$S/scripts/compose.py" in.pptx out.pptx --repair-themes` 分离主题并恢复备注母版顺序。检查备注页缩略图、正文和页码。
 
-`"${py[@]}" "$S/scripts/validate.py" final.pptx` 检查部件、内容类型、关系和 XML。加 `--original input.pptx` 分列新增问题和原有问题，默认仅新增问题返回失败。定稿加 `--final` 同时检查原有问题。按标准验收时加 `--schemas "$XSD_ZIP"`，传本地 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或内含的 Transitional XSD 压缩包。仅检查基础标记，扩展、跳过项和实际渲染另验。
+`"${py[@]}" "$S/scripts/validate_pptx.py" final.pptx --final` 检查演示文稿及内嵌 XLSX 的部件、内容类型、关系和 XML，另查表引用和列数。`!` 分隔工作簿与内部路径。通用 `validate.py` 只查外层包。比较同源稿加 `--original input.pptx`，默认只对新增问题报错，定稿保留 `--final` 同时检查已有问题。
+
+按标准验收时加 `--schemas "$XSD_ZIP"`。传本地 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或内含的 Transitional XSD 包。缺包时可按需获取，校验器核对内包摘要。
+
+```bash
+XSD_ZIP="$T/part4.zip"
+curl -fsSL https://ecma-international.org/wp-content/uploads/ECMA-376-4_5th_edition_december_2016.zip -o "$XSD_ZIP"
+"${py[@]}" "$S/scripts/validate_pptx.py" final.pptx --final --schemas "$XSD_ZIP"
+```
+
+`xsd_requested=false` 表示未做 XSD 校验。`schema_checked` 和 `embedded_schema_checked` 分别计外层及工作簿内已校验的 XML。`schema_skipped` 列出未匹配的 XML。关系、类型清单走结构检查，扩展、其他嵌入格式及实际显示另验。
 
 ## 原生重存检查
 
@@ -146,6 +156,6 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 
 ```bash
 "${py[@]}" "$S/scripts/compose.py" saved.pptx fixed.pptx --repair-label-extensions
-"${py[@]}" "$S/scripts/validate.py" fixed.pptx --schemas "$XSD_ZIP" --final
+"${py[@]}" "$S/scripts/validate_pptx.py" fixed.pptx --schemas "$XSD_ZIP" --final
 "${py[@]}" "$S/scripts/roundtrip.py" saved.pptx fixed.pptx
 ```
