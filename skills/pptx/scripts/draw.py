@@ -210,49 +210,10 @@ def split(row, length, keys):
     return row[:length], style
 
 
-def arrange(spec, shapes, canvas, directory):
-    """Resolve selected IDs on this slide. Send only geometry to the layout engine."""
-    import subprocess
-
-    if directory is None or not (directory/"node_modules/yoga-layout/package.json").is_file():
-        raise ValueError("layouts require --layout-dir pointing to a prepared npm ci directory")
-    new = {row[0]: row for row in spec.get("nodes", []) if isinstance(row, list)
-           and len(row) in (10, 11) and isinstance(row[0], str) and row[3:5] == [None, None]}
-    groups = []
-    for index, group in enumerate(spec["layouts"], 1):
-        if not isinstance(group, dict) or not isinstance(group.get("items"), list):
-            raise ValueError(f"layouts row {index}: expected an items array")
-        items = []
-        for key in group["items"]:
-            if type(key) is int and key in shapes:
-                w, h = shapes[key][1][2:]
-                items.append([key, w/EMU, h/EMU])
-            elif isinstance(key, str) and key in new:
-                items.append([key, *new[key][5:7]])
-            else:
-                raise ValueError(f"layouts row {index}: expected existing shape ID or new node with null x, y")
-        groups.append(dict(group, items=items))
-    data = dict(groups=groups, canvas=[n/EMU for n in canvas])
-    worker = Path(__file__).resolve().with_name("layout.mjs")
-    try:
-        result = subprocess.run(["node", worker], cwd=directory, input=json.dumps(data, allow_nan=False),
-                                capture_output=True, encoding="utf-8", timeout=30)
-    except subprocess.TimeoutExpired:
-        raise ValueError("layout timed out") from None
-    if result.returncode:
-        raise ValueError(result.stderr.strip() or "layout failed")
-    for box in json.loads(result.stdout):
-        key, x, y = box["id"], box["x"], box["y"]
-        if isinstance(key, str):
-            new[key][3:5] = [x, y]
-        else:
-            spec.setdefault("moves", []).append([key, x, y])
-
-
-def draw(page, canvas, spec, directory=None):
-    if (not isinstance(spec, dict) or spec.keys() - {"nodes", "edges", "moves", "layouts"}
+def draw(page, canvas, spec):
+    if (not isinstance(spec, dict) or spec.keys() - {"nodes", "edges", "moves"}
             or not all(isinstance(rows, list) for rows in spec.values()) or not any(spec.values())):
-        raise ValueError("expected nodes, edges, moves or layouts arrays with at least one object")
+        raise ValueError("expected nodes, edges or moves arrays with at least one object")
     tree = page.find(P+"cSld/"+P+"spTree")
     if page.tag != P+"sld" or tree is None:
         raise ValueError("expected a slide with a shape tree")
@@ -262,8 +223,6 @@ def draw(page, canvas, spec, directory=None):
     ids = (i for i in range(1, 2**31) if i not in used)
     shapes = dict(existing(tree))
     result = dict(nodes={}, edges=[])
-    if spec.get("layouts"):
-        arrange(spec, shapes, canvas, directory)
     if spec.get("moves"):
         result["moved"] = move_labels(page, shapes, spec["moves"], canvas)
     nodes = {sid: (sid, bounds) for sid, (_, bounds) in shapes.items()}
@@ -294,9 +253,8 @@ def unique(pairs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("source", type=Path)
-    parser.add_argument("spec", type=Path, help="JSON with nodes, edges, moves or layouts")
+    parser.add_argument("spec", type=Path, help="JSON with nodes, edges or moves")
     parser.add_argument("--slide", required=True, type=int)
-    parser.add_argument("--layout-dir", type=Path, help="trusted npm ci directory for layouts only")
     parser.add_argument("-o", "--output", required=True, type=Path)
     args = parser.parse_args()
     spec = json.loads(args.spec.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
@@ -311,7 +269,7 @@ def main():
         if size is None:
             raise ValueError("missing slide size")
         page = parts.read(path)
-        result = draw(page, (int(size.attrib["cx"]), int(size.attrib["cy"])), spec, args.layout_dir)
+        result = draw(page, (int(size.attrib["cx"]), int(size.attrib["cy"])), spec)
         parts.changes[path] = page
         save(package, args.output, parts.changes)
         print(json.dumps(dict(slide=args.slide, **result), ensure_ascii=False))

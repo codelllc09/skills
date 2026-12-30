@@ -207,20 +207,31 @@ def adjustment_names(preset):
         return ()
 
 
-def adjustment_issues(root):
-    for geom in root.iter(A+"prstGeom"):
+def geometry_issues(root):
+    for geom in root.iter(A+"prstGeom", A+"custGeom"):
         props = geom.getparent()
         if props is None or props.tag != P+"spPr" or props.getparent() is None:
             continue
-        guides = geom.findall(A+"avLst/"+A+"gd")
-        if not guides or next(geom.iterancestors(MC+"Fallback"), None) is not None:
+        shape = props.getparent()
+        if geom.tag == A+"custGeom":
+            # PowerPoint refuses even a two-point custom path on an unbound connector.
+            if shape.tag != P+"cxnSp":
+                continue
+            reason, details = "incompatible connector geometry", ("custGeom",)
+        else:
+            guides = geom.findall(A+"avLst/"+A+"gd")
+            if not guides:
+                continue
+            preset = geom.get("prst", "")
+            expected = adjustment_names(preset)
+            if not expected or tuple(n.get("name") for n in guides) == expected:
+                continue
+            reason, details = "incompatible shape adjustments", (preset, ",".join(expected))
+        if next(geom.iterancestors(MC+"Fallback"), None) is not None:
             continue
-        preset = geom.get("prst", "")
-        expected = adjustment_names(preset)
-        if expected and tuple(n.get("name") for n in guides) != expected:
-            meta = props.getparent().find("./*/"+P+"cNvPr")
-            sid = unsigned(meta.get("id")) if meta is not None else None
-            yield ("incompatible shape adjustments", sid, preset, ",".join(expected))
+        meta = shape.find("./*/"+P+"cNvPr")
+        sid = unsigned(meta.get("id")) if meta is not None else None
+        yield (reason, sid, *details)
 
 
 def slide_issues(root):
@@ -237,7 +248,7 @@ def slide_issues(root):
         else:
             shapes[sid] = meta.getparent().getparent()
     yield from connector_issues(shapes)
-    yield from adjustment_issues(root)
+    yield from geometry_issues(root)
     for size in root.iter(A+"buSzPct"):
         if bullet_size(size.get("val")) is None:
             yield ("invalid bullet percentage", size.get("val"))
@@ -442,7 +453,7 @@ class Checks:
             for issue in slide_issues(root):
                 yield (name, *issue)
         elif root.tag in {P+"sldLayout", P+"sldMaster", P+"notes", P+"notesMaster"}:
-            for issue in adjustment_issues(root):
+            for issue in geometry_issues(root):
                 yield (name, *issue)
         elif root.tag == C+"chartSpace":
             for issue in chart_issues(root):

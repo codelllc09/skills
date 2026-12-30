@@ -131,6 +131,8 @@ deck.save("revised.pptx")
 
 `incompatible shape adjustments` 表示形状参数可能导致 PowerPoint 拒开。按提示顺序提供完整参数。确实要用默认形状时才清空参数列表。
 
+`incompatible connector geometry` 按部件和对象 ID 定位连线。保留端点绑定和箭头，按起止点重算 `a:xfrm`，用[预设几何](drawing.md)重画并核对折点。
+
 `invalid label position` 表示标签位置与图表类型不兼容。先查系列和单点。系列未自设标签时查子图。簇状条形图的条外标签用 `outEnd`，堆积条形图不支持该位置。
 
 非默认起始页码另查 `firstSlideNum` 与幻灯片、备注的动态字段。LibreOffice 预览可能从 1 起算，最终显示以 PowerPoint 为准。

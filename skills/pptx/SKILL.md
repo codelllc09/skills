@@ -37,7 +37,7 @@ deck=("${py[@]}" "$S/scripts/deck.py")
 
 查压线用 `"${deck[@]}" input.pptx --slide 2 --check --preview "$T/before"`。预览目录由命令新建。有提示时退出码为 1，读 `review` 中的连线和对象 ID，看改动页，用 `connector` 核对去向。
 
-流程图和框图按内容自由设计。用[原生绘图](references/drawing.md)加图形、绑定两端或挪开独立标签。新建或改稿时，选定区域内的对齐、等距和换行可交给[局部排布](references/drawing.md#局部排布)。只移位时把 `{"moves":[[8,4.2,3.1]]}`（对象 ID、新左上角 x、y）写入 `"$T/move.json"`，用 `"${py[@]}" "$S/scripts/draw.py" input.pptx "$T/move.json" --slide 2 -o revised.pptx`。
+流程图和框图按内容自由设计。用[原生绘图](references/drawing.md)加图形、绑定两端或挪开独立标签。只移位时把 `{"moves":[[8,4.2,3.1]]}`（对象 ID、新左上角 x、y）写入 `"$T/move.json"`，用 `"${py[@]}" "$S/scripts/draw.py" input.pptx "$T/move.json" --slide 2 -o revised.pptx`，无需手改 XML。
 
 ## 默认风格
 
@@ -50,7 +50,7 @@ deck=("${py[@]}" "$S/scripts/deck.py")
 用 Node 22 和 PptxGenJS 建可编辑对象。按内容自由构图，[示例](scripts/create.cjs)只演示用法。默认稿可用[默认版式](references/design.md#默认版式)的 `save.report()`，指定风格可自行建稿。两者都用 `await save(deck, "deck.pptx")` 保存。
 
 ```bash
-cp "$S"/package*.json "$S/scripts/create.cjs" "$S/scripts/layout.mjs" "$T/"
+cp "$S"/package*.json "$S/scripts/create.cjs" "$T/"
 npm ci --prefix "$T" --ignore-scripts --no-audit --no-fund
 node "$T/create.cjs" deck.pptx
 ```

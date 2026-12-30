@@ -1,6 +1,7 @@
 """Native connector paths, local label moves and DrawingML line order."""
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -251,6 +252,54 @@ def adjustments(tmp):
     cli("deck", path, "--slide", 2, "--check")
 
 
+def custom_connectors(tmp, schema):
+    """PowerPoint accepts this path on a freeform but refuses it on a connector."""
+    deck = Presentation()
+    good, bad = [deck.slides.add_slide(deck.slide_layouts[6]) for _ in range(2)]
+    path = tmp/"custom.pptx"
+
+    def custom(shape):
+        geom = shape.element.find(".//"+A+"prstGeom")
+        geom.getparent().replace(geom, ET.fromstring(f"""
+            <a:custGeom xmlns:a="{A[1:-1]}"><a:pathLst><a:path w="300" h="200" fill="none">
+              <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
+              <a:lnTo><a:pt x="300" y="200"/></a:lnTo>
+            </a:path></a:pathLst></a:custGeom>"""))
+
+    custom(node(good, 2, 2, "", 3, 2))
+    a, b = node(bad, 1, 1.75, "甲"), node(bad, 5, 3.75, "乙")
+    bound = connect(bad, a, 3, b, 1, "bentConnector3")
+    bad.shapes.add_group_shape([a, b, bound])
+    free = bad.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, *map(Inches, (2, 2, 5, 4)))
+    deck.save(path)
+    cli("validate_pptx", path, "--final", *schema)
+
+    custom(bound)
+    custom(free)
+    deck.save(path)
+    reason = "incompatible connector geometry"
+    flags = [[reason, line.shape_id, "custGeom"] for line in (bound, free)]
+    expected = [["ppt/slides/slide2.xml", *flag] for flag in flags]
+    result = json.loads(cli("validate_pptx", path, "--final", *schema, fails=True))
+    assert result["issues"] == expected, result
+    full = cli("deck", path, "--check", fails=True).splitlines()
+    assert json.loads(full[0])["structural"] == expected
+    cli("deck", path, "--slide", 1, "--check")
+    one = cli("deck", path, "--slide", 2, "--check", fails=True).splitlines()
+    assert json.loads(one[1])["review"] == flags
+
+    added = []
+    for part in (good.slide_layout, deck.slide_master, good.notes_slide):
+        line = deepcopy(free.element)
+        line.find(".//{*}cNvPr").set("id", "98")
+        part.shapes._spTree.append(line)
+        added.append([str(part.part.partname).lstrip("/"), reason, 98, "custGeom"])
+    changed = tmp/"custom-parts.pptx"
+    deck.save(changed)
+    result = json.loads(cli("validate_pptx", changed, "--original", path, *schema, fails=True))
+    assert result["inherited"] == expected and sorted(result["issues"]) == sorted(added), result
+
+
 def ordering(tmp, schema):
     deck = Presentation()
     page = deck.slides.add_slide(deck.slide_layouts[6])
@@ -287,4 +336,5 @@ if __name__ == "__main__":
         geometry(tmp)
         off_page(tmp)
         adjustments(tmp)
+        custom_connectors(tmp, schema)
         ordering(tmp, schema)
