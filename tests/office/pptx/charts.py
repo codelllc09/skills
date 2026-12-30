@@ -358,6 +358,46 @@ def cache_cases(tmp):
         assert [l["cell"] for l in raw["locations"] if "cell" in l] == ["A1"]
 
 
+def label_positions(tmp):
+    source = tmp/"default.pptx"
+
+    def change(root, mode):
+        plot = root.find(".//"+C+"barChart")
+        row = plot.find(C+"ser")
+        labels = plot.find(C+"dLbls")
+        if mode == "mixed":
+            other = deepcopy(row)
+            for field in ("idx", "order"):
+                other.find(C+field).set("val", "1")
+            row.addnext(other)
+            row = other
+        if mode != "overridden":
+            row.remove(row.find(C+"dLbls"))
+        if mode == "point":
+            point = ET.Element(C+"dLbl")
+            labels.insert(0, point)
+            ET.SubElement(point, C+"idx", val="0")
+            ET.SubElement(point, C+"dLblPos", val="r")
+        else:
+            lead = labels.find(C+"showLegendKey")
+            lead.addprevious(ET.Element(C+"dLblPos", val="outEnd" if mode == "valid" else "r"))
+        if mode in ("off", "implicit"):
+            labels.find(C+"showVal").set("val", "0")
+            if mode == "implicit":
+                labels.remove(labels.find(C+"showCatName"))
+
+    for mode in ("valid", "overridden", "off", "inherited", "implicit", "point", "mixed"):
+        dest = tmp/("label-"+mode+".pptx")
+        variant(source, dest, lambda root: change(root, mode))
+        if mode in ("valid", "overridden", "off"):
+            cli("validate_pptx", dest, "--final")
+            continue
+        result = json.loads(cli("validate_pptx", dest, "--original", source, fails=True))
+        assert [i[1:] for i in result["issues"]] == [["invalid label position", "barChart", "r"]]
+        if mode == "inherited":
+            assert "invalid label position" in cli("deck", dest, "--check", "--slide", 1, fails=True)
+
+
 def native_styles(tmp):
     """Model a native redistribution of defaults, then introduce one real change."""
     def rewrite(root):
@@ -471,6 +511,7 @@ if __name__ == "__main__":
         table_cases(tmp, schemas)
         real_table(tmp, schemas)
         cache_cases(tmp)
+        label_positions(tmp)
         native_styles(tmp)
         for kind in KINDS:
             check_chart(tmp/(kind+".pptx"), schemas)

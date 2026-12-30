@@ -1,4 +1,4 @@
-# PPTX 回归 · 117 题
+# PPTX 回归 · 118 题
 
 [维护清单](TASKS.md)
 
@@ -125,8 +125,11 @@
 | CN111 · 页 ID 上界 | 初始 ID 2147483644，按版式加 6 页，保存重开 | 原页不变，7 个 ID 唯一且合法 | 原附件及自制稿通过 |
 | CN112 · 形状参数 | 改箭头、星形、折线等参数的个数、名称或顺序 | 按页和对象定位，保留默认形状及完整参数 | 漏报 → 通过 |
 | CN113 · 同框换形 | 同一外框内换箭头、改宽度、翻转或旋转 | 定位属性及参数序号，不回显表达式，整圈旋转无差异 | 漏报 → 通过 |
+| CN114 · 标签位置 | 条形图标签靠右，另改一个点或部分系列 | 检出被采用的错误位置，排除全覆盖和明确关闭的子图设置 | 漏报 → 通过 |
 
 ## 反例与边界
+
+- CN114 见 `charts.py`。[公开附件](https://github.com/scanny/python-pptx/issues/1134) 的 7 个旧问题保持不变，`--original` 另检出新增位置 `r`。[位置约束](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/e2b1697c-7adc-463d-9081-3daef72f656f) 写明系列层限制。原生实测，系列没有标签块时也要检查子图的有效设置。
 
 - CN112–113 见 `routes.py`、`differences.py`。PowerPoint 16.0.20625 拒开 16 份参数不兼容的自制稿。依照 [ECMA-376 第一部分](https://ecma-international.org/publications-and-standards/standards/ecma-376/) 和原生补测构造 8 份正例，123 种形状和连线均通过打开、另存、重开。矩形上多余的参数会被删除，只报差异。
 

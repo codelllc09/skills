@@ -22,7 +22,7 @@ AXIS_COUNTS = {
 
 
 def positions(group):
-    """MS-OI29500 2.1.1456 constrains only positions inside a series."""
+    """MS-OI29500 2.1.1456 constrains positions applied to a series."""
     if group.tag == C+"barChart":
         grouping = group.find(C+"grouping")
         mode = grouping.get("val") if grouping is not None else None
@@ -38,6 +38,29 @@ def positions(group):
                      C+"line3DChart", C+"radarChart"}:
         return set()
     return None
+
+
+LABEL_CONTENT = ("showLegendKey", "showVal", "showCatName", "showSerName", "showPercent", "showBubbleSize")
+
+
+def label_content(labels):
+    """An omitted display switch in a label block is on in desktop PowerPoint."""
+    def enabled(name, default):
+        node = labels.find(C+name)
+        return default if node is None else node.get("val", "1") in ("1", "true", "on")
+    if enabled("delete", False):
+        return set()
+    return {field for field in LABEL_CONTENT if enabled(field, True)}
+
+
+def label_positions(group):
+    # A series block replaces the plot block, even if it omits dLblPos.
+    # Native readers check explicit series positions even on hidden labels.
+    yield from group.iterfind(C+"ser//"+C+"dLblPos")
+    common = group.find(C+"dLbls")
+    if (common is not None and label_content(common)
+            and any(row.find(C+"dLbls") is None for row in group.findall(C+"ser"))):
+        yield from common.iter(C+"dLblPos")
 
 
 def chart_issues(root):
@@ -77,7 +100,7 @@ def chart_issues(root):
             allowed = positions(group)
             if allowed is None:
                 continue
-            for label in group.iterfind(C+"ser//"+C+"dLblPos"):
+            for label in label_positions(group):
                 if label.get("val") not in allowed:
                     yield ("invalid label position", group.tag[len(C):], label.get("val"))
         for number in sorted(oversized):
