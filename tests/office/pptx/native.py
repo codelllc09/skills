@@ -1,25 +1,29 @@
 """Opt-in fixture preparation and independent verification of native desktop saves."""
 import argparse
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 from shutil import copyfile
 import subprocess
 from tempfile import TemporaryDirectory
+import warnings
 from zipfile import ZipFile
 
 from lxml import etree as ET
+from openpyxl import load_workbook
 from pptx import Presentation
 
-from charts import KINDS, generate_charts
+from charts import KINDS, check_zeros, generate_charts, zero_charts
 from edit import batch, cli, copy_result, local
 from samples import P14, navigation, pictures, sections, structured
 from styles import generate, install
 
 PAGES = {"a-generated": 1, "original": 3, "title": 3, "chart": 4, "mixed": 2, "picture": 1,
          "multi": 4, "section": 4, "reverse": 3, "select": 2, "negative": 3, "repaired": 4,
-         "numbers": 1, "report": 1, "labels": 1, "motion": 3, "motion-copy": 4, **dict.fromkeys(KINDS, 1)}
+         "numbers": 1, "report": 1, "labels": 1, "motion": 3, "motion-copy": 4,
+         "zeros": len(KINDS)+1, **dict.fromkeys(KINDS, 1)}
 
 MULTI = """
 const Deck = require('pptxgenjs');
@@ -57,6 +61,9 @@ def prepare(out, tmp):
     install(tmp)
     generate(tmp)
     generate_charts(tmp, out)
+    zero_charts(tmp, out/"zeros.pptx")
+    check_zeros(out/"zeros.pptx")
+    cli("deck", tmp/"numbers.pptx", "--check")
     for name in ("numbers.pptx", "report.pptx", "labels.pptx"):
         copyfile(tmp/name, out/name)
     navigation(out/"motion.pptx")
@@ -108,7 +115,7 @@ def verify_state(path, state):
 
 def check_resave(path, schema):
     """Report raw desktop XSD errors separately from the verified repair copy."""
-    if not schema or path.stem not in ("pie", "doughnut"):
+    if not schema or path.stem not in ("pie", "doughnut", "zeros"):
         cli("validate_pptx", path, "--final", *schema)
         return
     with TemporaryDirectory() as tmp:
@@ -145,22 +152,73 @@ def verify(inputs, results):
                 assert sha256(png.read_bytes()).hexdigest().upper() == page["png"], png
         cli("validate_pptx", inputs/name, "--final", *schema)
         check_resave(results/name, schema)
+        if stem == "zeros":
+            check_zeros(results/name)
+        if stem == "numbers":
+            cli("deck", results/name, "--check")
         data, = cli("roundtrip", inputs/name, results/name)
         assert data["slides"] == [count, count], name
         print(name, "OK", flush=True)
     print(report["application"], report["version"], report["build"], len(rows), "decks", sum(PAGES.values()), "slides")
 
 
+def fixture_cells(path):
+    with ZipFile(path) as deck:
+        part, = [name for name in deck.namelist() if name.endswith(".xlsx")]
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="Workbook contains no stylesheet", module="openpyxl.*")
+            book = load_workbook(BytesIO(deck.read(part)), keep_links=False)
+    assert book.sheetnames == ["Sheet1"]
+    return {cell.coordinate: cell.value for row in book.active for cell in row}
+
+
+def verify_charts(inputs, results):
+    """Check the saved package independently of Office's in-memory cache."""
+    schema = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
+    rows = json.loads((results/"report.json").read_text(encoding="utf-8-sig"))["results"]
+    assert len(rows) == len(KINDS)+1 and {r["name"] for r in rows} == {"a-generated", *KINDS}
+    for row in rows:
+        stem = row["name"]
+        assert row["application"] == "Microsoft PowerPoint" and row["excel"] and row["ok"] and row["sourceIntact"]
+        folder = results/stem
+        src, out = inputs/(stem+".pptx"), folder/(stem+".pptx")
+        assert (folder/f"{stem}-edit.png").read_bytes() != (folder/f"{stem}-reopen.png").read_bytes(), stem
+        cell = "C5" if stem == "combo" else "B5"
+        expected = fixture_cells(src)
+        assert row["cell"] == cell and row["before"] == expected[cell] != 29 and row["reopened"] == 29
+        targets = {cell: 29}
+        if stem == "bubble3d":
+            targets["C5"] = 35
+        assert fixture_cells(out) == expected | targets, stem
+        cli("deck", out, "--check")
+        check_resave(out, schema)
+        delta = json.loads(cli("roundtrip", src, out, fails=True))
+        assert delta["changes"] == [[1, "objects"], [1, "workbooks"]] and not delta["review"], delta
+        locations = delta["locations"]
+        assert sorted(l["cell"] for l in locations if "cell" in l) == sorted(targets), stem
+        points = [(l["plot"], l["series"], l["field"], l["point"]) for l in locations if l["kind"] == "cache"]
+        field = "yVal" if stem in ("scatter", "bubble", "bubble3d") else "val"
+        wanted = [(2 if stem == "combo" else 1, 1, field, 4)]
+        if stem == "bubble3d":
+            wanted.append((1, 1, "bubbleSize", 4))
+        assert sorted(points) == sorted(wanted), stem
+        print(stem, "OK", flush=True)
+    print(len(rows), "edits verified. Stale on first refresh:", sum(r["firstRefresh"] != 29 for r in rows))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     args = parser.add_subparsers(dest="action", required=True)
     args.add_parser("prepare").add_argument("inputs", type=Path)
-    check = args.add_parser("verify")
-    check.add_argument("inputs", type=Path)
-    check.add_argument("results", type=Path)
+    for action in ("verify", "verify-charts"):
+        check = args.add_parser(action)
+        check.add_argument("inputs", type=Path)
+        check.add_argument("results", type=Path)
     options = parser.parse_args()
     if options.action == "prepare":
         with TemporaryDirectory() as tmp:
             prepare(options.inputs.resolve(), Path(tmp))
-    else:
+    elif options.action == "verify":
         verify(options.inputs, options.results)
+    else:
+        verify_charts(options.inputs, options.results)

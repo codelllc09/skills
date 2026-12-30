@@ -65,6 +65,7 @@ with open("draft.pptx", "xb") as output:
 - `details` 标出符合 `expected`、漏改 `missing`、值不对 `wrong` 和额外修改 `unexpected`。不回显正文或网址。核对失败时看 `mismatched_parts` 和计划外的 `other_parts`。按 `review_slides` 复查指定页，出现 `review_deck` 则查整稿。
 - 经其他编辑器重存可能改写大量部件。比较同源两版用 `"${py[@]}" "$S/scripts/roundtrip.py" input.pptx revised.pptx`。支持 POTX 原稿。按页 ID 配对，`moves` 列原页码和新页码，删除按原页码，其余按新页码。重建 ID 的文稿需人工配对。空模板、未用版式另用 `deck.py --template` 核对。
 - `locations` 定位原生表格、页内和备注图片、图表缓存及内嵌 XLSX。表格按行列定位文字，`table_grid` 查行高、列宽和合并范围。图表按对象、子图、系列、字段和点编号，均从 1 起。工作簿按内部路径和单元格定位，含共享字符串引用。重打包 `repacked` 表示各文件内容未变，`binding` 表示绑定变化，`unreadable` 需另查。定位不回显数值或标签，不推算公式。
+- `chart_labels` 检查标签开关、数字格式、位置和文字。`point: null` 表示系列级设置。`chart_rewrites` 列出仅改变图表格式写法的页，例如相同的标签字样从图表移到系列。加 `--raw-formats` 查看原格式声明差异及空字符串的空格保留标记。
 - `formats` 核对字体、字号、字色、填充等声明，覆盖组内文字、表格、图表、备注及可见的母版和版式固定对象。`theme` 提示主题色或字体变化。实际显示仍看预览。段落、表格行列和固定对象序号 `ordinal` 从 1 起，字符偏移 `offset` 从 0 起。每类明细最多 50 条，局部核对优先保留异常，`omitted` 为省略总数。
 
 ## 字体检查
@@ -151,6 +152,8 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 ```
 
 只读、无窗口打开，禁用宏，不请求修复。另存、关闭、重开，检查 `report.json` 中的母版数、分节、页码、隐藏状态及对象数。`-Preview` 含隐藏页，重复导出不一致会保留首张并标记 `unstable`。不据此断言软件未做内部修正。
+
+若另测编辑图表数据，只用测试副本。写入后先重读内嵌表、刷新并核对系列，再另存。重开先查缓存再读表，访问工作簿可能刷新旧值。最后对磁盘文件运行 `deck.py --check`，仅查 XML 结构无法发现数值不同步。
 
 要实测拖动可加 `-CheckConnectors`。在重开的只读副本里逐端移动，检查线条跟随及原节点绑定，丢弃移动。核对 `unbound` 中两端自由的线是否为分隔线等。仅一端绑定或没有可测连线会报错。不测试组内拖动，独立标注另看位置。
 

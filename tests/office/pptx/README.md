@@ -1,4 +1,4 @@
-# PPTX 回归 · 95 题
+# PPTX 回归 · 100 题
 
 [维护清单](TASKS.md)
 
@@ -103,6 +103,11 @@
 | CN89 · 附表归属 | 替换工作簿或附表根元素，错接关系或让两张表共用目标 | 普通与严格检查均定位工作簿内问题，未改图表缓存也拦截 | 4 项漏报 → 全部拦截 |
 | CN90 · 模板与源表 | 将韩文薪资区间从 XLSX 填入原表，再缩短标题 | 上下限分列，保留零值，其他部件不变。对照副本逐格定位单位变动、换序、擅加差值列 | 仅报对象变化 → 定位行列 |
 | CN91 · 表格网格 | 文字与外框不变，合并表头、压窄一列或压扁一行 | 逐项定位，显式写入等价默认值不报 | 3 项漏报 → 全部检出 |
+| CN92 · 零值与缺测 | 11 种图表含零，另画空白、0、1 的折线图 | 单独读工作簿再查缓存，覆盖气泡大小，缺测保留索引空位 | 10 种丢零 → 12 页均通过 |
+| CN93 · 原生实改 | PowerPoint 修改内嵌表末值，组合图改第二系列，立体气泡另改大小 | 另存、重开先读系列。离线核对全部单元格、缓存和改动位置 | 首次刷新仍是旧值 → 12 份重开通过 |
+| CN94 · 图表样式 | 标签样式转到各系列，写入透明边框，移除重复线色填充 | 普通模式标注等价重写，原始模式保留提示。另改字号、线色、线宽及标记填充须报 | 原生重存误报 → 分开报告 |
+| CN95 · 标签设置 | 关闭系列数值、改气泡图数字格式、显示饼图单点图例键 | 依次定位系列、图表和单点生效的设置，不输出自定义格式内容 | 漏报 → 全部定位 |
+| CN96 · 空字符串 | 内嵌表 A1 的空字符串去掉空格保留标记，另测写入一个空格 | 两者均报工作簿改动，仅后者报单元格变更。原始模式保留两者 | 多报 A1 → 正确区分 |
 
 ## 反例与边界
 
@@ -129,6 +134,12 @@
 - 第 10、14 题预览分别为 65、30 页，隐藏页另查。两题原有重叠和越界分别为 8/3、84/1，第 10 题另有缺失内容类型。`--check` 均退出 1。基础 XSD 与结构报告分别继承 73、1971 条，未新增。
 
 ## 原生验收
+
+2026-12-30，Windows 11、PowerPoint 16.0 build 20625、Excel 16.0、PowerShell 7.7.1。CN92–96 基线 `fa8f951`。
+
+- 29 份 67 页打开、另存、重开，67 对 PNG 相同，原稿未变。37 张图表逐一核对缓存和工作簿。原稿 1,532 个部件通过扩展 XSD。重存后 3 份共 20 个空标签扩展，另存修复副本通过。
+- 15 份 26 页出现 347 条图表格式提示。默认比对标注重写页，29 份无内容差异。`--raw-formats` 复现原提示。用 12 份实改稿复核，定位 13 个数据点及对应单元格，其他单元格值保留。
+- 首次仅关闭工作簿并刷新，实存柱形图的 B5 是 29，缓存仍为 24。12 份首次刷新均返回旧值。关闭后重读工作簿，再刷新核对系列并另存，12 份重开均为新值。实改后饼图和圆环图仍各有 5 个空扩展，修复副本通过。
 
 2026-12-29，Windows 11、PowerPoint 16.0.20625.20254、PowerShell 7.7.1。只用原创稿，未请求修复。首次 10 份中 6 份拒绝打开，1 份重开后渲染不同。修正后含两份旧稿修复，共 12 份 34 页（含 3 张隐藏页）只读打开、另存、重开成功，前后 68 张 PNG 逐页相同。另验单文件、拒绝覆盖和已有实例保护。
 
@@ -159,7 +170,7 @@ flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 -
 flock -s . uv run --isolated --frozen --no-build --no-python-downloads --project skills/pptx python -B -X utf8 tests/office/pptx/arena.py
 ```
 
-原生回归单独运行。先生成到新目录，需 npm 依赖。再将输入和脚本放到空闲 Windows 桌面，输出目录须不存在。最后对照原稿核对原生页码、隐藏状态、分节、母版数及对象数。`verify` 设置 `OFFICE_SCHEMAS` 时也检查重存前后外层和内嵌 XLSX 的基础标记。下列重存不含原生编辑图表数据。
+原生回归单独运行。生成到新目录，需 npm 依赖。仅将自制输入、`skills/pptx/scripts/powerpoint.ps1` 和本目录的 `native-charts.ps1` 放到空闲 Windows 桌面。输出目录须不存在。实改测试分进程运行，已有 Office 或无法无窗口读取内嵌表时停止。取回两个结果目录后验证。`OFFICE_SCHEMAS` 可指向基础包或扩展目录。
 
 ```bash
 native=(uv run --isolated --frozen --no-build --no-python-downloads --project skills/pptx python -B -X utf8 tests/office/pptx/native.py)
@@ -170,8 +181,11 @@ flock -s . "${native[@]}" prepare "$T/inputs"
 # 在 PowerShell 7.2+ 的 STA 会话中
 $files = (Get-ChildItem -LiteralPath ./inputs -Filter *.pptx -File).FullName
 ./powerpoint.ps1 -Source $files -OutputDirectory ./results -Preview
+# PowerPoint 完全退出后另测实改
+./native-charts.ps1 -Inputs ./inputs -OutputDirectory ./edits
 ```
 
 ```bash
 flock -s . "${native[@]}" verify "$T/inputs" "$T/results"
+flock -s . "${native[@]}" verify-charts "$T/inputs" "$T/edits"
 ```

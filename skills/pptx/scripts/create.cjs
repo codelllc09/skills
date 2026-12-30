@@ -155,8 +155,30 @@ function example() {
   return deck;
 }
 
+async function chartStream(deck) {
+  // PptxGenJS 4.0.1 treats numeric 0 as missing in several worksheet writers
+  // and in the bubble-size cache. The writer emits these as numeric XML values.
+  const originals = new Map();
+  try {
+    for (const slide of deck.slides) for (const rel of slide._relsChart) {
+      if (!rel.data.some(s => s.values?.includes(0) || s.sizes?.includes(0))) continue;
+      originals.set(rel, rel.data);
+      rel.data = rel.data.map(series => {
+        const copy = { ...series };
+        for (const field of ["values", "sizes"]) {
+          if (copy[field]?.includes(0)) copy[field] = copy[field].map(v => v === 0 ? "0" : v);
+        }
+        return copy;
+      });
+    }
+    return await deck.stream();
+  } finally {
+    for (const [rel, data] of originals) rel.data = data;
+  }
+}
+
 async function save(deck, output) {
-  const zip = await JSZip.loadAsync(await deck.stream());
+  const zip = await JSZip.loadAsync(await chartStream(deck));
   const parser = new DOMParser();
   const serializer = new XMLSerializer();
   const children = (node, name) => Array.from(node.childNodes).filter(c => c.nodeName === name);
@@ -322,7 +344,15 @@ async function save(deck, output) {
   put("[Content_Types].xml", types);
   for (const file of zip.file(/^ppt\/(presentation|charts\/chart\d+)\.xml$/)) {
     const doc = await read(file.name);
-    if (file.name.startsWith("ppt/charts/")) splitFonts(doc, true);
+    if (file.name.startsWith("ppt/charts/")) {
+      splitFonts(doc, true);
+      // A missing value has no cached point. Keep its slot in ptCount.
+      for (const cache of all(doc, "c:numCache")) {
+        for (const point of children(cache, "c:pt")) {
+          if (children(point, "c:v")[0]?.textContent === "") cache.removeChild(point);
+        }
+      }
+    }
     const notes = all(doc, "p:notesMasterIdLst")[0];
     const slides = all(doc, "p:sldIdLst")[0];
     if (notes && slides) slides.parentNode.insertBefore(notes, slides);

@@ -1,16 +1,19 @@
 """Native chart data and markup. Exercise the installed generator and CLI."""
+from copy import deepcopy
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+import warnings
 from zipfile import ZipFile
 
 from lxml import etree as ET
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter, coordinate_to_tuple
 from openpyxl.worksheet.table import Table
+from pptx import Presentation
 
 from edit import cli
 from fixture import defense
@@ -18,6 +21,7 @@ from styles import FIGURE, font_pairs, install
 
 KINDS = ("bar", "line", "area", "radar", "pie", "doughnut", "combo", "scatter", "bubble", "bubble3d", "bar3d")
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 TYPES = """
 const save = require('./create.cjs');
 const types = process.argv.slice(3);
@@ -50,6 +54,57 @@ async function build(type, i, dir) {
 def generate_charts(tmp, output):
     (tmp/"charts.cjs").write_text(TYPES, encoding="utf-8")
     subprocess.run(["node", "charts.cjs", output, *KINDS], cwd=tmp, check=True, timeout=45)
+
+
+def zero_charts(tmp, output):
+    script = """
+const save = require('./create.cjs'), Deck = require('pptxgenjs'), assert = require('node:assert/strict');
+const d = new Deck(), sources = [];
+d.layout = 'LAYOUT_WIDE';
+d.author = d.company = '';
+const opts = {x:1,y:1,w:10,h:5,showValue:true};
+for (const kind of process.argv.slice(2)) {
+  const a = {name:'甲',labels:['春','夏','秋','冬'],values:[0,1,0,3]};
+  const b = {name:'乙',labels:a.labels.slice(),values:[4,0,2,0]};
+  const slide = d.addSlide();
+  if (kind === 'scatter' || kind.startsWith('bubble')) {
+    delete a.labels;
+    delete b.labels;
+    if (kind !== 'scatter') b.sizes = [0,2,0,5];
+  }
+  if (kind === 'combo') slide.addChart([{type:'bar',data:[a]},{type:'line',data:[b]}], {...opts});
+  else slide.addChart(d.ChartType[kind], ['pie','doughnut'].includes(kind) ? [a] : [a,b], {...opts});
+  sources.push(a,b);
+}
+const gap = {name:'间隔',labels:['甲','乙','丙'],values:[null,0,1]};
+d.addSlide().addChart('line',[gap],{...opts});
+sources.push(gap);
+const before = JSON.stringify(sources);
+save(d, process.argv[1]).then(() => assert.equal(JSON.stringify(sources), before))
+  .catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    subprocess.run(["node", "-e", script, output, *KINDS], cwd=tmp, check=True, timeout=45)
+
+
+def check_zeros(path):
+    # Read worksheet values independently. A zero missing in both caches would otherwise pass.
+    cli("deck", path, "--check")
+    for kind, slide in zip((*KINDS, "gap"), Presentation(path).slides, strict=True):
+        chart, = [s.chart for s in slide.shapes if s.has_chart]
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="Workbook contains no stylesheet", module="openpyxl.*")
+            book = load_workbook(BytesIO(chart.part.chart_workbook.xlsx_part.blob), data_only=True)
+        columns = list(zip(*list(book.active.values)[1:]))
+        if kind == "gap":
+            assert columns[1] == (None, 0, 1)
+        elif kind in ("scatter", "bubble", "bubble3d"):
+            assert columns[:2] == [(0, 1, 0, 3), (4, 0, 2, 0)]
+            if kind != "scatter":
+                assert columns[2] == (0, 2, 0, 5)
+        else:
+            assert columns[1] == (0, 1, 0, 3)
+            if kind not in ("pie", "doughnut"):
+                assert columns[2] == (4, 0, 2, 0)
 
 
 def check_generated_tables(path):
@@ -236,6 +291,85 @@ def cache_cases(tmp):
                 cell="A5") in shared["locations"], shared
     assert "五月" not in str(shared)
 
+    def empty_corner(data, text):
+        strings = ET.fromstring(data)
+        first = strings.find("{*}si/{*}t")
+        assert not first.text
+        first.attrib.pop("{http://www.w3.org/XML/1998/namespace}space")
+        first.text = text
+        return ET.tostring(strings)
+
+    for suffix, text in (("empty", None), ("space", " ")):
+        changed = tmp/(suffix+".pptx")
+        replace_book(source, changed, lambda b: rewrite_part(b, "xl/sharedStrings.xml",
+                                                             lambda data: empty_corner(data, text)))
+        delta = json.loads(cli("roundtrip", source, changed, fails=True))
+        assert delta["changes"] == [[1, "workbooks"]]
+        assert [l["cell"] for l in delta["locations"] if "cell" in l] == ([] if text is None else ["A1"])
+        raw = json.loads(cli("roundtrip", source, changed, "--raw-formats", fails=True))
+        assert [l["cell"] for l in raw["locations"] if "cell" in l] == ["A1"]
+
+
+def native_styles(tmp):
+    """Model a native redistribution of defaults, then introduce one real change."""
+    def rewrite(root):
+        plot = next(g for g in root.find(".//"+C+"plotArea") if g.find(C+"ser") is not None)
+        common = plot.find(C+"dLbls")
+        style = common.find(C+"txPr")
+        common.remove(style)
+        for row in plot.findall(C+"ser"):
+            labels = row.find(C+"dLbls")
+            if labels is None:
+                labels = deepcopy(common)
+                labels.append(deepcopy(style))
+                row.append(labels)
+            props = ET.SubElement(labels, C+"spPr")
+            ET.SubElement(props, A+"noFill")
+            ET.SubElement(ET.SubElement(props, A+"ln"), A+"noFill")
+            if plot.tag == C+"lineChart":
+                shape = row.find(C+"spPr")
+                shape.remove(shape.find(A+"solidFill"))
+
+    for kind in ("line", "bubble"):
+        src, copy = tmp/(kind+".pptx"), tmp/(kind+"-resaved.pptx")
+        variant(src, copy, rewrite)
+        report, = cli("roundtrip", src, copy)
+        assert report["chart_rewrites"] == [1] and not report["changes"]
+        raw = json.loads(cli("roundtrip", src, copy, "--raw-formats", fails=True))
+        assert raw["changes"] == [[1, "formats"]]
+
+    def alter(path, attr, value):
+        def apply(root):
+            root.find(".//"+C+"ser/"+path).set(attr, value)
+        return apply
+
+    src, copy = tmp/"line.pptx", tmp/"line-resaved.pptx"
+    labels = C+"dLbls/"
+    for field, fn in [
+        ("size", alter(labels+C+"txPr//"+A+"defRPr", "sz", "1950")),
+        ("line", alter(C+"spPr/"+A+"ln/"+A+"solidFill/"+A+"srgbClr", "val", "951B1B")),
+        ("fill", alter(C+"marker/"+C+"spPr/"+A+"solidFill/"+A+"srgbClr", "val", "951B1B")),
+        ("line_width", alter(labels+C+"spPr/"+A+"ln", "w", "19050")),
+    ]:
+        bad = tmp/("format-"+field+".pptx")
+        variant(copy, bad, fn)
+        delta = json.loads(cli("roundtrip", src, bad, fails=True))
+        assert field in {x["property"] for x in delta["formats"]}, delta
+
+    for kind, selector, attr, value in [
+        ("line", ".//{*}ser/{*}dLbls/{*}showVal", "val", "0"),
+        ("bubble", ".//{*}bubbleChart/{*}dLbls/{*}numFmt", "formatCode", "0.0% PRIVATE"),
+        ("pie", ".//{*}dLbl/{*}showLegendKey", "val", "1"),
+    ]:
+        bad = tmp/(kind+"-label.pptx")
+        original = tmp/(kind+".pptx")
+        variant(original, bad, lambda root: root.find(selector).set(attr, value))
+        delta = json.loads(cli("roundtrip", original, bad, fails=True))
+        label, = delta["locations"]
+        assert label["kind"] == "label" and label["field"] == selector.split("}")[-1]
+        assert label["point"] == (1 if kind == "pie" else None)
+        assert delta["changes"] == [[1, "chart_labels"]] and "PRIVATE" not in str(delta)
+
 
 def check_extensions(tmp, schemas):
     # Recreate the empty label extension observed in native resaves, alongside
@@ -283,9 +417,13 @@ if __name__ == "__main__":
         for kind in ("default", *KINDS):
             check_generated_tables(tmp/(kind+".pptx"))
         schemas = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
+        zero_charts(tmp, tmp/"zeros.pptx")
+        check_zeros(tmp/"zeros.pptx")
+        cli("validate_pptx", tmp/"zeros.pptx", "--final", *schemas)
         table_cases(tmp, schemas)
         real_table(tmp, schemas)
         cache_cases(tmp)
+        native_styles(tmp)
         for kind in KINDS:
             check_chart(tmp/(kind+".pptx"), schemas)
         bad = tmp/"axis.pptx"

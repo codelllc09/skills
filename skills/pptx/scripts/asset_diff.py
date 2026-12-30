@@ -7,7 +7,7 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 
-from format_checks import C, P, unsigned
+from format_checks import A, C, P, unsigned
 from format_diff import SHAPES, record
 from package_io import RID, parse
 from table_totals import flatten
@@ -28,26 +28,75 @@ def image_stamp(images, layer, part, blip, primary):
     images.setdefault(owner, []).append(stamps)
 
 
-def points(root, shape):
-    result = {}
+def series_rows(root):
     area = root.find(".//"+C+"plotArea")
     plots = (g for g in area if g.find(C+"ser") is not None)
     for plot, group in enumerate(plots, 1):
         for series, row in enumerate(group.findall(C+"ser"), 1):
-            for field in ("cat", "val", "xVal", "yVal", "bubbleSize"):
-                for pt in row.iterfind(C+field+"//"+C+"pt"):
-                    index = unsigned(pt.get("idx"))
-                    if index is None:
-                        continue
-                    value = pt.findtext(C+"v", "")
-                    if pt.getparent().tag in (C+"numCache", C+"numLit"):
-                        try:
-                            number = Decimal(value)
-                            if number.is_finite():
-                                value = number
-                        except InvalidOperation:
-                            pass
-                    result.setdefault((shape, plot, series, field, index+1), []).append(value)
+            yield plot, series, group, row
+
+
+def points(root, shape):
+    result = {}
+    for plot, series, _, row in series_rows(root):
+        for field in ("cat", "val", "xVal", "yVal", "bubbleSize"):
+            for pt in row.iterfind(C+field+"//"+C+"pt"):
+                index = unsigned(pt.get("idx"))
+                if index is None:
+                    continue
+                value = pt.findtext(C+"v", "")
+                if pt.getparent().tag in (C+"numCache", C+"numLit"):
+                    try:
+                        number = Decimal(value)
+                        if number.is_finite():
+                            value = number
+                    except InvalidOperation:
+                        pass
+                result.setdefault((shape, plot, series, field, index+1), []).append(value)
+    return result
+
+
+def label_settings(node):
+    result = {}
+    for item in node:
+        if item.tag in (C+"delete", C+"showVal", C+"showCatName", C+"showSerName", C+"showLegendKey",
+                        C+"showPercent", C+"showBubbleSize", C+"showLeaderLines"):
+            result[item.tag[len(C):]] = item.get("val", "1") in ("1", "true", "on")
+        elif item.tag == C+"numFmt":
+            result["numFmt"] = item.get("formatCode"), item.get("sourceLinked")
+        elif item.tag == C+"dLblPos":
+            result["position"] = item.get("val")
+        elif item.tag == C+"separator":
+            result["separator"] = item.text
+        elif item.tag == C+"tx":
+            result["text"] = "".join(n.text or "" for n in item.iter(A+"t", C+"v"))
+    return result
+
+
+def labels(root, shape):
+    """A native save can move plot-wide settings to every series."""
+    result = {}
+    for plot, series, group, row in series_rows(root):
+        defaults, overrides = {}, {}
+        for owner in (group, row):
+            block = owner.find(C+"dLbls")
+            if block is None:
+                continue
+            defaults.update(label_settings(block))
+            for label in block.findall(C+"dLbl"):
+                idx = label.find(C+"idx")
+                index = unsigned(idx.get("val")) if idx is not None else None
+                if index is not None:
+                    overrides.setdefault(index+1, {}).update(label_settings(label))
+        # Desktop saves make disabled switches explicit. Resolve series and
+        # point overrides before omitting them, so an explicit off still wins.
+        for field, value in defaults.items():
+            if value is not False:
+                result[shape, plot, series, None, field] = value
+        for index, settings in overrides.items():
+            for field, value in settings.items():
+                if defaults.get(field, False) != value:
+                    result[shape, plot, series, index, field] = value
     return result
 
 
@@ -93,7 +142,20 @@ def table_text(objects):
             for r, row in enumerate(obj.get("rows", ()), 1) for c, text in enumerate(row, 1)}
 
 
-def book_changes(a, b):
+def string_table(data, raw_formats):
+    if not data:
+        return []
+    root = parse(data)
+    if not raw_formats:
+        # Excel drops xml:space on the empty chart corner. Whitespace,
+        # including leading and trailing spaces on real labels, matters.
+        for node in root.iter(X+"t"):
+            if not node.text and not len(node):
+                node.attrib.pop("{http://www.w3.org/XML/1998/namespace}space", None)
+    return [stamp(item) for item in root.findall(X+"si")]
+
+
+def book_changes(a, b, *, raw_formats=False):
     """Open changed books only. Equal member bytes still leave a container change."""
     try:
         with ZipFile(BytesIO(a)) as left, ZipFile(BytesIO(b)) as right:
@@ -107,8 +169,7 @@ def book_changes(a, b):
             sst = "xl/sharedStrings.xml"
             strings = [book.read(sst) if sst in ns else None for book, ns in zip((left, right), names)]
             changed_strings = strings[0] != strings[1]
-            tables = [[stamp(item) for item in parse(data).findall(X+"si")] if data and changed_strings else []
-                      for data in strings]
+            tables = [string_table(data, raw_formats) if changed_strings else [] for data in strings]
             found = False
             for name in sorted(names[0] | names[1]):
                 x = left.read(name) if name in names[0] else None
@@ -132,7 +193,7 @@ def book_changes(a, b):
         yield dict(reason="unreadable")
 
 
-def locate(report, slide, before, after):
+def locate(report, slide, before, after, *, raw_formats=False):
     def add(**what):
         record(report, "locations", slide, what)
 
@@ -151,10 +212,12 @@ def locate(report, slide, before, after):
                 add(kind="image", layer=owner[0], shape=owner[1], index=i+1)
     for shape, plot, series, field, point in changed(before["_points"], after["_points"]):
         add(kind="cache", shape=shape, plot=plot, series=series, field=field, point=point)
+    for shape, plot, series, point, field in changed(before["chart_labels"], after["chart_labels"]):
+        add(kind="label", shape=shape, plot=plot, series=series, field=field, point=point)
     for shape in changed(before["workbooks"], after["workbooks"]):
         left, right = (page["_books"].get(shape) for page in (before, after))
         if left is None or right is None or left == right:
             add(kind="workbook", shape=shape, reason="binding")
         else:
-            for item in book_changes(left, right):
+            for item in book_changes(left, right, raw_formats=raw_formats):
                 add(kind="workbook", shape=shape, **item)

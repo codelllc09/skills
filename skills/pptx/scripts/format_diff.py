@@ -147,6 +147,46 @@ def chart_fields(root, sid):
     return result
 
 
+def effective_chart_fields(root, sid, declared):
+    """Normalize the label and line rewrites observed after a native save."""
+    result = declared.copy()
+    tree = root.getroottree()
+    clear = [(0, (A+"noFill", (), ()))]
+    for plot in root.findall(C+"chart/"+C+"plotArea/*"):
+        rows = plot.findall(C+"ser")
+        if not rows:
+            continue
+        base = tree.getelementpath(plot).replace(C, "")
+        names = [tree.getelementpath(row).replace(C, "") for row in rows]
+        common = ("chart", sid, base+"/dLbls/txPr", 1)
+        labels = [("chart", sid, name+"/dLbls/txPr", 1) for name in names]
+        default = result.get(common)
+        # Move a single empty paragraph's identical defaults to the series.
+        # Different local overrides or multiple paragraphs remain explicit.
+        if (default and default.get("text") == [(0, "")]
+                and all(result.get(k, default) == default for k in labels)
+                and not any((*k[:3], 2) in result for k in [common, *labels])):
+            del result[common]
+            for key in labels:
+                result[key] = default
+        radar = plot.find(C+"radarStyle")
+        lines = plot.tag in (C+"lineChart", C+"scatterChart") or (
+            plot.tag == C+"radarChart" and radar is not None and radar.get("val") in ("standard", "marker"))
+        for name in names:
+            key = ("chart", sid, name+"/dLbls", 0)
+            if (result.get(key) == {"fill": clear, "line": clear}
+                    and plot.find(C+"dLbls/"+C+"spPr") is None):
+                del result[key]
+            key = ("chart", sid, name, 0)
+            props = result.get(key, {})
+            # The line has its own color, as does the point marker. Keep real
+            # fills (including filled radar plots) and all stroke changes.
+            marker = result.get(("chart", sid, name+"/marker", 0), {})
+            if lines and "fill" in marker and "line" in props and props.get("fill") == props["line"]:
+                result[key] = {k: v for k, v in props.items() if k != "fill"}
+    return result
+
+
 def display(value):
     if not isinstance(value, tuple):
         return value

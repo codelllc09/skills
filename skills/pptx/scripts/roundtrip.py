@@ -202,7 +202,7 @@ def theme(slide, cache):
     return result
 
 
-def snapshot(path):
+def snapshot(path, *, raw_formats=False):
     deck = read_deck(path)
     groups, _ = sections(deck._element)
     ids = [slide_id(s) for s in slide_rows(deck._element)]
@@ -234,7 +234,8 @@ def snapshot(path):
                     layout=layouts.get(slide.slide_layout.part), animations=timeline(slide.element),
                     transitions=[signature(t) for t in slide.element.findall(P+"transition")],
                     table_borders=[table_borders(t) for t in slide.element.iter(A+"tbl")], table_grid={},
-                    charts=[], chart_sources=[], chart_titles=[], workbooks={}, images={}, _books={}, _points={})
+                    charts=[], chart_sources=[], chart_titles=[], workbooks={}, images={}, _books={}, _points={},
+                    chart_labels={}, _declared_charts={})
         if page["layout"] is None:
             review.append((n, "layout outside slide masters"))
         review.extend((n, issue) for issue in data_issues(page["objects"]))
@@ -264,7 +265,12 @@ def snapshot(path):
             owner = sid, shape.shape_id
             if shape.shape_id in page["_books"]:
                 review.append((n, "duplicate chart shape ID"))
-            page["formats"].update(format_diff.chart_fields(chart._element, shape.shape_id))
+            fields = format_diff.chart_fields(chart._element, shape.shape_id)
+            if not raw_formats:
+                page["_declared_charts"].update(fields)
+                fields = format_diff.effective_chart_fields(chart._element, shape.shape_id, fields)
+            page["formats"].update(fields)
+            page["chart_labels"].update(asset_diff.labels(chart._element, shape.shape_id))
             page["_points"].update(asset_diff.points(chart._element, shape.shape_id))
             page["charts"].append(charts.setdefault(chart, owner))
             page["chart_sources"].append(list(chart_sources(chart)))
@@ -285,9 +291,9 @@ def snapshot(path):
     return info, pages, review, len(books)
 
 
-def compare(original, saved):
-    a, left, notes_a, books_a = snapshot(original)
-    b, right, notes_b, books_b = snapshot(saved)
+def compare(original, saved, *, raw_formats=False):
+    a, left, notes_a, books_a = snapshot(original, raw_formats=raw_formats)
+    b, right, notes_b, books_b = snapshot(saved, raw_formats=raw_formats)
     changes = [["deck", key] for key in a if a[key] != b[key]]
     old = {p["id"]: n for n, p in enumerate(left, 1)}
     new = {p["id"]: n for n, p in enumerate(right, 1)}
@@ -301,7 +307,7 @@ def compare(original, saved):
             changes.append([n, "added"])
             continue
         before, after = left[old[k]-1], right[n-1]
-        asset_diff.locate(report, n, before, after)
+        asset_diff.locate(report, n, before, after, raw_formats=raw_formats)
         for field in before:
             if field.startswith("_"):
                 continue
@@ -309,10 +315,14 @@ def compare(original, saved):
                 if before[field] != after[field] or field == "objects" and before["_points"] != after["_points"]:
                     changes.append([n, field])
                 continue
+            chart_change = False
             for item in format_diff.differences(before[field], after[field]):
+                chart_change |= item["layer"] == "chart"
                 if not changes or changes[-1] != [n, field]:
                     changes.append([n, field])
                 format_diff.record(report, "formats", n, item)
+            if not chart_change and before["_declared_charts"] != after["_declared_charts"]:
+                report.setdefault("chart_rewrites", []).append(n)
     previous = {(new[left[n-1]["id"]], issue) for n, issue in notes_a if left[n-1]["id"] in new}
     current = set(notes_b)
     report["review"] = sorted(previous | current)
@@ -328,11 +338,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("original", type=Path)
     parser.add_argument("saved", type=Path)
+    parser.add_argument("--raw-formats", action="store_true", help="include native chart style and empty string rewrites")
     args = parser.parse_args()
     try:
         if args.original.samefile(args.saved):
             raise ValueError("supply the original and a separate native resave")
-        report = compare(args.original, args.saved)
+        report = compare(args.original, args.saved, raw_formats=args.raw_formats)
     except (BadZipFile, KeyError, OSError, ValueError, ET.XMLSyntaxError) as exc:
         raise SystemExit(str(exc)) from None
     print(json.dumps(report, ensure_ascii=False))
