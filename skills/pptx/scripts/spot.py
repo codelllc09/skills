@@ -9,9 +9,9 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 from format_checks import slide_index, unsigned
-from package_io import REL, RID, TYPES, relpath, save, target, template_main, xml
+from package_io import REL, RID, TYPES, relpath, save, target, xml
+from presentation_types import MAIN, template_types
 
-MAIN = "ppt/presentation.xml"
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 LINK = RID[1:-1]+"/hyperlink"
@@ -286,7 +286,7 @@ def main():
         if dest and args.source.suffix.lower() != dest.suffix.lower():
             if args.source.suffix.lower() != ".potx" or dest.suffix.lower() != ".pptx":
                 raise ValueError("keep the file type or use a POTX template to create a PPTX")
-            parts.changes[TYPES] = template_main(package, args.source, dest)
+            parts.changes[TYPES] = template_types(package)
         for index, job in enumerate(tasks, 1):
             if job.slide is None or (job.shape is None and not job.title and not job.notes):
                 raise ValueError("provide --slide and one of --shape, --title, --notes")

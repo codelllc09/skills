@@ -427,8 +427,8 @@ def main():
     layouts = [[layout.name for layout in master.slide_layouts] for master in deck.slide_masters]
     structural = []
     if args.check and not selected:
-        from validate import audit
-        structural = audit(args.source)[0]
+        from presentation_types import audit_presentation
+        structural = audit_presentation(args.source)[0]
         for part in deck.part.package.iter_parts():
             if (part.content_type.lower() != "image/jpeg" and part.partname.lower().endswith((".jpeg", ".jpg"))
                     and part.blob.startswith(b"\xff\xd8\xff")):

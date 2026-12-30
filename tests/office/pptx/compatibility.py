@@ -30,6 +30,55 @@ def make(source, dest, edits):
             out.writestr(name, value)
 
 
+def main_types(source, tmp, schemas):
+    manifest = "[Content_Types].xml"
+
+    def change(root):
+        main = root.find('*[@PartName="/ppt/presentation.xml"]')
+        if case == "case":
+            main.set("PartName", "/PPT/Presentation.xml")
+            return
+        fallback = root.find('*[@Extension="xml"]')
+        mime = main.get("ContentType")
+        template = mime.replace(".presentation.main", ".template.main")
+        fallback.set("Extension", "XmL")
+        fallback.set("ContentType", template if case == "template" else mime)
+        if case == "override":
+            main.set("ContentType", template)
+        else:
+            root.remove(main)
+        if case == "ambiguous":
+            root.append(deepcopy(fallback))
+
+    for case in ("default", "template", "case", "override", "ambiguous"):
+        path = tmp/("main-"+case+(".potx" if case == "template" else ".pptx"))
+        make(source, path, {manifest: change})
+        before = path.read_bytes()
+        if case in ("override", "ambiguous"):
+            report = json.loads(cli("validate_pptx", path, "--final", fails=True))
+            assert [MAIN, "content type does not match extension"] in report["issues"]
+            assert "matching PPTX or POTX" in cli("validate_pptx", source, "--original", path, fails=True)
+        else:
+            cli("validate_pptx", path, "--final", *schemas)
+            assert not cli("deck", path, "--check")[0]["structural"]
+            output = path.with_name(path.stem+"-copy.pptx")
+            cli("compose", path, output)
+            cli("validate_pptx", output, "--original", path, "--final", *schemas)
+            assert len(Presentation(output).slides) == 3
+            if case == "template":
+                with ZipFile(output) as package:
+                    types = ET.fromstring(package.read(manifest))
+                    assert types.find('*[@Extension="XmL"]').get("ContentType").endswith(".template.main+xml")
+                    assert types.find('*[@PartName="/ppt/presentation.xml"]').get("ContentType").endswith(
+                        ".presentation.main+xml")
+                changed = tmp/"from-template.pptx"
+                edits = (path, "--slide", 1, "--shape", 2, "--size", 31)
+                cli("spot", *edits, "-o", changed)
+                cli("spot", *edits, "--verify", changed)
+                cli("validate_pptx", changed, "--final")
+        assert path.read_bytes() == before
+
+
 def index_errors(source, tmp):
     def damage(root):
         if case == "repeat-rel":
@@ -173,8 +222,9 @@ if __name__ == "__main__":
         tmp = Path(folder)
         source = tmp/"in.pptx"
         defense(source)
-        index_errors(source, tmp)
         schemas = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
+        main_types(source, tmp, schemas)
+        index_errors(source, tmp)
         prefixes(source, tmp, schemas)
         baseline(source, tmp)
         anchors(tmp, schemas)

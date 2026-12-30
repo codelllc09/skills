@@ -10,13 +10,13 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 from format_checks import MAX_AXIS_ID, P14, chart_issues, sections, slide_id, slide_index
-from package_io import CT, REL, RID, TYPES, editable, parse, relpath, save, target, template_main, xml
+from package_io import CT, REL, RID, TYPES, editable, parse, relpath, save, target, xml
+from presentation_types import MAIN, declaration, template_types
 
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 APP = "{http://schemas.openxmlformats.org/officeDocument/2006/extended-properties}"
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
-MAIN = "ppt/presentation.xml"
 SLIDE = RID[1:-1]+"/slide"
 
 
@@ -58,8 +58,10 @@ class Deck:
         self.names = set(package.namelist())
         if args.source.suffix.lower() not in (".pptx", ".potx") or args.output.suffix.lower() != ".pptx":
             raise ValueError("expected a PPTX or POTX input and PPTX output")
-        types = (template_main(package, args.source, args.output) if args.source.suffix.lower() == ".potx"
-                 else xml(package, TYPES))
+        types = template_types(package) if args.source.suffix.lower() == ".potx" else xml(package, TYPES)
+        entry = declaration(types, MAIN)
+        if entry is not None and entry.tag == CT+"Override" and entry.get("PartName") != "/"+MAIN:
+            entry.set("PartName", "/"+MAIN)
         self.main = xml(package, MAIN)
         self.links = xml(package, relpath(MAIN))
         self.rows, self.slides = slide_index(self.main, self.links)

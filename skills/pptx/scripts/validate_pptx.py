@@ -13,6 +13,7 @@ from openpyxl.utils.cell import range_boundaries
 
 from format_checks import A, C, P, slide_id, slide_index
 from package_io import REL, RID, relpath, target, xml
+from presentation_types import audit_presentation
 from validate import STRICT_R, Schemas, audit
 
 X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -183,7 +184,7 @@ def problem_keys(deck, digests):
 def inspect(path, schemas, keys=None):
     if path.suffix.lower() not in (".pptx", ".potx"):
         raise ValueError("expected PPTX or POTX input")
-    issues, checked, skipped = audit(path, schemas)
+    issues, checked, skipped = audit_presentation(path, schemas)
     count = inner = 0
     with ZipFile(path) as deck:
         digests = {}

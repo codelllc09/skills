@@ -8,8 +8,9 @@ from zipfile import BadZipFile, ZipFile
 from lxml import etree as ET
 from format_checks import A, P, slide_issues, unsigned
 from line_checks import box
-from package_io import TYPES, save, template_main
-from spot import MAIN, Parts
+from package_io import TYPES, save
+from presentation_types import MAIN, template_types
+from spot import Parts
 
 EMU = 914400
 SHAPES = ("rect", "roundRect", "diamond")
@@ -262,7 +263,7 @@ def main():
     with ZipFile(args.source) as package:
         parts = Parts(package)
         if args.source.suffix.lower() == ".potx":
-            parts.changes[TYPES] = template_main(package, args.source, args.output)
+            parts.changes[TYPES] = template_types(package)
         path = parts.slide_path(args.slide)
         size = parts.read(MAIN).find(P+"sldSz")
         if size is None:

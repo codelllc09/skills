@@ -137,7 +137,7 @@ deck.save("revised.pptx")
 
 共用主题的母版用 `"${py[@]}" "$S/scripts/compose.py" in.pptx out.pptx --repair-themes` 分离主题并恢复备注母版顺序。检查备注页缩略图、正文和页码。
 
-`"${py[@]}" "$S/scripts/validate_pptx.py" final.pptx --final` 检查演示文稿及内嵌 XLSX 的部件、内容类型、关系和 XML，另查表引用和列数。`!` 分隔工作簿与内部路径。通用 `validate.py` 只查外层包。比较同源稿加 `--original input.pptx`，默认只对新增问题报错，定稿保留 `--final` 同时检查已有问题。
+`"${py[@]}" "$S/scripts/validate_pptx.py" final.pptx --final` 检查演示文稿及内嵌 XLSX 的部件、内容类型、关系和 XML，另查表引用和列数。`!` 分隔工作簿与内部路径。主部件类型先看覆盖项，再看默认扩展名。通用 `validate.py` 只查外层包，可能误报默认类型。比较同源稿加 `--original input.pptx`，默认只对新增问题报错，定稿保留 `--final` 同时检查已有问题。
 
 `--original` 比对内嵌表时同时核对工作簿摘要。跨文件名匹配还要求页 ID、页内图表顺序和位置尺寸一致，仅限归属明确的顶层图表。`renamed_workbooks` 统计带原有问题的改名工作簿，`workbook_locations` 用当前页码和图表序号定位可确认的新增问题。不确定的改名留作新增复核。
 
