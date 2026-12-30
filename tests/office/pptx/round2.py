@@ -135,6 +135,10 @@ def inspect(folder):
         ("alternate content", ["总量"]), ("equation", ["x+y"])]
     assert diagram["supplement"][0]["labels"] == ["报名", "复核", "录取"]
     assert embed["supplement"][0]["program"] == "PowerPoint.Show.12"
+    if os.getenv("OFFICE_RENDER") == "1":
+        _, page = cli("deck", folder/"objects.pptx", "--slide", 1, "--preview", folder/"math")
+        equation, = [item for item in page["partial"] if item["kind"] == "equation"]
+        assert "PowerPoint" in equation["preview"] and page["supplement"] == math["supplement"]
     pictures(folder)
     cli("deck", folder/"inherited.pptx", "--check")
     failure = cli("deck", folder/"missing.pptx", "--slide", 1, "--check", fails=True)

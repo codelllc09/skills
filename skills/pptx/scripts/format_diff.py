@@ -1,5 +1,5 @@
 """Compare DrawingML declarations without copying text or links into reports."""
-from format_checks import A, C, MC, P, unsigned
+from format_checks import A, C, MC, P, bullet_size, unsigned
 from font_usage import properties
 from package_io import RID
 
@@ -35,6 +35,8 @@ def text_style(nodes):
             continue
         if "size" not in result and props.get("sz") is not None:
             result["size"] = int(props.get("sz")) / 100
+        if "lang" not in result and props.get("lang"):
+            result["lang"] = props.get("lang").lower()
         for attr, key in (("b", "bold"), ("i", "italic"), ("u", "underline"), ("strike", "strike")):
             value = props.get(attr)
             if key not in result and value is not None:
@@ -68,6 +70,21 @@ def paragraph_fields(para, defaults=(), links=None):
         pos += len(value)
         text.append(value)
     spans["text"] = [(0, "".join(text))]
+    props = para.find(A+"pPr")
+    if props is not None:
+        if props.get("rtl") is not None:
+            spans["rtl"] = [(0, props.get("rtl") in ("1", "true", "on"))]
+        if props.get("algn"):
+            spans["alignment"] = [(0, props.get("algn"))]
+        for node in props.iterchildren(A+"buChar", A+"buAutoNum", A+"buNone", A+"buFont",
+                                      A+"buSzTx", A+"buSzPts", A+"buSzPct"):
+            if node.tag == A+"buSzPct":
+                value = bullet_size(node.get("val"))
+                spans["bullet_percent"] = [(0, value/1000 if value is not None else signature(node))]
+            else:
+                field = {A+"buFont": "bullet_font", A+"buSzPts": "bullet_points",
+                         A+"buSzTx": "bullet_text_size"}.get(node.tag, "bullet")
+                spans[field] = [(0, signature(node))]
     return spans
 
 

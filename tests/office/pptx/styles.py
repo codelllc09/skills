@@ -183,6 +183,9 @@ const s = page();
 text(s, '分析結果。', 1, .4, 8, .6, 22);
 s.addTable([['件数。', {text:'Count',options:{lang:'en-GB'}}]], {x:1,y:1.6,w:6,h:1});
 s.addTable([['合计。']], {x:1,y:3,w:6,h:1,lang:'zh-CN'});
+s.addText('資料の出典。',{x:1,y:4.2,w:8,h:.6,bullet:true});
+s.addText([{text:'測定値。'},{text:'범위',options:{lang:'ko-KR'}}],{x:1,y:5,w:8,h:.6});
+s.addText('来源。',{x:1,y:6,w:8,h:.6,lang:'zh-CN'});
 save(deck, 'languages.pptx').catch(error => {console.error(error);process.exitCode=1;});
 """
     subprocess.run(["node", "-e", script], cwd=tmp, check=True, timeout=30)
@@ -190,7 +193,9 @@ save(deck, 'languages.pptx').catch(error => {console.error(error);process.exitCo
     cli("validate_pptx", source, "--final", *schemas)
     with ZipFile(source) as archive:
         root = ET.fromstring(archive.read("ppt/slides/slide1.xml"))
-    assert [r.get("lang") for r in root.findall(".//{*}r/{*}rPr")] == ["ja-JP", "ja-JP", "en-GB", "zh-CN"]
+    assert [r.get("lang") for r in root.findall(".//{*}r/{*}rPr")] == [
+        "ja-JP", "ja-JP", "en-GB", "zh-CN", "ja-JP", "ja-JP", "ko-KR", "zh-CN"]
+    assert [n.get("val") for n in root.iter("{*}buSzPct")] == ["100%"]
 
 
 def check_brand(path):

@@ -100,6 +100,8 @@ function report({ title = "", lang = "zh-CN", fontFace, target } = {}) {
   }
   function page() {
     const slide = deck.addSlide({ masterName: "REPORT" });
+    const addText = slide.addText.bind(slide);
+    slide.addText = (content, options = {}) => addText(content, { lang, ...options });
     const addTable = slide.addTable.bind(slide);
     slide.addTable = (rows, options = {}) => addTable(academicTable(rows, {lang, ...options}), {
       autoPage: false, fontFace: FIGURE, margin: [.06, .09, .06, .09],
@@ -263,10 +265,6 @@ async function save(deck, output) {
       }
     }
     put(path, theme);
-    for (const file of zip.file(/^ppt\/slide(?:Layouts|Masters)\/slide(?:Layout|Master)\d+\.xml$/)) {
-      const doc = await read(file.name);
-      if (splitFonts(doc)) put(file.name, doc);
-    }
   }
   // The generator writes an extra master declaration for every additional slide.
   for (const item of all(types, "Override")) {
@@ -278,8 +276,20 @@ async function save(deck, output) {
     if (item.getAttribute("Extension").toLowerCase() === "jpg" && item.getAttribute("ContentType") === "image/jpg")
       item.setAttribute("ContentType", "image/jpeg");
   }
-  for (const file of zip.file(/^ppt\/slides\/slide\d+\.xml$/)) {
+  for (const file of zip.file(/^ppt\/slide(?:Layout|Master)?s\/slide(?:Layout|Master)?\d+\.xml$/)) {
     const doc = await read(file.name);
+    let changed = splitFonts(doc);
+    // The generator's default 100000 and 100% render alike in PowerPoint.
+    // Use the percentage spelling accepted by the transitional XSD.
+    for (const size of all(doc, "a:buSzPct")) {
+      if (size.getAttribute("val") !== "100000") continue;
+      size.setAttribute("val", "100%");
+      changed = true;
+    }
+    if (!file.name.startsWith("ppt/slides/")) {
+      if (changed) put(file.name, doc);
+      continue;
+    }
     const seen = new Set();
     const props = all(doc, "p:cNvPr");
     const targets = new Set([
@@ -287,7 +297,6 @@ async function save(deck, output) {
       ...["a:stCxn", "a:endCxn"].flatMap(k => all(doc, k).map(n => n.getAttribute("id"))),
     ]);
     let id = props.reduce((max, n) => Math.max(max, Number(n.getAttribute("id"))), 0);
-    let changed = splitFonts(doc);
     // PptxGenJS can repeat paragraph properties before each formatted run.
     for (const paragraph of all(doc, "a:p")) {
       const [first, ...repeated] = children(paragraph, "a:pPr");

@@ -3,14 +3,22 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from zipfile import ZipFile
 
+from lxml import etree as ET
 from pptx import Presentation
 from pptx.dml.color import RGBColor
+from pptx.oxml.ns import qn
 from pptx.util import Inches
 
-from edit import cli
+from edit import SCRIPTS, cli
+
+sys.path.insert(0, str(SCRIPTS))
+from deck import convert_pdf, preview_source
 
 PAGES = [3, 8, 13, 19, 26]
 HIDDEN = {4, 13, 25}
@@ -48,7 +56,61 @@ def preview(source, directory, pages, *options):
             assert image.getpixel((40, 40))[:3] == (n*7, 98, 111), n
 
 
+def conversion(tmp):
+    source = tmp/"locked.pptx"
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    for i, value in enumerate(("75%", "100%", "150%")):
+        box = slide.shapes.add_textbox(*map(Inches, [1, 1+i*1.5, 7, 1]))
+        box.text = "Measurement"
+        props = box.text_frame.paragraphs[0]._p.get_or_add_pPr()
+        ET.SubElement(props, qn("a:buSzPct"), val=value)
+        ET.SubElement(props, qn("a:buChar"), char="•")
+    deck.save(source)
+    original = source.read_bytes()
+    lock = tmp/".~lock.locked.pptx#"
+    lock.write_bytes(b"owned by a different editor")
+    part = "ppt/slides/slide1.xml"
+    converted = preview_source(source, tmp, {part})
+    with ZipFile(converted) as copy, ZipFile(source) as old:
+        assert [n for n in old.namelist() if copy.read(n) != old.read(n)] == [part]
+        assert [n.get("val") for n in ET.fromstring(copy.read(part)).iter("{*}buSzPct")] == [
+            "75000", "100000", "150000"]
+    if os.getenv("OFFICE_RENDER") == "1":
+        for path in (source, converted):
+            cli("deck", path, "--slide", 1, "--preview", tmp/path.stem)
+        assert (tmp/"locked/slide-1.png").read_bytes() == (tmp/"preview/slide-1.png").read_bytes()
+
+    calls = []
+
+    def busy(args, **kwargs):
+        calls.append(args)
+        assert "--norestore" in args and kwargs["timeout"] == 120
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(args, 1, b"", b"Profile locked")
+        staged = Path(args[-1])
+        assert staged != source and staged.read_bytes() == original and args[1] != calls[0][1]
+        staged.with_suffix(".pdf").write_bytes(b"%PDF-test")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    with patch("deck.subprocess.run", side_effect=busy):
+        assert convert_pdf("office", source, tmp, "pdf").read_bytes() == b"%PDF-test"
+    assert len(calls) == 2
+    for message, tries, reason in ((b"File locked", 2, "busy"),
+                                   (b"Error: source file could not be loaded", 1, "Impress"),
+                                   (b"", 1, "no usable PDF")):
+        result = subprocess.CompletedProcess([], 0, b"", message)
+        with TemporaryDirectory(dir=tmp) as work, patch("deck.subprocess.run", return_value=result) as run:
+            try:
+                convert_pdf("office", source, Path(work), "pdf")
+                raise AssertionError("accepted missing PDF")
+            except SystemExit as error:
+                assert reason in str(error) and run.call_count == tries
+    assert source.read_bytes() == original and lock.read_bytes() == b"owned by a different editor"
+
+
 def run(tmp):
+    conversion(tmp)
     source, dest = tmp/"source.pptx", tmp/"dest.pptx"
     build(source)
     initial = sha256(source.read_bytes()).digest()

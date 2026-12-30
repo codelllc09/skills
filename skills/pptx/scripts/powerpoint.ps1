@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string[]]$Source,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [switch]$Preview,
+    [switch]$CheckText,
     [switch]$CheckConnectors
 )
 
@@ -26,6 +27,33 @@ if (-not $files -or @($files.Name | Sort-Object -Unique).Count -ne $Source.Count
     throw 'Use distinct input file names.'
 }
 $folder = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
+
+function Read-TextBounds($Page) {
+    $checked = 0
+    $review = @(
+        for ($j = 1; $j -le $Page.Shapes.Count; $j++) {
+            $shape = $Page.Shapes.Item($j)
+            if ($shape.Visible -ne -1 -or $shape.Type -eq 6 -or $shape.Rotation -ne 0 -or
+                $shape.HasTextFrame -ne -1 -or $shape.TextFrame.HasText -ne -1 -or
+                $shape.TextFrame.Orientation -ne 1) { continue }
+            $checked++
+            $range = $shape.TextFrame.TextRange
+            $edges = [ordered]@{
+                left = $shape.Left - $range.BoundLeft
+                top = $shape.Top - $range.BoundTop
+                right = $range.BoundLeft + $range.BoundWidth - $shape.Left - $shape.Width
+                bottom = $range.BoundTop + $range.BoundHeight - $shape.Top - $shape.Height
+            }
+            # Small glyph overhangs are normal. Report larger ones for visual review.
+            $excess = [ordered]@{}
+            foreach ($edge in $edges.Keys) {
+                if ($edges[$edge] -gt 2) { $excess[$edge] = [math]::Round($edges[$edge], 2) }
+            }
+            if ($excess.Count) { [ordered]@{ id = $shape.Id; excessPt = $excess } }
+        }
+    )
+    [ordered]@{ checked = $checked; review = $review }
+}
 
 function Read-DeckState($Deck, $ImageFolder) {
     $groups = @(
@@ -125,6 +153,17 @@ function Test-DeckRoundTrip($App, $File) {
             if (-not $deck.ReadOnly) { throw 'Expected a read-only presentation.' }
             $stage = "inspect $phase"
             $result[$phase] = Read-DeckState $deck (Join-Path $folder ($File.BaseName + ".$phase"))
+            if ($CheckText) {
+                # Keep layout diagnostics separate from the read/save integrity result.
+                if ($phase -eq 'before') { $result.textBounds = [ordered]@{} }
+                $result.textBounds[$phase] = @(
+                    for ($i = 1; $i -le $deck.Slides.Count; $i++) {
+                        $bounds = Read-TextBounds $deck.Slides.Item($i)
+                        $bounds.slide = $i
+                        $bounds
+                    }
+                )
+            }
             if ($phase -eq 'before') {
                 $stage = 'save'
                 $deck.SaveAs($out, 24) # ppSaveAsOpenXMLPresentation

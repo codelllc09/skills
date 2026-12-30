@@ -463,6 +463,38 @@ def templates(tmp):
     assert report["changes"] == [[1, "formats"]] and report["formats"][0]["after"] == 31
 
 
+def paragraph_styles(tmp):
+    deck = Presentation()
+    page = deck.slides.add_slide(deck.slide_layouts[6])
+    box = page.shapes.add_textbox(*map(Inches, [1, 1, 5, 1]))
+    box.text = "文字保密。"
+    para = box.text_frame.paragraphs[0]
+    props = para._p.get_or_add_pPr()
+    props.attrib.update({"rtl": "0", "algn": "l"})
+    ET.SubElement(props, qn("a:buSzPct"), val="75%")
+    ET.SubElement(props, qn("a:buChar"), char="•")
+    para.runs[0]._r.get_or_add_rPr().set("lang", "zh-CN")
+    src, dest = tmp/"bullets.pptx", tmp/"shift.pptx"
+    deck.save(src)
+    for tag, attr, value, field in (
+            ("rPr", "lang", "ja-JP", "lang"), ("pPr", "rtl", "1", "rtl"),
+            ("pPr", "algn", "r", "alignment"), ("buChar", "char", "字", "bullet"),
+            ("buSzPct", "val", "110000", "bullet_percent"), ("buSzPct", "val", "401%", "bullet_percent"),
+            ("buSzPct", "val", "75000", None), ("pPr", "rtl", "false", None)):
+        rewrite(src, dest, "ppt/slides/slide1.xml",
+                lambda root: root.find(".//"+qn("a:"+tag)).set(attr, value))
+        result = compare(src, dest)
+        assert "字" not in str(result)
+        if not field:
+            assert not result["changes"], result
+            continue
+        delta, = result["formats"]
+        assert (delta["property"], delta["shape"], delta["paragraph"]) == (field, box.shape_id, 1)
+        if value == "401%":
+            for tool, args in (("deck", ("--slide", "1", "--check")), ("validate_pptx", ("--final",))):
+                assert "invalid bullet percentage" in cli(tool, dest, *args, fails=True)
+
+
 def compatibility(tmp):
     src, saved = tmp/"old.pptx", tmp/"branches.pptx"
     d = Presentation()
@@ -506,4 +538,5 @@ if __name__ == "__main__":
         source_table(tmp)
         limit(tmp)
         templates(tmp)
+        paragraph_styles(tmp)
         compatibility(tmp)

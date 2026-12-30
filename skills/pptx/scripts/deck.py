@@ -18,8 +18,8 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.opc.constants import CONTENT_TYPE as CT
 from pptx.package import Package
 from pptx.util import Inches
-from format_checks import A, MAX_AXIS_ID, MC, P, connector_info, partial_content
-from package_io import RID, check_conversion, parse
+from format_checks import A, MAX_AXIS_ID, MC, P, bullet_size, connector_info, partial_content
+from package_io import RID, check_conversion, parse, save
 
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
@@ -233,33 +233,82 @@ def issues(objects, width, height, *, parent_hidden=False):
             yield ["overlap", a["id"], b["id"]]
 
 
-def render(source, directory, numbers, selected):
-    from PIL import Image, ImageDraw
+def preview_source(source, folder, parts):
+    """LibreOffice reads integer bullet sizes but ignores percentage strings."""
+    changes = {}
     with ZipFile(source) as package:
         check_conversion(package)
+        for name in parts:
+            data = package.read(name)
+            if b"buSzPct" not in data:
+                continue
+            root = parse(data)
+            for node in root.iter(A+"buSzPct"):
+                value = node.get("val", "")
+                size = bullet_size(value)
+                if size is not None and "%" in value:
+                    node.set("val", str(size))
+                    changes[name] = root
+        if changes:
+            if any(name.lower().startswith("_xmlsignatures/") for name in package.namelist()):
+                pywarnings.warn("Signed file: verify bullet sizes in PowerPoint.")
+                return source.resolve()
+            path = folder / ("preview" + source.suffix)
+            save(package, path, changes)
+            return path
+    return source.resolve()
+
+
+def convert_pdf(office, source, folder, export):
+    for attempt in (1, 2):
+        dest = folder / str(attempt)
+        dest.mkdir()
+        if attempt == 2:
+            # Isolate both the profile and the input. Never delete an editor's lock.
+            source = Path(shutil.copyfile(source, dest / ("retry" + source.suffix)))
+        try:
+            result = subprocess.run([office, "-env:UserInstallation=" + (dest / "profile").as_uri(),
+                                     "--headless", "--norestore", "--convert-to", export,
+                                     "--outdir", str(dest), str(source)],
+                                    capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            raise SystemExit("LibreOffice conversion timed out after 120 seconds") from None
+        pdf = dest / (source.stem + ".pdf")
+        if result.returncode == 0 and pdf.is_file() and pdf.stat().st_size:
+            return pdf
+        message = (result.stderr + b"\n" + result.stdout).decode(errors="replace").lower()
+        reason = "no usable PDF"
+        if "source file could not be loaded" in message:
+            reason = "cannot load source; check the input and Impress installation"
+        elif re.search(r"\b(?:lock(?:ed|ing|file)?|temporarily unavailable|resource busy)\b", message):
+            if attempt == 1:
+                continue
+            reason = "file or profile busy"
+        raise SystemExit(f"LibreOffice conversion failed (exit {result.returncode}, attempt {attempt}): {reason}")
+
+
+def render(source, directory, numbers, selected, parts):
+    from PIL import Image, ImageDraw
     office = shutil.which("libreoffice") or shutil.which("soffice")
     if not office or not shutil.which("pdftoppm"):
         raise SystemExit("preview requires LibreOffice and pdftoppm on PATH")
-    directory.mkdir(parents=True, exist_ok=False)
+    if directory.exists():
+        raise FileExistsError(directory)
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        profile = (folder / "profile").as_uri()
+        source = preview_source(source, folder, parts)
         export = "pdf"
         if selected:
             export = "pdf:impress_pdf_Export:" + json.dumps({
                 "ExportHiddenSlides": {"type": "boolean", "value": "true"},
                 "PageRange": {"type": "string", "value": ",".join(map(str, numbers))}})
-        subprocess.run([office, "-env:UserInstallation=" + profile, "--headless",
-                        "--convert-to", export, "--outdir", tmp, str(source.resolve())],
-                       check=True, timeout=120, stdout=subprocess.DEVNULL)
-        pdf = folder / (source.stem + ".pdf")
-        if not pdf.is_file():
-            raise SystemExit("LibreOffice did not produce a PDF")
+        pdf = convert_pdf(office, source, folder, export)
         subprocess.run(["pdftoppm", "-scale-to", "1440", "-png", str(pdf), str(folder / "slide")],
                        check=True, timeout=180)
         rendered = sorted(folder.glob("slide-*.png"), key=lambda p: int(p.stem.split("-")[-1]))
         if len(rendered) != len(numbers):
             raise SystemExit("page count mismatch; verify hidden slides and export settings")
+        directory.mkdir(parents=True, exist_ok=False)
         pages = [directory/f"slide-{number}.png" for number in numbers]
         for path, dest in zip(rendered, pages):
             shutil.move(path, dest)
@@ -343,6 +392,7 @@ def main():
     print(json.dumps(dict(inches=[width, height], slides=len(deck.slides), layouts=layouts,
                           structural=structural), ensure_ascii=False))
     visible = []
+    preview_parts = set()
     warnings = bool(structural)
     wrong_sum = False
     for i in numbers:
@@ -350,6 +400,9 @@ def main():
         hidden = slide.element.get("show", "1") in ("0", "false", "off")
         if selected or not hidden:
             visible.append(i)
+            if args.preview:
+                layout = slide.slide_layout
+                preview_parts.update(p.part.partname.lstrip("/") for p in (slide, layout, layout.slide_master))
         objects = [describe(shape, args.check) for shape in slide.shapes]
         flags = list(issues(objects, width, height))
         if args.check:
@@ -369,12 +422,16 @@ def main():
         warnings |= bool(flags)
         notes = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
         partial = list(partial_content(slide.element))
+        if args.preview and (selected or not hidden):
+            for item in partial:
+                if item["kind"] == "equation":
+                    item["preview"] = "Verify in PowerPoint. The preview may show fallback text or resize the equation."
         print(json.dumps(dict(slide=i, hidden=hidden, layout=slide.slide_layout.name,
                               partial=partial, supplement=list(supplemental_content(slide)) if partial else [],
                               notes=notes.text if notes is not None else "", objects=objects,
                               review=flags), ensure_ascii=False))
     if args.preview:
-        render(args.source, args.preview, visible, selected)
+        render(args.source, args.preview, visible, selected, preview_parts)
     if wrong_sum or (args.check and warnings):
         raise SystemExit(1)
 

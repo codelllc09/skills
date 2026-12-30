@@ -151,6 +151,16 @@ def connector_issues(shapes):
                 yield ("invalid connector site", sid, key, tip["site"])
 
 
+def bullet_size(value):
+    """Accept Office thousandths of a percent and the XSD percentage spelling."""
+    value = (value or "").strip()
+    if value.endswith("%"):
+        size = int(value[:-1])*1000 if re.fullmatch(r"[0-9]{2,3}%", value) else None
+    else:
+        size = unsigned(value)
+    return size if size is not None and 25000 <= size <= 400000 else None
+
+
 def slide_issues(root):
     # A compatibility choice and its fallback may deliberately reuse IDs.
     shapes = {}
@@ -165,6 +175,9 @@ def slide_issues(root):
         else:
             shapes[sid] = meta.getparent().getparent()
     yield from connector_issues(shapes)
+    for size in root.iter(A+"buSzPct"):
+        if bullet_size(size.get("val")) is None:
+            yield ("invalid bullet percentage", size.get("val"))
     for sid, shape in shapes.items():
         if shape.tag != P+"graphicFrame":
             continue

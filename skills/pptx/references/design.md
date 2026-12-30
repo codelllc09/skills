@@ -29,7 +29,7 @@
 
 ## 脚本
 
-在复制了 `create.cjs` 的目录运行。封面用 `deck.addSlide()`，正文用 `page()` 继承页码和三线表。表格第一行为表头，纯数值列自动右对齐。用 `lang` 指定正文语言，表格、单元格可单独覆盖。中日韩文字另看窄栏里的行首行尾标点。示例图表用灰阶，可按内容传入 `chartColors`。
+在复制了 `create.cjs` 的目录运行。封面用 `deck.addSlide()`，正文用 `page()` 继承页码和三线表。表格第一行为表头，纯数值列自动右对齐。按正文指定 `lang`，如 `zh-CN`、`ja-JP`、`ko-KR`。`page()` 的文本框和表格继承该语言，混排片段或单元格可覆盖。中日韩窄栏另看行首行尾标点。示例图表用灰阶，可按内容传入 `chartColors`。
 
 `text()` 写正文，`figureText()` 用相同参数写图内标注。传入 `{ shape: deck.ShapeType.rect }` 可直接写带字的框。用 `page().addChart()` 创建的图表自动采用图内字体。跨系统制稿时，可给 `save.report()` 传入播放端信息，如 `target: { platform: "win32", families: ["Microsoft YaHei", "Arial"] }`。未指定时检查本机。
 
