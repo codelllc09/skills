@@ -146,6 +146,11 @@ def check_default(path):
             for p in root.iter("{*}p"):
                 assert len(p.findall("{*}pPr")) <= 1
         slide = ET.fromstring(archive.read("ppt/slides/slide1.xml"))
+        expected = "zh-TW" if path.stem == "numbers" else "zh-CN"
+        assert {p.get("lang") for p in slide.findall(".//{*}tbl//{*}r/{*}rPr")} == {expected}
+        for shape in slide.iter("{*}sp"):
+            if shape.find(".//{*}ph") is None:
+                assert not shape.xpath('.//*[local-name()="spLocks" and (@noGrp="1" or @noGrp="true")]')
         rows = slide.findall(".//{*}tr")
         assert len(rows) == (2 if path.stem == "labels" else 3)
         for i, row in enumerate(rows):
@@ -168,6 +173,24 @@ def check_default(path):
             assert len(slide.findall('.//{*}srgbClr[@val="AF2323"]')) == 1
             chart, = [s.chart for s in Presentation(path).slides[0].shapes if s.has_chart]
             assert [s.values for s in chart.series] == [(0, 0), (7, 5)]
+
+
+def check_languages(tmp, schemas):
+    script = """
+const save = require('./create.cjs');
+const {deck, page, text} = save.report({lang:'ja-JP'});
+const s = page();
+text(s, '分析結果。', 1, .4, 8, .6, 22);
+s.addTable([['件数。', {text:'Count',options:{lang:'en-GB'}}]], {x:1,y:1.6,w:6,h:1});
+s.addTable([['合计。']], {x:1,y:3,w:6,h:1,lang:'zh-CN'});
+save(deck, 'languages.pptx').catch(error => {console.error(error);process.exitCode=1;});
+"""
+    subprocess.run(["node", "-e", script], cwd=tmp, check=True, timeout=30)
+    source = tmp/"languages.pptx"
+    cli("validate_pptx", source, "--final", *schemas)
+    with ZipFile(source) as archive:
+        root = ET.fromstring(archive.read("ppt/slides/slide1.xml"))
+    assert [r.get("lang") for r in root.findall(".//{*}r/{*}rPr")] == ["ja-JP", "ja-JP", "en-GB", "zh-CN"]
 
 
 def check_brand(path):
@@ -213,6 +236,7 @@ if __name__ == "__main__":
         generate(tmp)
         schemas = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
         check_fonts(tmp, schemas)
+        check_languages(tmp, schemas)
         for stem in ("report", "numbers", "labels", "brand", "explicit"):
             path = tmp/(stem+".pptx")
             cli("validate", path, "--final", *schemas)

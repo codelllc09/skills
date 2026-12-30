@@ -12,7 +12,7 @@ import asset_diff
 from chart_edit import parse_range
 from deck import describe, read_deck
 from font_usage import inherited_styles, linked
-from format_checks import A, C, MC, P, P14, connector_info, partial_content, sections, slide_id
+from format_checks import A, C, MC, P, P14, connector_info, partial_content, sections, slide_id, slide_rows
 import format_diff
 from package_io import RID
 from template_info import (background, background_image, background_layers, fixed_content,
@@ -205,7 +205,7 @@ def theme(slide, cache):
 def snapshot(path):
     deck = read_deck(path)
     groups, _ = sections(deck._element)
-    ids = [slide_id(s) for s in deck._element.findall(P+"sldIdLst/"+P+"sldId")]
+    ids = [slide_id(s) for s in slide_rows(deck._element)]
     if None in ids or len(ids) != len(set(ids)):
         raise ValueError("invalid or duplicate slide ID")
     info = dict(size=(deck.slide_width, deck.slide_height), masters=len(deck.slide_masters),

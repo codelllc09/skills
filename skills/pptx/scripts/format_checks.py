@@ -1,7 +1,7 @@
 """Presentation checks that can run without the optional schemas."""
 from collections import Counter
 import re
-from package_io import RID
+from package_io import REL, RID, target
 
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
@@ -165,6 +165,14 @@ def slide_issues(root):
         else:
             shapes[sid] = meta.getparent().getparent()
     yield from connector_issues(shapes)
+    for sid, shape in shapes.items():
+        if shape.tag != P+"graphicFrame":
+            continue
+        for i, row in enumerate(shape.iterfind(A+"graphic/"+A+"graphicData/"+A+"tbl/"+A+"tr"), 1):
+            for j, cell in enumerate(row.findall(A+"tc"), 1):
+                props = cell.find(A+"tcPr")
+                if props is not None and props.get("anchor", "t").strip() not in ("t", "ctr", "b", "just", "dist"):
+                    yield ("invalid table cell anchor", sid, i, j)
     for node in root.iter(P+"spTgt", P+"bldP", P+"bldDgm", P+"bldOleChart", P+"bldGraphic"):
         if unsigned(node.get("spid")) not in shapes:
             yield ("missing animation target", node.get("spid"))
@@ -190,6 +198,44 @@ def slide_id(node):
     if re.fullmatch(r"[0-9]{1,10}", digits) and 256 <= int(digits) < 2**31:
         return int(digits)
     return None
+
+
+def slide_rows(root):
+    """An unreadable entry would shift every subsequent one-based selection."""
+    lists = root.findall("{*}sldIdLst")
+    if root.tag != P+"presentation" or len(lists) > 1 or any(node.tag != P+"sldIdLst" for node in lists):
+        raise ValueError("invalid or duplicate slide list")
+    if not lists:
+        return []  # A blank template can have no list or an empty list.
+    rows = [node for node in lists[0] if isinstance(node.tag, str)]
+    if any(node.tag != P+"sldId" for node in rows):
+        raise ValueError("unrecognized slide list entry")
+    return rows
+
+
+def slide_index(root, rels):
+    """Resolve positions from the two index parts before any write or pruning."""
+    rows = slide_rows(root)
+    ids = {slide_id(row) for row in rows}
+    if None in ids or len(ids) != len(rows):
+        raise ValueError("invalid or duplicate slide ID")
+    if rels.tag != REL+"Relationships":
+        raise ValueError("invalid presentation relationships")
+    slides, used = {}, set()
+    for link in rels.findall(REL+"Relationship"):
+        rid = link.get("Id")
+        if not rid or rid in used:
+            raise ValueError("ambiguous presentation relationship")
+        used.add(rid)
+        if link.get("Type") == RID[1:-1]+"/slide":
+            if not link.get("Target") or link.get("TargetMode") == "External":
+                raise ValueError("invalid slide relationship")
+            slides[rid] = link
+    refs = {row.get(RID+"id") for row in rows}
+    paths = {target("ppt/presentation.xml", link.get("Target")) for link in slides.values()}
+    if len(rows) != len(refs) or refs != slides.keys() or len(paths) != len(rows):
+        raise ValueError("ambiguous slide list or relationships")
+    return rows, slides
 
 
 def sections(root):
@@ -225,16 +271,22 @@ class Checks:
     def __init__(self):
         self.master_refs = []
         self.slides = []
+        self.presentations = set()
         self.jumps = []
         self.start = 1
         self.numbers = {}
 
     def scan(self, name, root):
         if root.tag == P+"presentation":
+            self.presentations.add(name)
             self.start = int(root.get("firstSlideNum", "1"))
             for tag in ("sldMasterId", "notesMasterId", "handoutMasterId"):
                 self.master_refs.extend((name, e.get(RID+"id")) for e in root.findall(P+tag+"Lst/"+P+tag))
-            rows = root.findall(P+"sldIdLst/"+P+"sldId")
+            try:
+                rows = slide_rows(root)
+            except ValueError as error:
+                yield (name, str(error))
+                rows = root.findall(P+"sldIdLst/"+P+"sldId")
             self.slides.extend((name, e.get(RID+"id")) for e in rows)
             ids = Counter()
             for row in rows:
@@ -274,6 +326,11 @@ class Checks:
                         yield (master, "shared master theme", part, themes[part])
                     themes[part] = master
         seen, notes = set(), set()
+        indexed = set(self.slides)
+        for name in self.presentations:
+            for rid, (role, _) in links.get(name, {}).items():
+                if role == "slide" and (name, rid) not in indexed:
+                    yield (name, "unlisted slide relationship", rid)
         for number, (name, rid) in enumerate(self.slides, self.start):
             kind, slide = links.get(name, {}).get(rid, (None, None))
             if kind != "slide" or not slide or slide in seen:

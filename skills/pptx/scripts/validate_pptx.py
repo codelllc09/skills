@@ -83,6 +83,8 @@ def workbook(name, data, schemas=None):
 
 
 def inspect(path, schemas):
+    if path.suffix.lower() not in (".pptx", ".potx"):
+        raise ValueError("expected PPTX or POTX input")
     issues, checked, skipped = audit(path, schemas)
     count = inner = 0
     with ZipFile(path) as deck:
@@ -109,6 +111,9 @@ def main():
     inherited = []
     if args.original:
         baseline = Counter(inspect(args.original, schemas)["issues"])
+        if any(reason in ("content type does not match extension", "expected one main part")
+               for _, reason, *_ in baseline):
+            raise ValueError("expected a matching PPTX or POTX original")
         current = Counter(report["issues"])
         inherited = list((current & baseline).elements())
         report["issues"] = list((current - baseline).elements())

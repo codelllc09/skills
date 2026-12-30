@@ -9,7 +9,7 @@ from urllib.parse import quote, unquote
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
-from format_checks import MAX_AXIS_ID, P14, chart_issues, sections, slide_id
+from format_checks import MAX_AXIS_ID, P14, chart_issues, sections, slide_id, slide_index
 from package_io import CT, REL, RID, TYPES, editable, parse, relpath, save, target, template_main, xml
 
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
@@ -62,6 +62,9 @@ class Deck:
                  else xml(package, TYPES))
         self.main = xml(package, MAIN)
         self.links = xml(package, relpath(MAIN))
+        self.rows, self.slides = slide_index(self.main, self.links)
+        if not self.rows:
+            raise ValueError("empty presentation")
         self.changes = {MAIN: self.main, relpath(MAIN): self.links, TYPES: types}
         self.types = types
         self.overrides = {e.get("PartName").lstrip("/"): e for e in types.findall(CT+"Override")}
@@ -148,10 +151,7 @@ class Deck:
 
     def arrange(self, spec):
         listing = self.main.find(P+"sldIdLst")
-        if listing is None or not len(listing):
-            raise ValueError("empty presentation")
-        original = listing.findall(P+"sldId")
-        slides = {r.get("Id"): r for r in self.links if r.get("Type") == SLIDE}
+        original, slides = self.rows, self.slides
         wanted = selection(spec, len(original))
         # Removing a slide does not remove its layout from the master. Report only
         # layouts that lose their last example, not the template's original blanks.
@@ -163,8 +163,6 @@ class Deck:
                         self.omitted_layouts.add(target(path, rel.get("Target")))
         section_list, owners = sections(self.main)
         reserved_ids = {slide_id(e) for e in original}
-        if len(reserved_ids) != len(original) or None in reserved_ids:
-            raise ValueError("invalid or duplicate slide ID")
         available = (i for i in range(256, 2**31) if i not in reserved_ids)
         used = {r.get("Id") for r in self.links}
         next_rid = 1
@@ -370,9 +368,7 @@ def main():
         chart_repair = args.repair_axes or args.repair_label_extensions
         if chart_repair and not args.slides and not args.repair_themes and args.source.suffix.lower() == ".pptx":
             # A chart repair must not reorder relationships or prune unrelated parts.
-            numbers = selection(None, len(deck.main.findall(P+"sldIdLst/"+P+"sldId")))
-            if not numbers:
-                raise ValueError("empty presentation")
+            numbers = selection(None, len(deck.rows))
             deck.changes.clear()
             keep, split = deck.names, 0
         else:

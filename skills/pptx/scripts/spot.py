@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
-from format_checks import unsigned
+from format_checks import slide_index, unsigned
 from package_io import REL, RID, TYPES, relpath, save, target, template_main, xml
 
 MAIN = "ppt/presentation.xml"
@@ -23,14 +23,7 @@ class Parts:
         self.package = package
         self.cache = {}
         self.changes = {}
-        self.ids = self.read(MAIN).findall(P+"sldIdLst/"+P+"sldId")
-        self.slides = {}
-        for link in self.read(relpath(MAIN)):
-            if link.get("Type", "").endswith("/slide") and link.get("TargetMode") != "External":
-                rid = link.get("Id")
-                if rid in self.slides:
-                    raise ValueError("ambiguous slide relationship")
-                self.slides[rid] = link.get("Target")
+        self.ids, self.slides = slide_index(self.read(MAIN), self.read(relpath(MAIN)))
 
     def read(self, name):
         if name not in self.cache:
@@ -47,7 +40,7 @@ class Parts:
     def slide_path(self, number):
         if not 1 <= number <= len(self.ids):
             raise ValueError("slide out of range")
-        return target(MAIN, self.slides[self.ids[number-1].get(RID+"id")])
+        return target(MAIN, self.slides[self.ids[number-1].get(RID+"id")].get("Target"))
 
     def locate(self, args):
         page = self.slide_path(args.slide)

@@ -45,3 +45,5 @@ test("pptx distinguishes planned edits, formatting drift and slide order",
 	t => suite(t, "differences.py"));
 test("pptx checks and renders disjoint local edits using original slide numbers",
 	t => suite(t, "selection.py"));
+test("pptx rejects ambiguous slide maps, accepts alternative prefixes and isolates inherited findings",
+	t => suite(t, "compatibility.py"));

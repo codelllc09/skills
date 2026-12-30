@@ -60,6 +60,7 @@ function academicTable(rows, options) {
     const top = i === 0 ? rule(1.5) : none;
     const bottom = i === rows.length-1 ? rule(1.5) : i === 0 ? rule(.75) : none;
     return { ...cell, options: {
+      lang: options.lang,
       border: options.border ?? [top, none, bottom, none],
       align: options.align ?? (numeric[col] ? "right" : "left"),
       fontSize: options.fontSize ?? (i === 0 ? 16 : 19),
@@ -100,7 +101,7 @@ function report({ title = "", lang = "zh-CN", fontFace, target } = {}) {
   function page() {
     const slide = deck.addSlide({ masterName: "REPORT" });
     const addTable = slide.addTable.bind(slide);
-    slide.addTable = (rows, options = {}) => addTable(academicTable(rows, options), {
+    slide.addTable = (rows, options = {}) => addTable(academicTable(rows, {lang, ...options}), {
       autoPage: false, fontFace: FIGURE, margin: [.06, .09, .06, .09],
       valign: "middle", fill: {color: paper}, ...options,
     });
@@ -112,6 +113,7 @@ function report({ title = "", lang = "zh-CN", fontFace, target } = {}) {
       const count = combo ? type.reduce((n, group) => n + group.data.length, 0)
         : slices ? data[0].values.length : data.length;
       const defaults = {
+        lang,
         chartColors: Array.from({length: count}, (_, i) => series[i % series.length]),
         catAxisLabelFontFace: FIGURE, valAxisLabelFontFace: FIGURE, serAxisLabelFontFace: FIGURE,
         catAxisTitleFontFace: FIGURE, valAxisTitleFontFace: FIGURE, serAxisTitleFontFace: FIGURE,
