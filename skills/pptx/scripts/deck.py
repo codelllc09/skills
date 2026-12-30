@@ -283,25 +283,72 @@ def convert_pdf(office, source, folder, export):
         raise SystemExit(f"LibreOffice conversion failed (exit {result.returncode}, attempt {attempt}): {reason}")
 
 
-def render(source, directory, numbers, selected, parts):
-    from PIL import Image, ImageDraw
+def native_pages(source, deck, exports, numbers, folder):
+    """Use only the original, never a resaved copy or an export of an older revision."""
+    from hashlib import file_digest, sha256
+    from PIL import Image
+    from format_checks import slide_id, slide_rows
+    try:
+        report = json.loads((exports/"report.json").read_text(encoding="utf-8-sig"))
+        if report["application"] != "Microsoft PowerPoint" or report["preview"] is not True:
+            raise ValueError
+        row, = [r for r in report["results"] if r["file"] == source.name]
+        with source.open("rb") as stream:
+            digest = file_digest(stream, "sha256").hexdigest()
+        if row["ok"] is not True or row["sourceIntact"] is not True or row["sourceSha256"].lower() != digest:
+            raise ValueError
+        pages = row["before"]["pages"]
+        ids = [slide_id(item) for item in slide_rows(deck._element)]
+        if None in ids or len(set(ids)) != len(ids) or ids != [p["id"] for p in pages]:
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise SystemExit("PowerPoint preview does not match this file. Export the current original again.") from None
+
+    rendered = []
+    before = exports/(source.stem+".before")
+    height = round(1440 * deck.slide_height / deck.slide_width)
+    for n in numbers:
+        page, name = pages[n-1], f"slide-{n}.png"
+        try:
+            data = (before/name).read_bytes()
+            if page.get("unstable") or sha256(data).hexdigest() != page["png"].lower():
+                raise ValueError
+            with Image.open(BytesIO(data), formats=["PNG"]) as image:
+                if image.width != 1440 or abs(image.height - height) > 1 or image.is_animated:
+                    raise ValueError
+                image.load()
+        except (OSError, ValueError, SyntaxError, KeyError, AttributeError, Image.DecompressionBombError):
+            raise SystemExit(f"PowerPoint preview missing, unstable or invalid on slide {n}. Re-export it.") from None
+        path = folder/name
+        path.write_bytes(data)
+        rendered.append(path)
+    return rendered
+
+
+def office_pages(source, folder, numbers, selected, parts):
     office = shutil.which("libreoffice") or shutil.which("soffice")
     if not office or not shutil.which("pdftoppm"):
         raise SystemExit("preview requires LibreOffice and pdftoppm on PATH")
+    source = preview_source(source, folder, parts)
+    export = "pdf"
+    if selected:
+        export = "pdf:impress_pdf_Export:" + json.dumps({
+            "ExportHiddenSlides": {"type": "boolean", "value": "true"},
+            "PageRange": {"type": "string", "value": ",".join(map(str, numbers))}})
+    pdf = convert_pdf(office, source, folder, export)
+    subprocess.run(["pdftoppm", "-scale-to", "1440", "-png", str(pdf), str(folder / "slide")],
+                   check=True, timeout=180)
+    return sorted(folder.glob("slide-*.png"), key=lambda p: int(p.stem.split("-")[-1]))
+
+
+def render(source, directory, numbers, selected, parts, *, powerpoint=None, deck=None):
+    from PIL import Image, ImageDraw
     if directory.exists():
         raise FileExistsError(directory)
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        source = preview_source(source, folder, parts)
-        export = "pdf"
-        if selected:
-            export = "pdf:impress_pdf_Export:" + json.dumps({
-                "ExportHiddenSlides": {"type": "boolean", "value": "true"},
-                "PageRange": {"type": "string", "value": ",".join(map(str, numbers))}})
-        pdf = convert_pdf(office, source, folder, export)
-        subprocess.run(["pdftoppm", "-scale-to", "1440", "-png", str(pdf), str(folder / "slide")],
-                       check=True, timeout=180)
-        rendered = sorted(folder.glob("slide-*.png"), key=lambda p: int(p.stem.split("-")[-1]))
+        rendered = (native_pages(source, deck, powerpoint, numbers, folder) if powerpoint
+                    else office_pages(source, folder, numbers, selected, parts))
         if len(rendered) != len(numbers):
             raise SystemExit("page count mismatch; verify hidden slides and export settings")
         directory.mkdir(parents=True, exist_ok=False)
@@ -338,6 +385,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("--preview", type=Path, help="new directory for preview images")
+    parser.add_argument("--powerpoint", type=Path, metavar="DIR",
+                        help="use verified original PNGs from powerpoint.ps1 for --preview")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--slide", type=int, help="limit inspection and preview to this one-based slide")
     scope.add_argument("--slides", help="inspect, check or preview slides once in deck order, e.g. 3,8,12-14")
@@ -348,6 +397,8 @@ def main():
     inspect.add_argument("--style", action="store_true", help="sample fonts and colors without slide text or notes")
     parser.add_argument("--layout", metavar="PART", help="inspect a layout by part even without a sample slide")
     args = parser.parse_args()
+    if args.powerpoint and not args.preview:
+        parser.error("--powerpoint requires --preview")
     if args.slides is not None and (args.template or args.style):
         parser.error("use --slide or the whole deck for template and style inspection")
     if args.layout is not None and (not args.template or args.slide is not None):
@@ -385,8 +436,10 @@ def main():
     if args.totals:
         from table_totals import load_rules, table_issues
         rules = load_rules(args.totals, numbers)
-    print(json.dumps(dict(inches=[width, height], slides=len(deck.slides), layouts=layouts,
-                          structural=structural), ensure_ascii=False))
+    header = dict(inches=[width, height], slides=len(deck.slides), layouts=layouts, structural=structural)
+    if args.preview:
+        header["preview_source"] = "PowerPoint" if args.powerpoint else "LibreOffice"
+    print(json.dumps(header, ensure_ascii=False))
     visible = []
     preview_parts = set()
     warnings = bool(structural)
@@ -396,7 +449,7 @@ def main():
         hidden = slide.element.get("show", "1") in ("0", "false", "off")
         if selected or not hidden:
             visible.append(i)
-            if args.preview:
+            if args.preview and not args.powerpoint:
                 layout = slide.slide_layout
                 preview_parts.update(p.part.partname.lstrip("/") for p in (slide, layout, layout.slide_master))
         objects = [describe(shape, args.check) for shape in slide.shapes]
@@ -418,7 +471,7 @@ def main():
         warnings |= bool(flags)
         notes = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
         partial = list(partial_content(slide.element))
-        if args.preview and (selected or not hidden):
+        if args.preview and not args.powerpoint and (selected or not hidden):
             for item in partial:
                 if item["kind"] == "equation":
                     item["preview"] = "Verify in PowerPoint. The preview may show fallback text or resize the equation."
@@ -427,7 +480,7 @@ def main():
                               notes=notes.text if notes is not None else "", objects=objects,
                               review=flags), ensure_ascii=False))
     if args.preview:
-        render(args.source, args.preview, visible, selected, preview_parts)
+        render(args.source, args.preview, visible, selected, preview_parts, powerpoint=args.powerpoint, deck=deck)
     if wrong_sum or (args.check and warnings):
         raise SystemExit(1)
 

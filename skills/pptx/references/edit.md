@@ -156,7 +156,15 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 
 长标签可能溢出时加 `-CheckText`。查 `textBounds.before` 和 `after` 的 `checked` 数及 `review`，按页和对象 ID 复核超出框边 2 磅以上的文字。限顶层可见、未旋转的横排文本框。标点悬挂也可能触发，不影响读写结果 `ok`。
 
-LibreOffice 预览可能把公式换成备用文字或拉伸。见 `partial` 中的 `preview` 时，用 PowerPoint 导出的图片核对。项目符号的 `75%` 与 `75000` 在 PowerPoint 中等价。严格校验按给定 XSD 报告，预览只在未签名的临时副本里转换百分比写法。
+LibreOffice 可能把公式换成备用文字或拉伸。见 `partial` 中的 `preview` 时，按需在上述 Windows 环境只导出原稿，不另存、不重开。
+
+```powershell
+pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -OutputDirectory exported -PreviewOnly -Slides '1-2,4'
+```
+
+保留整个结果目录。在本机运行 `deck.py deck.pptx --slides 1-2,4 --preview pages --powerpoint exported`。也可用完整验收的 `checked`。仅接受同名同内容的原稿、可信报告及对应的原生 PNG。按演示顺序核对页 ID 和图片摘要。缺页、旧稿或导出不稳定时拒绝，重新导出所需页。首行 `preview_source` 标明渲染来源。只导出时报告的 `roundTrip` 为假。
+
+项目符号的 `75%` 与 `75000` 在 PowerPoint 中等价。严格校验按给定 XSD 报告，预览只在未签名的临时副本里转换百分比写法。
 
 若另测编辑图表数据，只用测试副本。写入后先重读内嵌表、刷新并核对系列，再另存。重开先查缓存再读表，访问工作簿可能刷新旧值。最后对磁盘文件运行 `deck.py --check`，仅查 XML 结构无法发现数值不同步。
 

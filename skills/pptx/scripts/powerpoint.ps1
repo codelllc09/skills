@@ -5,11 +5,18 @@ param(
     [Parameter(Mandatory)][string[]]$Source,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [switch]$Preview,
+    [switch]$PreviewOnly,
+    [ValidateNotNullOrEmpty()][string]$Slides,
     [switch]$CheckText,
     [switch]$CheckConnectors
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Slides -and -not $PreviewOnly) { throw '-Slides requires -PreviewOnly.' }
+if ($PreviewOnly) {
+    if ($CheckText -or $CheckConnectors) { throw 'Use the full round trip for object checks.' }
+    $Preview = $true
+}
 if (-not $IsWindows -or (Get-Process -Id $PID).SessionId -eq 0) {
     throw 'Run in a signed-in Windows desktop session with Microsoft PowerPoint.'
 }
@@ -56,6 +63,18 @@ function Read-TextBounds($Page) {
 }
 
 function Read-DeckState($Deck, $ImageFolder) {
+    $selected = @{}
+    if ($Slides) {
+        foreach ($spec in $Slides.Split(',')) {
+            if ($spec.Trim() -notmatch '^([1-9][0-9]*)(?:-([1-9][0-9]*))?$') {
+                throw 'Use one-based slide positions such as 1,3-5.'
+            }
+            $start = [int]$Matches[1]
+            $end = if ($Matches[2]) { [int]$Matches[2] } else { $start }
+            if ($end -lt $start -or $end -gt $Deck.Slides.Count) { throw 'Slide out of range.' }
+            for ($i = $start; $i -le $end; $i++) { $selected[$i] = $true }
+        }
+    }
     $groups = @(
         for ($i = 1; $i -le $Deck.SectionProperties.Count; $i++) {
             [ordered]@{ name = $Deck.SectionProperties.Name($i)
@@ -72,7 +91,7 @@ function Read-DeckState($Deck, $ImageFolder) {
             $page = $Deck.Slides.Item($i)
             $state = [ordered]@{ id = $page.SlideID; number = $page.SlideNumber
                 hidden = [bool]$page.SlideShowTransition.Hidden; shapes = $page.Shapes.Count }
-            if ($Preview) {
+            if ($Preview -and (-not $Slides -or $selected[$i])) {
                 $image = Join-Path $ImageFolder "slide-$i.png"
                 $initial = Join-Path $ImageFolder "slide-$i-first.png"
                 $page.Export($initial, 'PNG', 1440, $height)
@@ -142,7 +161,7 @@ function Read-Connectors($Deck, $Unbound) {
 function Test-DeckRoundTrip($App, $File) {
     $out = Join-Path $folder $File.Name
     $original = (Get-FileHash -LiteralPath $File.FullName).Hash
-    $result = [ordered]@{ file = $File.Name; ok = $false }
+    $result = [ordered]@{ file = $File.Name; sourceSha256 = $original; ok = $false }
     $deck = $null
     try {
         foreach ($phase in 'before', 'after') {
@@ -164,7 +183,7 @@ function Test-DeckRoundTrip($App, $File) {
                     }
                 )
             }
-            if ($phase -eq 'before') {
+            if ($phase -eq 'before' -and -not $PreviewOnly) {
                 $stage = 'save'
                 $deck.SaveAs($out, 24) # ppSaveAsOpenXMLPresentation
             } elseif ($CheckConnectors) {
@@ -185,6 +204,7 @@ function Test-DeckRoundTrip($App, $File) {
             $deck.Close()
             [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($deck)
             $deck = $null
+            if ($PreviewOnly) { break }
         }
         if ($CheckConnectors -and $copyHash -ne (Get-FileHash -LiteralPath $out).Hash) {
             throw 'The move test changed the saved copy.'
@@ -194,9 +214,9 @@ function Test-DeckRoundTrip($App, $File) {
                 foreach ($page in $state.pages) { if ($page.unstable) { $page.id } }
             }
         )
-        $result.ok = $result.unstable.Count -eq 0 -and
+        $result.ok = $result.unstable.Count -eq 0 -and ($PreviewOnly -or
                      ($result.before | ConvertTo-Json -Compress -Depth 8) -ceq
-                     ($result.after | ConvertTo-Json -Compress -Depth 8)
+                     ($result.after | ConvertTo-Json -Compress -Depth 8))
     } catch {
         $result.stage = $stage
         $result.error = $_.Exception.Message
@@ -219,7 +239,8 @@ try {
     $alerts = $app.DisplayAlerts
     $app.DisplayAlerts = 1 # ppAlertsNone
     $report = [ordered]@{ application = $app.Name; version = $app.Version; build = $app.Build
-        preview = [bool]$Preview; results = @(foreach ($file in $files) { Test-DeckRoundTrip $app $file }) }
+        preview = [bool]$Preview; roundTrip = -not $PreviewOnly
+        results = @(foreach ($file in $files) { Test-DeckRoundTrip $app $file }) }
     $json = $report | ConvertTo-Json -Depth 10
     $json | Set-Content -LiteralPath (Join-Path $folder 'report.json') -Encoding utf8
     $json

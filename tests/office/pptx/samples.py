@@ -91,6 +91,52 @@ def pictures(folder):
     deck.save(folder/"missing.pptx")
 
 
+def equations(path):
+    """Three editable fractions, including a hidden slide, and one text control."""
+    math = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+    a14 = "{http://schemas.microsoft.com/office/drawing/2010/main}"
+    deck = Presentation()
+    deck.slide_width, deck.slide_height = Inches(40/3), Inches(7.5)
+
+    def term(parent, text):
+        run = ET.SubElement(parent, math+"r")
+        ET.SubElement(run, qn("a:rPr"), sz="4000", lang="en-US")
+        ET.SubElement(run, math+"t").text = text
+
+    for i, text in enumerate(("(x₁ + x₂) / n = 12", "x / n", "Control", "E(C,1) / h = 200 MHz"), 1):
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        box = slide.shapes.add_textbox(*map(Inches, [1.1, 2, 11, 3]))
+        box.text = text
+        para = box.text_frame.paragraphs[0]
+        para.font.name, para.font.size = "Cambria Math", Pt(40)
+        if i == 3:
+            continue
+        if i == 2:
+            slide.element.set("show", "0")
+        group = ET.Element(MC+"AlternateContent", nsmap={"mc": MC[1:-1], "a14": a14[1:-1]})
+        box.element.addprevious(group)
+        ET.SubElement(group, MC+"Choice", Requires="a14").append(box.element)
+        ET.SubElement(group, MC+"Fallback").append(deepcopy(box.element))
+        para.clear()
+        obj = ET.SubElement(para._p, a14+"m", nsmap={"m": math[1:-1], "a14": a14[1:-1]})
+        expr = ET.SubElement(obj, math+"oMath")
+        fraction = ET.SubElement(expr, math+"f")
+        num = ET.SubElement(fraction, math+"num")
+        if i == 2:
+            term(num, "x")
+        else:
+            for index in (("1", "2") if i == 1 else ("C,1",)):
+                if index == "2":
+                    term(num, "+")
+                sub = ET.SubElement(num, math+"sSub")
+                term(ET.SubElement(sub, math+"e"), "x" if i == 1 else "E")
+                term(ET.SubElement(sub, math+"sub"), index)
+        term(ET.SubElement(fraction, math+"den"), "h" if i == 4 else "n")
+        if i != 2:
+            term(expr, "=12" if i == 1 else "=200 MHz")
+    deck.save(path)
+
+
 def objects(folder, *, drawing=False):
     deck = Presentation()
     page = deck.slides.add_slide(deck.slide_layouts[6])

@@ -56,6 +56,67 @@ def preview(source, directory, pages, *options):
             assert image.getpixel((40, 40))[:3] == (n*7, 98, 111), n
 
 
+def native_preview(tmp, source):
+    """A previous export of the same name is unsafe even if its slide count still matches."""
+    from PIL import Image
+    saved = tmp/"native"
+    before = saved/(source.stem+".before")
+    before.mkdir(parents=True)
+    original = source.read_bytes()
+    pages = [dict(id=s.slide_id, hidden=i in HIDDEN)
+             for i, s in enumerate(Presentation(source).slides, 1)]
+    for n in PAGES:
+        image = before/f"slide-{n}.png"
+        Image.new("RGB", (1440, 1080), (n*7, 98, 111)).save(image)
+        pages[n-1]["png"] = sha256(image.read_bytes()).hexdigest().upper()
+    entry = dict(file=source.name, sourceSha256=sha256(original).hexdigest().upper(),
+                 ok=True, sourceIntact=True, before=dict(pages=pages))
+    report = dict(application="Microsoft PowerPoint", preview=True, results=[entry])
+
+    def write():
+        (saved/"report.json").write_text(json.dumps(report), encoding="utf-8-sig")
+
+    write()
+    preview(source, tmp/"exact", PAGES, "--slides", "26,13,8,19,3,8", "--powerpoint", saved)
+    for n in PAGES:
+        name = f"slide-{n}.png"
+        assert (tmp/"exact"/name).read_bytes() == (before/name).read_bytes()
+    preview(source, tmp/"one-hidden", [13], "--slide", 13, "--powerpoint", saved)
+
+    def rejected(page=13):
+        write()
+        message = cli("deck", source, "--slides", f"3,{page}", "--preview", tmp/"stale",
+                      "--powerpoint", saved, fails=True)
+        assert "PowerPoint preview" in message and "Traceback" not in message, message
+        assert not (tmp/"stale").exists()
+
+    rejected(14)
+    for item, attr, value in [(report, "preview", False), (entry, "ok", False), (entry, "sourceIntact", False),
+                              (entry, "sourceSha256", None), (pages[12], "id", pages[0]["id"]),
+                              (pages[12], "unstable", True), (pages[12], "png", pages[2]["png"])]:
+        old = item.get(attr)
+        item[attr] = value
+        rejected()
+        item[attr] = old
+    report["results"].append(entry)
+    rejected()
+    report["results"].pop()
+    revised = Presentation(source)
+    revised.slides[12].shapes[0].text = "Revised"
+    revised.save(source)
+    rejected()
+    source.write_bytes(original)
+    broken = before/"slide-13.png"
+    broken.write_bytes(b"not an image")
+    pages[12]["png"] = sha256(broken.read_bytes()).hexdigest()
+    rejected()
+    Image.new("RGB", (1440, 40)).save(broken)
+    pages[12]["png"] = sha256(broken.read_bytes()).hexdigest()
+    rejected()
+    broken.unlink()
+    rejected()
+
+
 def conversion(tmp):
     source = tmp/"locked.pptx"
     deck = Presentation()
@@ -114,6 +175,7 @@ def run(tmp):
     source, dest = tmp/"source.pptx", tmp/"dest.pptx"
     build(source)
     initial = sha256(source.read_bytes()).digest()
+    native_preview(tmp, source)
     plan = tmp/"edits.json"
     plan.write_text(json.dumps([["--slide", str(i), "--shape", "2", "--text", "PAGE", "--replace", "DONE"]
                                 for i in reversed(PAGES)]), encoding="utf-8")

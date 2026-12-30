@@ -7,6 +7,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from differences import compare, rewrite
+from edit import cli
+from samples import equations
 from styles import install
 
 CASES = """
@@ -62,6 +64,7 @@ run().catch(e => { console.error(e); process.exitCode=1; });
 
 def prepare(folder):
     folder.mkdir()
+    equations(folder/"equations.pptx")
     with TemporaryDirectory() as tmp:
         install(Path(tmp))
         subprocess.run(["node", "-e", CASES, folder.resolve()], cwd=tmp, check=True, timeout=60)
@@ -73,19 +76,51 @@ def prepare(folder):
         rewrite(folder/"bullets.pptx", folder/f"bullets-{style}.pptx", "ppt/slides/slide1.xml", resize)
 
 
+def verify_equations(source, results):
+    """Check both export modes without asking another renderer to interpret the equation."""
+    from PIL import Image
+    digest = sha256(source.read_bytes()).digest()
+    with TemporaryDirectory() as tmp:
+        out = Path(tmp)/"pages"
+        header, *pages = cli("deck", source, "--slides", "4,1-2,2", "--preview", out, "--powerpoint", results)
+        assert header["preview_source"] == "PowerPoint"
+        assert [(p["slide"], p["hidden"]) for p in pages] == [(1, False), (2, True), (4, False)]
+        assert not (out/"slide-3.png").exists()
+        for page in pages:
+            assert any(p["kind"] == "equation" and "preview" not in p for p in page["partial"])
+            image = out/f"slide-{page['slide']}.png"
+            assert image.read_bytes() == (results/"equations.before"/image.name).read_bytes()
+            with Image.open(image) as im:
+                ink = im.convert("L").point(lambda v: 255 if v < 160 else 0)
+                left, top, right, bottom = ink.getbbox()
+                # Reject the one-line text fallback and the stretched full-width formula.
+                assert 85 < bottom-top < 160 and 15 < right-left < 650
+    assert sha256(source.read_bytes()).digest() == digest
+
+
 def verify(folder, results):
     report = json.loads((results/"report.json").read_text(encoding="utf-8-sig"))
     assert report["application"] == "Microsoft PowerPoint" and report["preview"]
     rows = {Path(r["file"]).stem: r for r in report["results"]}
     assert len(rows) == len(report["results"])
+    verify_equations(folder/"equations.pptx", results)
+    if not report["roundTrip"]:
+        assert not (results/"equations.pptx").exists()
+        print("Native equation preview verified. No round trip requested.")
+        return
     for name, count in {"zh-CN": 2, "ja-JP": 2, "ko-KR": 2, "visual": 3,
-                        "bullets": 1, "bullets-pc": 1, "bullets-integer": 1}.items():
+                        "bullets": 1, "bullets-pc": 1, "bullets-integer": 1, "equations": 4}.items():
         row = rows[name]
         assert row["file"] == name+".pptx"
         assert row["ok"] and row["sourceIntact"] and row["before"] == row["after"]
         assert len(row["before"]["pages"]) == count
         delta = compare(folder/row["file"], results/row["file"])
-        assert not delta["changes"] and not delta["review"], delta
+        if name == "equations":
+            assert not delta["review_delta"]["only_after"] and not delta["review_delta"]["only_before"], delta
+            assert all(n in (1, 2, 4) and field in ("object_parts", "alternate_content")
+                       for n, field in delta["changes"]), delta
+        else:
+            assert not delta["changes"] and not delta["review"], delta
         for phase in ("before", "after"):
             for i, page in enumerate(row[phase]["pages"], 1):
                 png = results/(name+"."+phase)/f"slide-{i}.png"
@@ -96,7 +131,7 @@ def verify(folder, results):
                 warning, = overflow["review"]
                 assert warning["id"] == 2 and warning["excessPt"]["bottom"] > 2
     assert rows["bullets-pc"]["before"]["pages"][0]["png"] == rows["bullets-integer"]["before"]["pages"][0]["png"]
-    print("7 native text cases verified. Inspect line breaks, RTL order and the layered title visually.")
+    print("8 native text cases verified. Inspect line breaks, RTL order and the layered title visually.")
 
 
 if __name__ == "__main__":
