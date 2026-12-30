@@ -206,9 +206,9 @@ def issues(objects, width, height, *, parent_hidden=False):
         if "children" in obj:
             # Visibility affects the layout, never the integrity of nested data.
             yield from issues(obj["children"], None, None, parent_hidden=hidden)
+        picture = obj["type"] in ("PICTURE", "LINKED_PICTURE") or "picture_geometry" in obj
         if obj.get("picture_geometry") is False or (
-                (obj["type"] == "PICTURE" or "picture_geometry" in obj)
-                and ("xywh" not in obj or min(obj["xywh"][2:]) <= 0)):
+                picture and ("xywh" not in obj or min(obj["xywh"][2:]) <= 0)):
             yield ["missing picture geometry", obj["id"]]
         if hidden:
             continue
@@ -219,15 +219,21 @@ def issues(objects, width, height, *, parent_hidden=False):
         x, y, w, h = obj["xywh"]
         if width is not None and min(x, y, width-x-w, height-y-h) < -0.01:
             yield ["outside", obj["id"]]
-        if obj.get("text", "").strip() or "rows" in obj or "plots" in obj:
-            boxes.append(obj)
-    for a, b in combinations(boxes, 2):
+        if picture or obj.get("text", "").strip() or "rows" in obj or "plots" in obj:
+            boxes.append((obj, picture))
+    for (a, back_pic), (b, front_pic) in combinations(boxes, 2):
+        if back_pic and front_pic:
+            continue
         x, y, w, h = a["xywh"]
         u, v, s, t = b["xywh"]
         dx = min(x+w, u+s) - max(x, u)
         dy = min(y+h, v+t) - max(y, v)
-        if dx > 0.02 and dy > 0.02 and dx * dy > 0.05 * min(w*h, s*t):
-            yield ["overlap", a["id"], b["id"]]
+        if dx <= 0.02 or dy <= 0.02 or dx * dy <= 0.05 * min(w*h, s*t):
+            continue
+        # Fully contained captions on a backdrop are common. Covering them in reverse order is a risk.
+        if back_pic and s-dx <= .02 and t-dy <= .02:
+            continue
+        yield ["picture overlap" if back_pic or front_pic else "overlap", a["id"], b["id"]]
 
 
 def preview_source(source, folder, parts):

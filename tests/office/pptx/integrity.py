@@ -60,6 +60,57 @@ def picture_data(color, fmt="PNG"):
     return data.getvalue()
 
 
+def picture_overlap(tmp, schema):
+    deck = Presentation()
+    src = tmp/"picture-overlap.pptx"
+    expected = []
+
+    def picture(shapes, x, width):
+        return shapes.add_picture(BytesIO(picture_data("silver")), *map(Inches, (x, .5, width, 2)))
+
+    for case in ("cover", "backdrop", "partial", "touch", "hidden", "group", "hidden-group", "table",
+                 "chart", "pictures"):
+        page = deck.slides.add_slide(deck.slide_layouts[6])
+        shapes = page.shapes
+        if "group" in case:
+            group = shapes.add_group_shape()
+            if case == "hidden-group":
+                group.element.find(".//"+P+"cNvPr").set("hidden", "1")
+            shapes = group.shapes
+        if case in ("backdrop", "partial"):
+            image = picture(shapes, .5, 7 if case == "backdrop" else 2)
+        coords = list(map(Inches, (1, 1, 5, 1)))
+        if case == "table":
+            box = shapes.add_table(1, 2, *coords)
+        elif case == "chart":
+            data = CategoryChartData()
+            data.categories = ["A", "B"]
+            data.add_series("counts", [1, 2])
+            box = shapes.add_chart(XL_CHART_TYPE.PIE, *coords, data)
+        elif case == "pictures":
+            box = picture(shapes, 1, 5)
+        else:
+            box = shapes.add_textbox(*coords)
+            box.text = "底图上的说明"
+        if case not in ("backdrop", "partial"):
+            x = .5 if case == "cover" else 6 if case == "touch" else 5
+            image = picture(shapes, x, 7 if case == "cover" else 2)
+            if case == "hidden":
+                image.element.find(".//"+P+"cNvPr").set("hidden", "1")
+        ids = [image.shape_id, box.shape_id] if case == "partial" else [box.shape_id, image.shape_id]
+        expected.append([["picture overlap", *ids]] if case in ("cover", "partial", "table", "chart", "group") else [])
+    deck.save(src)
+    before = src.read_bytes()
+    report = cli("deck", src, "--check", fails=True)
+    header, *pages = [json.loads(line) for line in report.splitlines()]
+    flags = [p["review"] for p in pages]
+    assert not header["structural"] and flags == expected, flags
+    assert not cli("deck", src, "--slide", 2, "--check")[1]["review"]
+    partial = cli("deck", src, "--slide", 1, "--check", fails=True)
+    assert json.loads(partial.splitlines()[1])["review"] == expected[0]
+    assert src.read_bytes() == before
+
+
 def image_links(tmp, schema):
     source, saved = tmp/"images.pptx", tmp/"images-changed.pptx"
     d = Presentation()
@@ -251,5 +302,6 @@ if __name__ == "__main__":
     with TemporaryDirectory() as folder:
         tmp = Path(folder)
         schema = ["--schemas", os.environ["OFFICE_SCHEMAS"]] if os.getenv("OFFICE_SCHEMAS") else []
-        for check in (layer_links, image_links, notes_and_visibility, numeric_ids, charts, unsupported, hidden_chart, jpeg):
+        for check in (layer_links, image_links, picture_overlap, notes_and_visibility, numeric_ids,
+                      charts, unsupported, hidden_chart, jpeg):
             check(tmp, schema)
