@@ -1,5 +1,6 @@
 """Read slide content and geometry, optionally render pages and numbered previews."""
 import argparse
+from collections import Counter
 from io import BytesIO
 from itertools import combinations
 import json
@@ -19,8 +20,10 @@ from pptx.exc import InvalidXmlError
 from pptx.opc.constants import CONTENT_TYPE as CT
 from pptx.package import Package
 from pptx.util import Inches
-from format_checks import A, DGM, M, MAX_AXIS_ID, MC, P, bullet_size, connector_info, diagram_nodes, partial_content
+from format_checks import (A, DGM, M, MAX_AXIS_ID, MC, P, bullet_size, connector_info, diagram_nodes,
+                           partial_content, unsigned)
 from package_io import RID, check_conversion, parse, save
+from table_totals import flatten
 
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 
@@ -388,6 +391,35 @@ def read_deck(source):
     return Presentation(source)
 
 
+def object_view(objects, spec, tree):
+    """Filter the report only. Keep parent groups so local coordinates retain their meaning."""
+    if spec == "top":
+        rows = [obj.copy() for obj in objects]
+        for row in rows:
+            if "children" in row:
+                row["child_count"] = len(row.pop("children"))
+        return rows
+    wanted = {unsigned(token) for token in spec.split(",")}
+    if None in wanted:
+        raise ValueError("--objects expects top or comma-separated IDs, e.g. 7,12")
+    # Compatibility branches can reuse an ID that appears unique in the shapes API.
+    counts = Counter(unsigned(node.get("id")) for node in tree.iter(P+"cNvPr"))
+    readable = {obj["id"] for obj in flatten(objects) if counts[obj["id"]] == 1}
+    if missing := wanted - readable:
+        raise ValueError(f"--objects missing or ambiguous IDs on this slide: {sorted(missing)}")
+
+    def select(items):
+        rows = []
+        for obj in items:
+            if obj["id"] in wanted:
+                rows.append(obj)
+            elif "children" in obj and (children := select(obj["children"])):
+                rows.append(dict(obj, children=children, child_count=len(obj["children"])))
+        return rows
+
+    return select(objects)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -400,12 +432,18 @@ def main():
     parser.add_argument("--check", action="store_true", help="flag geometry, placeholders and chart data issues")
     parser.add_argument("--totals", type=Path, help="JSON list of native table totals to verify")
     inspect = parser.add_mutually_exclusive_group()
+    inspect.add_argument("--summary", action="store_true",
+                         help="omit object details, notes and layout lists without changing the requested checks")
+    inspect.add_argument("--objects", metavar="top|IDs",
+                         help="with --slide, show top-level objects or selected IDs (e.g. 7,12) and all page findings")
     inspect.add_argument("--template", action="store_true", help="inspect master/layout bindings, fixed content and slots")
     inspect.add_argument("--style", action="store_true", help="sample fonts and colors without slide text or notes")
     parser.add_argument("--layout", metavar="PART", help="inspect a layout by part even without a sample slide")
     args = parser.parse_args()
     if args.powerpoint and not args.preview:
         parser.error("--powerpoint requires --preview")
+    if args.objects is not None and args.slide is None:
+        parser.error("--objects requires --slide N")
     if args.slides is not None and (args.template or args.style):
         parser.error("use --slide or the whole deck for template and style inspection")
     if args.layout is not None and (not args.template or args.slide is not None):
@@ -444,15 +482,23 @@ def main():
     except (AttributeError, InvalidXmlError, KeyError) as exc:
         if not structural:
             raise ValueError("invalid master or layout reference; run validate_pptx.py") from exc
-        print(json.dumps(dict(inches=[width, height], slides=len(deck.slides), layouts=None, structural=structural)))
-        raise SystemExit(1) from None
+        layouts = None
+    compact = args.summary or args.objects is not None
+    separators = (",", ":") if compact else None
+    header = dict(inches=[width, height], slides=len(deck.slides))
+    header.update({"check": args.check} if compact else {"layouts": layouts})
+    header["structural"] = structural
+    if layouts is None:
+        print(json.dumps(header, separators=separators))
+        raise SystemExit(1)
     if args.totals:
         from table_totals import load_rules, table_issues
         rules = load_rules(args.totals, numbers)
-    header = dict(inches=[width, height], slides=len(deck.slides), layouts=layouts, structural=structural)
     if args.preview:
         header["preview_source"] = "PowerPoint" if args.powerpoint else "LibreOffice"
-    print(json.dumps(header, ensure_ascii=False))
+        if compact:
+            header["preview_dir"] = str(args.preview)
+    print(json.dumps(header, ensure_ascii=False, separators=separators))
     visible = []
     preview_parts = set()
     warnings = bool(structural)
@@ -465,12 +511,12 @@ def main():
             if args.preview and not args.powerpoint:
                 layout = slide.slide_layout
                 preview_parts.update(p.part.partname.lstrip("/") for p in (slide, layout, layout.slide_master))
+        tree = slide.element.find(P+"cSld/"+P+"spTree")
         objects = [describe(shape, args.check) for shape in slide.shapes]
         flags = list(issues(objects, width, height))
         if args.check:
             from line_checks import crossings
             flags.extend(alternate_chart_issues(slide))
-            tree = slide.element.find(P+"cSld/"+P+"spTree")
             outside = {f[1] for f in flags if f[0] == "outside"}
             for finding in crossings(tree, (deck.slide_width, deck.slide_height)):
                 if finding[0] != "outside" or finding[1] not in outside:
@@ -486,16 +532,24 @@ def main():
             wrong_sum |= bool(errors)
             flags.extend(errors)
         warnings |= bool(flags)
+        # Resolve notes even when not printing them: duplicate relationships must still fail.
         notes = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+        note_text = notes.text if notes is not None else ""
         partial = list(partial_content(slide.element))
         if args.preview and not args.powerpoint and (selected or not hidden):
             for item in partial:
                 if item["kind"] == "equation":
                     item["preview"] = "Verify in PowerPoint. The preview may show fallback text or resize the equation."
-        print(json.dumps(dict(slide=i, hidden=hidden, layout=slide.slide_layout.name,
-                              partial=partial, supplement=list(supplemental_content(slide)) if partial else [],
-                              notes=notes.text if notes is not None else "", objects=objects,
-                              review=flags), ensure_ascii=False))
+        page = dict(slide=i, hidden=hidden, layout=slide.slide_layout.name,
+                    partial=partial, supplement=list(supplemental_content(slide)) if partial else [])
+        if compact:
+            page["object_count"] = sum(1 for _ in flatten(objects))
+            if args.objects is not None:
+                page["objects"] = object_view(objects, args.objects, tree)
+        else:
+            page.update(notes=note_text, objects=objects)
+        page["review"] = flags
+        print(json.dumps(page, ensure_ascii=False, separators=separators))
     if args.preview:
         render(args.source, args.preview, visible, selected, preview_parts, powerpoint=args.powerpoint, deck=deck)
     if wrong_sum or (args.check and warnings):

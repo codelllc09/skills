@@ -47,7 +47,11 @@ def build(source):
 
 def preview(source, directory, pages, *options):
     from PIL import Image
-    cli("deck", source, *options, "--preview", directory)
+    header, *rows = cli("deck", source, *options, "--preview", directory)
+    if "--summary" in options:
+        assert header["preview_dir"] == str(directory)
+        assert header["preview_source"] == ("PowerPoint" if "--powerpoint" in options else "LibreOffice")
+        assert [row["slide"] for row in rows] == pages and all("objects" not in row for row in rows)
     assert set(directory.glob("slide-*.png")) == {directory/f"slide-{n}.png" for n in pages}
     assert len(list(directory.glob("overview-*.png"))) == ((len(pages)+11)//12 if len(pages) > 1 else 0)
     for n in pages:
@@ -81,7 +85,7 @@ def native_preview(tmp, source):
     for n in PAGES:
         name = f"slide-{n}.png"
         assert (tmp/"exact"/name).read_bytes() == (before/name).read_bytes()
-    preview(source, tmp/"one-hidden", [13], "--slide", 13, "--powerpoint", saved)
+    preview(source, tmp/"one-hidden", [13], "--slide", 13, "--powerpoint", saved, "--summary")
 
     def rejected(page=13):
         write()
@@ -170,7 +174,56 @@ def conversion(tmp):
     assert source.read_bytes() == original and lock.read_bytes() == b"owned by a different editor"
 
 
+def summary(tmp):
+    """A long page must not push a nested finding out of the tool's response."""
+    source = tmp/"nested.pptx"
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.notes_slide.notes_text_frame.text = "Private notes"
+    group = slide.shapes.add_group_shape()
+    nested = group.shapes.add_group_shape()
+    box = nested.shapes.add_textbox(*map(Inches, (1, 1, 3, 1)))
+    box.text = "TODO " + "正文" * 9000
+    label = nested.shapes.add_textbox(*map(Inches, (1, 3, 3, 1)))
+    label.text = "组内"
+    title = slide.shapes.add_textbox(*map(Inches, (5, 1, 3, 1)))
+    title.text = "组外"
+    deck.save(source)
+    full = cli("deck", source, "--check", fails=True)
+    brief = cli("deck", source, "--check", "--summary", fails=True)
+    assert len(full.encode()) > 51200 and len(brief.encode()) < 1024
+    header, page = map(json.loads, brief.splitlines())
+    assert header["check"] and "layouts" not in header
+    assert page["object_count"] == 5 and "objects" not in page and "notes" not in page
+    assert page["review"] == json.loads(full.splitlines()[1])["review"] == [["placeholder", box.shape_id]]
+    info, read = cli("deck", source, "--summary")
+    assert not info["check"] and read == page
+
+    # Restrict the response, never the checks. Preserve each local coordinate frame.
+    def view(ids):
+        raw = cli("deck", source, "--slide", 1, "--objects", ids, "--check", fails=True)
+        row = json.loads(raw.splitlines()[1])
+        assert row["object_count"] == 5 and row["review"] == page["review"] and "notes" not in row
+        return row["objects"]
+
+    outer, heading = json.loads(full.splitlines()[1])["objects"]
+    top, text = view("top")
+    assert text == heading and top["child_count"] == 1 and "children" not in top
+    assert view(str(group.shape_id)) == [outer]
+    part, text = view(f"{title.shape_id},{label.shape_id}")
+    assert part["xywh"] == outer["xywh"] and text == heading
+    inner, = part["children"]
+    assert inner["xywh"] == outer["children"][0]["xywh"] and inner["child_count"] == 2
+    assert inner["children"] == [outer["children"][0]["children"][1]]
+    for spec in ("", "1,", "999", f"{title.shape_id},999"):
+        assert "--objects" in cli("deck", source, "--slide", 1, "--objects", spec, fails=True)
+    missing = subprocess.run([sys.executable, SCRIPTS/"deck.py", source, "--objects", "top"],
+                             capture_output=True, text=True, timeout=30)
+    assert missing.returncode == 2 and "requires --slide" in missing.stderr and not missing.stdout
+
+
 def run(tmp):
+    summary(tmp)
     conversion(tmp)
     source, dest = tmp/"source.pptx", tmp/"dest.pptx"
     build(source)
@@ -198,11 +251,16 @@ def run(tmp):
     rules.write_text(json.dumps([dict(slide=13, shape=4, rows=[1, 2], total=3, columns=[1])]))
     cli("deck", dest, "--slides", selected, "--totals", rules)
     assert "outside selection" in cli("deck", dest, "--slides", "3,8", "--totals", rules, fails=True)
+    rules.write_text(json.dumps([dict(slide=13, shape=4, rows=[1], total=3, columns=[1])]))
+    result = cli("deck", dest, "--slides", selected, "--totals", rules, "--summary", fails=True)
+    _, *rows = map(json.loads, result.splitlines())
+    assert [(r["slide"], r["hidden"]) for r in rows] == [(i, i in HIDDEN) for i in PAGES]
+    assert rows[2]["review"] == [["total mismatch", 4, 3, 1, "3", "10"]]
     for spec in ("", "0", "26,31", "1,,3", "4-2"):
         cli("deck", dest, "--slides", spec, "--preview", tmp/"invalid", fails=True)
         assert not (tmp/"invalid").exists()
     if os.getenv("OFFICE_RENDER") == "1":
-        preview(dest, tmp/"subset", PAGES, "--slides", selected, "--check")
+        preview(dest, tmp/"subset", PAGES, "--slides", selected, "--check", "--summary")
         preview(dest, tmp/"one", [13], "--slide", "13")
         preview(dest, tmp/"whole", [n for n in range(1, 31) if n not in HIDDEN])
     assert sha256(source.read_bytes()).digest() == initial

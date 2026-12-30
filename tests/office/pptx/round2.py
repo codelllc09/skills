@@ -135,10 +135,20 @@ def inspect(folder):
         ("alternate content", ["总量"]), ("equation", ["x+y"])]
     assert diagram["supplement"][0]["labels"] == ["报名", "复核", "录取"]
     assert embed["supplement"][0]["program"] == "PowerPoint.Show.12"
+    _, *summaries = cli("deck", folder/"objects.pptx", "--check", "--summary")
+    for brief, full in zip(summaries, [math, diagram, embed], strict=True):
+        for key in ("slide", "hidden", "layout", "partial", "supplement", "review"):
+            assert brief[key] == full[key]
     if os.getenv("OFFICE_RENDER") == "1":
-        _, page = cli("deck", folder/"objects.pptx", "--slide", 1, "--preview", folder/"math")
+        _, page = cli("deck", folder/"objects.pptx", "--slide", 1, "--preview", folder/"math", "--summary")
         equation, = [item for item in page["partial"] if item["kind"] == "equation"]
         assert "PowerPoint" in equation["preview"] and page["supplement"] == math["supplement"]
+    # The compatibility branch is invisible to the shapes API but shares this ID.
+    deck = Presentation(folder/"objects.pptx")
+    extra = deck.slides[0].shapes.add_textbox(0, 0, 100, 100)
+    extra.element.find(".//{*}cNvPr").set("id", math["supplement"][0]["shape"])
+    deck.save(folder/"collision.pptx")
+    assert "ambiguous IDs" in cli("deck", folder/"collision.pptx", "--slide", 1, "--objects", "2", fails=True)
     pictures(folder)
     cli("deck", folder/"inherited.pptx", "--check")
     failure = cli("deck", folder/"missing.pptx", "--slide", 1, "--check", fails=True)

@@ -131,7 +131,10 @@ def master_bindings(tmp, schemas):
         report = json.loads(cli("validate_pptx", bad, "--final", fails=True))
         assert reason in [item[1] for item in report["issues"]], report
         if reason in ("invalid master reference", "invalid layout reference", "invalid layout backlink"):
-            assert reason in cli("deck", bad, "--check", fails=True)
+            full = cli("deck", bad, "--check", fails=True)
+            brief = cli("deck", bad, "--check", "--summary", fails=True)
+            assert reason in brief
+            assert json.loads(brief.splitlines()[0])["structural"] == json.loads(full.splitlines()[0])["structural"]
             result = cli("roundtrip", source, bad, fails=True)
             assert reason in result and "Traceback" not in result, result
 
@@ -200,6 +203,18 @@ def prefixes(source, tmp, schemas):
 
 
 def baseline(source, tmp):
+    def repeat_notes(root):
+        note, = (r for r in root if r.get("Type").endswith("/notesSlide"))
+        extra = deepcopy(note)
+        extra.set("Id", "rId555")
+        root.append(extra)
+
+    notes = tmp/"duplicate-notes.pptx"
+    make(source, notes, {"ppt/slides/_rels/slide1.xml.rels": repeat_notes})
+    for view in ([], ["--summary"], ["--objects", "top"]):
+        failure = cli("deck", notes, "--slide", 1, "--check", *view, fails=True)
+        assert "multiple relationships" in failure and "notesSlide" in failure
+
     def duplicate(root):
         items = root.findall(".//{*}cNvPr")
         items[2].set("id", items[1].get("id"))
@@ -211,6 +226,9 @@ def baseline(source, tmp):
     report = json.loads(cli("validate_pptx", b, "--original", a, fails=True))
     assert report["inherited"] == [[first, "duplicate shape ID", "2"]], report
     assert report["issues"] == [[second, "duplicate shape ID", "2"]], report
+    assert "ambiguous IDs on this slide: [2]" in cli("deck", a, "--slide", 1, "--objects", "2", fails=True)
+    _, page = cli("deck", a, "--slide", 2, "--objects", "2")
+    assert [obj["id"] for obj in page["objects"]] == [2]
     assert "Transitional schemas" in cli("validate_pptx", source, "--schemas", source, fails=True)
     other = tmp/"unrelated.xlsx"
     with ZipFile(source) as pkg:
