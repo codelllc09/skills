@@ -133,6 +133,41 @@ def anchors(tmp, schemas):
     assert finding in json.loads(info.splitlines()[-1])["review"]
 
 
+def package_schemas(source, tmp, bundle):
+    """A legal ZIP structure can still contain invalid OPC attributes or properties."""
+    from charts import replace_book, rewrite_part
+    args = ["--final", "--schemas", bundle]
+    good, = cli("validate_pptx", source, *args)
+    assert good["schema_set"] == "part4+opc" and not good["schema_skipped"]
+    assert "new schema directory" in cli("opc_schemas", bundle, fails=True)
+    standard, = cli("validate_pptx", source, "--final", "--schemas", bundle/"part4.zip")
+    assert standard["schema_set"] == "part4" and "docProps/core.xml" in standard["schema_skipped"]
+    assert all(good[key] > standard[key] for key in ("schema_checked", "embedded_schema_checked"))
+    core = "docProps/core.xml"
+    broken, nested = tmp/"invalid-properties.pptx", tmp/"nested.pptx"
+    def invalid(root):
+        root.set("undeclared", "1")
+
+    make(source, broken, {part: invalid for part in ("[Content_Types].xml", RELS, core)})
+    def attribute(data):
+        root = ET.fromstring(data)
+        invalid(root)
+        return ET.tostring(root)
+
+    replace_book(broken, nested, lambda b: rewrite_part(rewrite_part(b, core, attribute), "_rels/.rels", attribute))
+    cli("validate_pptx", nested, "--final", "--schemas", bundle/"part4.zip")
+    report = json.loads(cli("validate_pptx", nested, *args, fails=True))
+    errors = [item[0] for item in report["issues"] if item[1] == "schema"]
+    assert len(errors) == 5 and set(errors) >= {core, "[Content_Types].xml", RELS}, report
+    assert any(p.endswith("!"+core) for p in errors) and any(p.endswith("!_rels/.rels") for p in errors)
+    bad = tmp/"substituted"
+    bad.mkdir()
+    for name in ("part2.zip", "part4.zip", "dc.xsd", "dcterms.xsd", "dcmitype.xsd", "xml.xsd"):
+        (bad/name).write_bytes((bundle/name).read_bytes())
+    (bad/"dc.xsd").write_bytes(b"<schema/>")
+    assert "dc.xsd" in cli("validate_pptx", source, "--schemas", bad, fails=True)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as folder:
         tmp = Path(folder)
@@ -143,3 +178,5 @@ if __name__ == "__main__":
         prefixes(source, tmp, schemas)
         baseline(source, tmp)
         anchors(tmp, schemas)
+        if os.getenv("PPTX_SCHEMAS"):
+            package_schemas(source, tmp, Path(os.environ["PPTX_SCHEMAS"]))

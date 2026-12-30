@@ -148,6 +148,12 @@ def real_table(tmp, schemas):
     cli("deck", source, "--check", "--slide", 2)
     assert source.read_bytes() == before
     for part, change, reason in (
+            ("xl/workbook.xml", lambda b: b"<other/>", "invalid workbook root"),
+            ("xl/worksheets/sheet2.xml", lambda b: b"<other/>", "invalid sheet root"),
+            ("xl/_rels/workbook.xml.rels", lambda b: b.replace(b'/worksheet"', b'/image"', 1),
+             "invalid sheet link"),
+            ("xl/_rels/workbook.xml.rels", lambda b: b.replace(b"sheet2.xml", b"sheet1.xml"),
+             "duplicate sheet target"),
             ("xl/worksheets/_rels/sheet1.xml.rels", lambda b: b.replace(b"/table1.xml", b"/absent.xml"),
              "missing target"),
             ("xl/worksheets/_rels/sheet1.xml.rels", lambda b: b.replace(b'/table"', b'/image"'),
@@ -157,6 +163,8 @@ def real_table(tmp, schemas):
         replace_book(source, bad, lambda b: rewrite_part(b, part, change))
         report = json.loads(cli("validate_pptx", bad, "--final", fails=True))
         assert any(row[1] == reason for row in report["issues"]), report
+        if schemas:
+            assert reason in cli("validate_pptx", bad, "--final", *schemas, fails=True)
         assert reason in cli("deck", bad, "--check", "--slide", 2, fails=True)
         cli("deck", bad, "--check", "--slide", 1)
 

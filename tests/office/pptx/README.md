@@ -1,4 +1,4 @@
-# PPTX 回归 · 91 题
+# PPTX 回归 · 93 题
 
 [维护清单](TASKS.md)
 
@@ -99,8 +99,12 @@
 | CN85 · 表格对齐 | 第 2 行第 3 列写入非法垂直对齐 | 普通检查定位对象和行列，其余五种合法对齐通过 | 仅严格模式报错 → 两种均报 |
 | CN86 · 多语言表格 | 中、日文表中有单独指定的英文 | 单元格优先于表，表优先于稿件。核对语言标记，不推断断行效果 | 表格默认 en-US → 通过 |
 | CN87 · 可组合性 | 新建普通文字框和结构图节点 | 普通形状不带禁止组合标记。不对占位符和图表解除保护 | 通过 → 通过 |
+| CN88 · 包结构 XSD | 向两层核心属性、关系和外层类型清单加未声明属性 | 旧包通过，扩展检查定位 5 项。标准文件缺失或被替换须先报环境错误 | 无覆盖 → 可选离线检查 |
+| CN89 · 附表归属 | 替换工作簿或附表根元素，错接关系或让两张表共用目标 | 普通与严格检查均定位工作簿内问题，未改图表缓存也拦截 | 4 项漏报 → 全部拦截 |
 
 ## 反例与边界
+
+- CN88、89 见 `compatibility.py`、`charts.py`。基线 `8492769`。CN88 用单独准备的标准目录，未设置时不联网。
 
 - CN82–85 见 `compatibility.py`，CN86–87 见 `styles.py`。基线 `0205f7d`。页索引防护只读两份已有目录，不解析无关页。零页模板仍可查看和按版式建页。
 
@@ -144,7 +148,7 @@
 
 ## 仓库根目录复跑
 
-Node 22.23.4、uv 0.12.10、Python 3.14.7、python-pptx 1.0.2。可设 `OFFICE_SCHEMAS` 指向 ECMA-376 第 4 部分第 5 版 ZIP。仅末条下载公开题。
+Node 22.23.4、uv 0.12.10、Python 3.14.7、python-pptx 1.0.2。可设 `OFFICE_SCHEMAS` 指向 ECMA-376 第 4 部分第 5 版 ZIP。另设 `PPTX_SCHEMAS` 指向[扩展标准目录](../../../skills/pptx/references/edit.md#结构检查)以运行 CN88。下列末条下载公开题。
 
 ```bash
 flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 --test-name-pattern='^(pptx |standalone skills )' tests/office.test.mjs tests/office/pptx/defense.test.mjs

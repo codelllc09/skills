@@ -129,15 +129,17 @@ deck.save("revised.pptx")
 
 `"${py[@]}" "$S/scripts/validate_pptx.py" final.pptx --final` 检查演示文稿及内嵌 XLSX 的部件、内容类型、关系和 XML，另查表引用和列数。`!` 分隔工作簿与内部路径。通用 `validate.py` 只查外层包。比较同源稿加 `--original input.pptx`，默认只对新增问题报错，定稿保留 `--final` 同时检查已有问题。
 
-按标准验收时加 `--schemas "$XSD_ZIP"`。传本地 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或内含的 Transitional XSD 包。缺包时可按需获取，校验器核对内包摘要。
+按标准验收时加 `--schemas`。已有 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或其中的 Transitional XSD 包可直接传入。要一并检查关系、内容类型和核心属性，传入下列目录。
 
 ```bash
-XSD_ZIP="$T/part4.zip"
-curl -fsSL https://ecma-international.org/wp-content/uploads/ECMA-376-4_5th_edition_december_2016.zip -o "$XSD_ZIP"
-"${py[@]}" "$S/scripts/validate_pptx.py" final.pptx --final --schemas "$XSD_ZIP"
+XSD="$T/schemas"
+"${py[@]}" "$S/scripts/opc_schemas.py" "$XSD"
+"${py[@]}" "$S/scripts/validate_pptx.py" final.pptx --final --schemas "$XSD"
 ```
 
-`xsd_requested=false` 表示未做 XSD 校验。`schema_checked` 和 `embedded_schema_checked` 分别计外层及工作簿内已校验的 XML。`schema_skipped` 列出未匹配的 XML。关系、类型清单走结构检查，扩展、其他嵌入格式及实际显示另验。
+仅显式运行 `opc_schemas.py` 时联网，从 Ecma、[DCMI](https://www.dublincore.org/schemas/xmls/) 和 [W3C](https://www.w3.org/2001/03/xml.xsd) 获取标准文件，核对摘要后写入新目录。复用时跳过准备步骤。校验本身离线。
+
+`schema_set` 分为未启用 `none`、基础 `part4` 和含包结构的 `part4+opc`。`schema_checked` 和 `embedded_schema_checked` 分别计外层及工作簿内已校验的 XML。`schema_skipped` 列出未匹配的 XML。基础模式下关系和类型清单只做结构检查。扩展、其他嵌入格式及实际显示另验。
 
 ## 原生重存检查
 
@@ -159,6 +161,6 @@ pwsh -NoProfile -STA -File "$S/scripts/powerpoint.ps1" -Source deck.pptx -Output
 
 ```bash
 "${py[@]}" "$S/scripts/compose.py" saved.pptx fixed.pptx --repair-label-extensions
-"${py[@]}" "$S/scripts/validate_pptx.py" fixed.pptx --schemas "$XSD_ZIP" --final
+"${py[@]}" "$S/scripts/validate_pptx.py" fixed.pptx --schemas "$XSD" --final
 "${py[@]}" "$S/scripts/roundtrip.py" saved.pptx fixed.pptx
 ```
