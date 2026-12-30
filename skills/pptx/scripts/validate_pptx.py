@@ -1,6 +1,7 @@
 """Check the presentation package and its embedded Excel workbooks together."""
 import argparse
 from collections import Counter
+from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ from zipfile import BadZipFile, ZipFile
 from lxml import etree as ET
 from openpyxl.utils.cell import range_boundaries
 
+from format_checks import A, C, P, slide_id, slide_index
 from package_io import REL, RID, relpath, target, xml
 from validate import STRICT_R, Schemas, audit
 
@@ -119,21 +121,86 @@ def workbook(name, data, schemas=None):
             [name+"!"+part for part in skipped])
 
 
-def inspect(path, schemas):
+def chart_owners(deck):
+    """Resolve a chart by slide ID and placement, independently of editor-assigned file names."""
+    main = "ppt/presentation.xml"
+    rows, slides = slide_index(xml(deck, main), xml(deck, relpath(main)))
+    owners, links = {}, {}
+
+    def resolve(part, node, kind):
+        rid = node.get(RID+"id")
+        if part not in links:
+            rels = xml(deck, relpath(part)).findall(REL+"Relationship")
+            links[part] = {r.get("Id"): r for r in rels}
+            if len(links[part]) != len(rels):
+                raise ValueError("duplicate relationship")
+        link = links[part][rid]
+        if not rid or link.get("Type") != RID[1:-1]+"/"+kind or link.get("TargetMode") == "External":
+            raise ValueError("ambiguous chart binding")
+        return target(part, link.attrib["Target"])
+
+    for number, row in enumerate(rows, 1):
+        slide = target(main, slides[row.get(RID+"id")].attrib["Target"])
+        root = xml(deck, slide)
+        for pos, ref in enumerate(root.iter(C+"chart"), 1):
+            chart = resolve(slide, ref, "chart")
+            data = xml(deck, chart).findall(C+"externalData")
+            if not data:
+                continue
+            node, = data
+            book = resolve(chart, node, "package")
+            if not book.lower().endswith(".xlsx"):
+                continue
+            frame = next(ref.iterancestors(P+"graphicFrame"), None)
+            if book in owners or frame is None or frame.getparent().tag != P+"spTree":
+                owners[book] = None
+                continue
+            off = frame.find(P+"xfrm/"+A+"off")
+            ext = frame.find(P+"xfrm/"+A+"ext")
+            if off is None or ext is None:
+                owners[book] = None
+                continue
+            bounds = off.attrib["x"], off.attrib["y"], ext.attrib["cx"], ext.attrib["cy"]
+            owners[book] = (slide_id(row), pos, bounds), dict(slide=number, chart=pos)
+    return owners
+
+
+def problem_keys(deck, digests):
+    if not digests:
+        return {}
+    try:
+        owners = chart_owners(deck)
+    except (KeyError, ValueError, ET.LxmlError):
+        # Incomplete relationships cannot justify matching renamed workbooks.
+        owners = {}
+    keys = {}
+    for name, digest in digests.items():
+        binding, location = owners.get(name) or (name, None)
+        keys[name] = (digest, binding), location
+    return keys
+
+
+def inspect(path, schemas, keys=None):
     if path.suffix.lower() not in (".pptx", ".potx"):
         raise ValueError("expected PPTX or POTX input")
     issues, checked, skipped = audit(path, schemas)
     count = inner = 0
     with ZipFile(path) as deck:
+        digests = {}
         if hasattr(schemas, "check_package"):
             schemas.check_package(deck, checked, issues)
         for name in deck.namelist():
             if name.lower().endswith(".xlsx"):
-                problems, n, omitted = workbook(name, deck.read(name), schemas)
+                data = deck.read(name)
+                problems, n, omitted = workbook(name, data, schemas)
+                if problems and keys is not None:
+                    digests[name] = sha256(data).digest()
                 issues.extend(problems)
                 skipped.extend(omitted)
                 count += 1
                 inner += n
+        if keys is not None:
+            keys.update(problem_keys(deck, digests))
     return dict(issues=issues, workbooks=count, xsd_requested=schemas is not None,
                 schema_checked=len(checked), embedded_schema_checked=inner, schema_skipped=skipped)
 
@@ -151,17 +218,35 @@ def main():
         schemas = PackageSchemas(args.schemas)
     else:
         schemas = Schemas(args.schemas) if args.schemas else None
-    report = inspect(args.source, schemas)
+    old, new = {}, {}
+    report = inspect(args.source, schemas, new if args.original else None)
     report["schema_set"] = "part4+opc" if expanded else "part4" if schemas else "none"
     inherited = []
     if args.original:
-        baseline = Counter(inspect(args.original, schemas)["issues"])
+        baseline = Counter(inspect(args.original, schemas, old)["issues"])
         if any(reason in ("content type does not match extension", "expected one main part")
                for _, reason, *_ in baseline):
             raise ValueError("expected a matching PPTX or POTX original")
-        current = Counter(report["issues"])
-        inherited = list((current & baseline).elements())
-        report["issues"] = list((current - baseline).elements())
+        sources = {key: name for name, (key, _) in old.items()}
+        added, renamed = [], set()
+        locations = {}
+        for item in report["issues"]:
+            part, sep, inner = item[0].partition("!")
+            path = sources.get(new[part][0]) if part in new else part
+            key = (path+sep+inner, *item[1:]) if path else None
+            if key and baseline[key]:
+                baseline[key] -= 1
+                inherited.append(item)
+                if path != part:
+                    renamed.add(part)
+            else:
+                added.append(item)
+                if part in new and new[part][1] is not None:
+                    locations[part] = new[part][1]
+        report["issues"] = added
+        report["renamed_workbooks"] = len(renamed)
+        if locations:
+            report["workbook_locations"] = locations
     if schemas and not report["schema_checked"]:
         report["issues"].append(("schema", "no supported presentation parts"))
     report.update(inherited=inherited, preexisting=len(inherited))

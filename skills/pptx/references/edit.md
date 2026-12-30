@@ -133,7 +133,9 @@ deck.save("revised.pptx")
 
 `"${py[@]}" "$S/scripts/validate_pptx.py" final.pptx --final` 检查演示文稿及内嵌 XLSX 的部件、内容类型、关系和 XML，另查表引用和列数。`!` 分隔工作簿与内部路径。通用 `validate.py` 只查外层包。比较同源稿加 `--original input.pptx`，默认只对新增问题报错，定稿保留 `--final` 同时检查已有问题。
 
-按标准验收时加 `--schemas`。已有 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/standards/ecma-376/) ZIP 或其中的 Transitional XSD 包可直接传入。要一并检查关系、内容类型和核心属性，传入下列目录。
+`--original` 比对内嵌表时同时核对工作簿摘要。跨文件名匹配还要求页 ID、页内图表顺序和位置尺寸一致，仅限归属明确的顶层图表。`renamed_workbooks` 统计带原有问题的改名工作簿，`workbook_locations` 用当前页码和图表序号定位可确认的新增问题。不确定的改名留作新增复核。
+
+按标准验收时加 `--schemas`。已有 [ECMA-376 第 4 部分第 5 版](https://ecma-international.org/publications-and-standards/ecma-376/) ZIP 或其中的 Transitional XSD 包可直接传入。要一并检查关系、内容类型和核心属性，传入下列目录。
 
 ```bash
 XSD="$T/schemas"

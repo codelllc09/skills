@@ -145,6 +145,53 @@ def rewrite_part(blob, part, change):
     return stream.getvalue()
 
 
+def workbook_owners(tmp, bad):
+    """Renumbering every embedded file does not create a new defect on every slide."""
+    def rename(src, dest, share=False):
+        with ZipFile(src) as pkg, ZipFile(dest, "x") as out:
+            for name in pkg.namelist():
+                data = pkg.read(name)
+                if name.endswith(".rels") or name == "[Content_Types].xml":
+                    data = data.replace(b"Microsoft_Excel_Worksheet", b"Workbook")
+                if share and name.endswith("chart2.xml.rels"):
+                    data = data.replace(b"Workbook2.xlsx", b"Workbook1.xlsx")
+                out.writestr(name.replace("Microsoft_Excel_Worksheet", "Workbook"), data)
+
+    changed = tmp/"rename.pptx"
+    rename(bad, changed)
+    args = "--original", bad
+    same, = cli("validate_pptx", changed, *args)
+    assert same["preexisting"] == same["renamed_workbooks"] == 1
+    assert "Workbook1.xlsx!" in same["inherited"][0][0] and not same["issues"]
+    cli("validate_pptx", changed, *args, "--final", fails=True)
+
+    double, renamed = tmp/"twice.pptx", tmp/"twice-renamed.pptx"
+    cli("compose", bad, double, "--slides", "1,1")
+    rename(double, renamed)
+    result = json.loads(cli("validate_pptx", renamed, *args, fails=True))
+    assert result["preexisting"] == 1 and len(result["issues"]) == 1
+    assert "Workbook2.xlsx!" in result["issues"][0][0]
+    assert result["workbook_locations"] == {"ppt/embeddings/Workbook2.xlsx": dict(slide=2, chart=1)}
+    ordered = tmp/"renamed-reversed.pptx"
+    cli("compose", renamed, ordered, "--slides", "2,1")
+    reordered = json.loads(cli("validate_pptx", ordered, *args, fails=True))
+    assert reordered["issues"] == result["issues"]
+    assert reordered["workbook_locations"] == {"ppt/embeddings/Workbook2.xlsx": dict(slide=1, chart=1)}
+    shared = tmp/"twice-shared.pptx"
+    rename(double, shared, share=True)
+    assert not json.loads(cli("validate_pptx", shared, *args, fails=True))["inherited"]
+
+    # A different slide must not inherit the first slide's warning, even at the same path.
+    moved = tmp/"other-slide.pptx"
+    from compatibility import make
+    make(bad, moved, {"ppt/presentation.xml": lambda r: r.find(".//{*}sldId").set("id", "4321")})
+    assert not json.loads(cli("validate_pptx", moved, *args, fails=True))["inherited"]
+    new = tmp/"other-bytes.pptx"
+    replace_book(bad, new, lambda b: rewrite_part(b, "xl/tables/table1.xml",
+                                                 lambda data: data.replace(b"A1:B5'", b"A1:B9'")))
+    assert not json.loads(cli("validate_pptx", new, *args, fails=True))["inherited"]
+
+
 def table_cases(tmp, schemas):
     for kind, ref, issue in (("default", "A1:B5'", "invalid table range"),
                              ("bubble", "A1:C3", "incomplete generated table range"),
@@ -168,6 +215,7 @@ def table_cases(tmp, schemas):
         assert report["workbooks"] == 1 and report["xsd_requested"] == bool(schemas)
         assert (report["schema_checked"] > 0) == (report["embedded_schema_checked"] > 0) == bool(schemas)
         if kind == "default":
+            workbook_owners(tmp, bad)
             twice = tmp/"stale-and-invalid.pptx"
             replace_book(bad, twice, lambda b: rewrite_part(b, "xl/worksheets/sheet1.xml",
                          lambda data: data.replace(b">2.5<", b">2.4<")))
