@@ -227,7 +227,7 @@
 
 ## 仓库根目录复跑
 
-Node 22.23.4、uv 0.12.10、Python 3.14.7、python-pptx 1.0.2。可设 `OFFICE_SCHEMAS` 指向 ECMA-376 第 4 部分第 5 版 ZIP。另设 `PPTX_SCHEMAS` 指向[扩展标准目录](../../../skills/pptx/references/edit.md#结构检查)以运行 CN88。下列末条下载公开题。
+Node 22.23.4、uv 0.12.10、Python 3.14.7、python-pptx 1.0.2。可设 `OFFICE_SCHEMAS` 指向 ECMA-376 第 4 部分第 5 版 ZIP。另设 `PPTX_SCHEMAS` 指向[扩展标准目录](../../../skills/pptx/references/validation.md#结构检查)以运行 CN88。下列末条下载公开题。
 
 ```bash
 flock -s . env OFFICE_TESTS=1 OFFICE_RENDER=1 node --test --test-concurrency=1 --test-name-pattern='^(pptx |standalone skills )' tests/office.test.mjs tests/office/pptx/defense.test.mjs
