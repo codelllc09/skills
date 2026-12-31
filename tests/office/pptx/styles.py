@@ -96,7 +96,7 @@ def install(tmp):
 
 
 def generate(tmp):
-    doc = (SCRIPTS.parent/"references/design.md").read_text(encoding="utf-8")
+    doc = (SCRIPTS.parent/"references/default-design.md").read_text(encoding="utf-8")
     code = doc.split("```js\n", 1)[1].split("\n```", 1)[0]
     for js in (code, SAMPLES):
         subprocess.run(["node", "-e", js], cwd=tmp, check=True, timeout=30)

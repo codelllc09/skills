@@ -48,11 +48,11 @@ spot=("${py[@]}" "$S/scripts/spot.py")
 
 ## 风格
 
-用户指定的风格或模板优先。无特殊要求时，改稿和续页沿用原稿，新稿按[默认风格](references/design.md)设计。
+优先按用户指定的风格或模板设计。无特殊要求时，改稿和续页沿用原稿，仅新建时读取并采用[默认风格](references/default-design.md)。
 
 ## 新建
 
-用 Node 22 和 PptxGenJS 建可编辑对象。按[示例](references/design.md#脚本)写 `"$T/build.cjs"`，引用 `create.cjs` 并调用 `save`。直接运行 `create.cjs` 仅生成样稿。
+用 Node 22 和 PptxGenJS 在 `"$T/build.cjs"` 中创建可编辑对象。用 `const save = require("./create.cjs")` 引入保存函数，最后调用 `await save(deck, "report.pptx")`。直接运行 `create.cjs` 仅生成样稿。
 
 ```bash
 cp "$S"/package*.json "$S/scripts/create.cjs" "$T/"

@@ -52,7 +52,7 @@ for (const file of changed) {
       if (docs) {
         select("office", name + " installs ");
         // This example is executed by tests/office/pptx/styles.py.
-        if (file === "skills/pptx/references/design.md") select("office/pptx/defense", "pptx default report ");
+        if (file === "skills/pptx/references/default-design.md") select("office/pptx/defense", "pptx default report ");
       } else {
         select("office", name + " ");
         addOffice(name);
