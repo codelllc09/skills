@@ -38,6 +38,20 @@ with open("draft.pptx", "xb") as output:
     deck.save(output)
 ```
 
+## 对象字段
+
+`deck.py` 先按 `--objects` 选范围，再用 `--has` 筛对象，最后用 `--fields` 选列。均可省略。仅 `--objects` 必须配 `--slide N`。
+
+```bash
+"${deck[@]}" input.pptx --slides 2,5 --has text --fields name,text,xywh
+"${deck[@]}" input.pptx --slide 2 --objects 7,12 --fields text,style
+"${deck[@]}" input.pptx --has plots --fields plots,series,categories
+```
+
+- `--has` 可筛非空文字 `text`、替代文字 `alt`、表格 `rows`、图表 `plots`、连线 `connector` 或占位符 `placeholder`。只筛普通文字会略过空框和表格。查字段名用 `deck.py --help`。
+- `id`、已有的隐藏标记和父组路径保留。部分展开时 `child_count` 为原直接子项数。`object_count` 为整页对象数。页面级 `partial`、`supplement` 和检查结果不随对象筛选裁减。
+- `--fields style` 读对象填充、线条、段落及表格单元格的直接声明，字号和线宽用 pt。段落和单元格从 1 起，混排用 `[[字符偏移,值],…]`，偏移从 0 起。未声明的属性留空，实际显示看预览。只借整稿风格用独立的 `--style`。
+
 ## 文字与链接
 
 - 普通文本框用 `--shape ID`，表格另加 `--cell 行,列`，从 1 起，合并区选左上角。`--level 0` 只改顶层段落。

@@ -26,6 +26,8 @@ from package_io import RID, check_conversion, parse, save
 from table_totals import flatten
 
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+OBJECT_FIELDS = ("id name type text xywh style alt hidden placeholder placeholder_type "
+                 "connector rows plots series categories data_issues picture_geometry").split()
 
 
 def check_chart(chart):
@@ -157,7 +159,31 @@ def chart_values(chart):
     return rows, [str(k) for k in view.plots[0].categories]
 
 
-def describe(shape, check=False, *, connectors=True):
+def object_style(element):
+    """Local declarations only. Preserve mixed formatting without repeating the text."""
+    from format_diff import body_fields, display, drawing_fields
+
+    def compact(fields):
+        result = {}
+        for key, spans in sorted(fields.items()):
+            if key != "text":
+                result[key] = (display(spans[0][1]) if len(spans) == 1 and spans[0][0] == 0 else
+                               [[pos, display(value)] for pos, value in spans])
+        return result
+
+    props = element.find(P+"grpSpPr" if element.tag == P+"grpSp" else P+"spPr")
+    result = compact(drawing_fields(props))
+    for cell, n, fields in body_fields(element):
+        if row := compact(fields):
+            if cell:
+                row["cell"] = cell
+            if n:
+                row["paragraph"] = n
+            result.setdefault("paragraphs" if n else "cells", []).append(row)
+    return result
+
+
+def describe(shape, check=False, *, connectors=True, keep_element=False):
     obj = {"id": shape.shape_id, "name": shape.name, "type": getattr(shape.shape_type, "name", "UNKNOWN")}
     props = shape.element.find("./*/{*}cNvPr")
     if props is not None and props.get("descr"):
@@ -174,7 +200,8 @@ def describe(shape, check=False, *, connectors=True):
     if connectors and shape.element.tag == P+"cxnSp":
         obj["connector"] = connector_info(shape.element)
     if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-        obj["children"] = [describe(item, check, connectors=connectors) for item in shape.shapes]
+        obj["children"] = [describe(item, check, connectors=connectors, keep_element=keep_element)
+                           for item in shape.shapes]
     elif shape.has_table:
         obj["rows"] = [[cell.text for cell in row.cells] for row in shape.table.rows]
     elif shape.has_chart:
@@ -197,6 +224,9 @@ def describe(shape, check=False, *, connectors=True):
             obj["placeholder_type"] = ph.get("type", "obj")
         if check and shape.element.tag == P+"pic":
             obj["picture_geometry"] = picture_geometry(shape)
+    if keep_element:
+        # Defer style parsing until after object selection. IDs alone can be ambiguous.
+        obj["_element"] = shape.element
     return obj
 
 
@@ -420,6 +450,37 @@ def object_view(objects, spec, tree):
     return select(objects)
 
 
+def field_names(value):
+    fields = {key.strip() for key in value.split(",")}
+    if unknown := fields.difference(OBJECT_FIELDS):
+        raise argparse.ArgumentTypeError(f"unknown or empty fields: {sorted(unknown)}. "
+                                         f"Choose from {', '.join(OBJECT_FIELDS)}")
+    return fields | {"id", "hidden", "child_count"}
+
+
+def project(objects, fields, required):
+    """Keep ancestor paths, source IDs and visibility even for sparse projections."""
+    rows = []
+    for obj in objects:
+        children = project(obj["children"], fields, required) if "children" in obj else []
+        if required and not children:
+            value = obj.get(required)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                continue
+        row = {k: v for k, v in obj.items() if fields is None or k in fields}
+        if fields and "style" in fields:
+            try:
+                row["style"] = object_style(obj["_element"])
+            except (ValueError, OverflowError) as exc:
+                raise ValueError(f"invalid style on object {obj['id']}: {exc}") from None
+        if "children" in obj:
+            if len(children) != len(obj["children"]):
+                row.setdefault("child_count", len(obj["children"]))
+            row["children"] = children
+        rows.append(row)
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -431,6 +492,10 @@ def main():
     scope.add_argument("--slides", help="inspect, check or preview slides once in deck order, e.g. 3,8,12-14")
     parser.add_argument("--check", action="store_true", help="flag geometry, placeholders and chart data issues")
     parser.add_argument("--totals", type=Path, help="JSON list of native table totals to verify")
+    parser.add_argument("--fields", type=field_names, metavar="LIST",
+                        help="comma-separated object fields (ID retained): "+", ".join(OBJECT_FIELDS))
+    parser.add_argument("--has", choices=("text", "alt", "rows", "plots", "connector", "placeholder"),
+                        help="keep objects with this field and their parent groups. Skip blank text.")
     inspect = parser.add_mutually_exclusive_group()
     inspect.add_argument("--summary", action="store_true",
                          help="omit object details, notes and layout lists without changing the requested checks")
@@ -444,6 +509,9 @@ def main():
         parser.error("--powerpoint requires --preview")
     if args.objects is not None and args.slide is None:
         parser.error("--objects requires --slide N")
+    projecting = args.fields is not None or args.has is not None
+    if projecting and (args.summary or args.template or args.style):
+        parser.error("--fields and --has require object output. Omit --summary, --template and --style.")
     if args.slides is not None and (args.template or args.style):
         parser.error("use --slide or the whole deck for template and style inspection")
     if args.layout is not None and (not args.template or args.slide is not None):
@@ -483,7 +551,8 @@ def main():
         if not structural:
             raise ValueError("invalid master or layout reference; run validate_pptx.py") from exc
         layouts = None
-    compact = args.summary or args.objects is not None
+    compact = args.summary or args.objects is not None or projecting
+    styles = args.fields is not None and "style" in args.fields
     separators = (",", ":") if compact else None
     header = dict(inches=[width, height], slides=len(deck.slides))
     header.update({"check": args.check} if compact else {"layouts": layouts})
@@ -512,7 +581,7 @@ def main():
                 layout = slide.slide_layout
                 preview_parts.update(p.part.partname.lstrip("/") for p in (slide, layout, layout.slide_master))
         tree = slide.element.find(P+"cSld/"+P+"spTree")
-        objects = [describe(shape, args.check) for shape in slide.shapes]
+        objects = [describe(shape, args.check, keep_element=styles) for shape in slide.shapes]
         flags = list(issues(objects, width, height))
         if args.check:
             from line_checks import crossings
@@ -544,8 +613,9 @@ def main():
                     partial=partial, supplement=list(supplemental_content(slide)) if partial else [])
         if compact:
             page["object_count"] = sum(1 for _ in flatten(objects))
-            if args.objects is not None:
-                page["objects"] = object_view(objects, args.objects, tree)
+            if not args.summary:
+                view = object_view(objects, args.objects, tree) if args.objects is not None else objects
+                page["objects"] = project(view, args.fields, args.has) if projecting else view
         else:
             page.update(notes=note_text, objects=objects)
         page["review"] = flags

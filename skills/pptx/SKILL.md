@@ -24,13 +24,13 @@ deck=("${py[@]}" "$S/scripts/deck.py")
 "${py[@]}" "$S/scripts/spot.py" input.pptx --slide 2 --shape 3 --size 24 --bold -o revised.pptx
 ```
 
-连续改字可沿用本页已确认的 ID。用 `deck.py` 定位时按需读取。
+连续改字可沿用本页已确认的 ID。用 `deck.py` 定位时[按需选字段](references/edit.md#对象字段)。
 
-- 找页标题、组外标签，用 `"${deck[@]}" input.pptx --slide 2 --objects top`。组内只列子项数，找不到时再展开。
-- 查多个已知对象，换成 `--objects 7,12`。选组展开全组，选子项保留父组。
-- 跨组查全，省略 `--objects` 读整页，含表格、图表和备注。
+- 找标题、标签或跨组文字，用 `"${deck[@]}" input.pptx --slide 2 --fields name,text --has text`。保留 ID 和父组。找空框时去掉 `--has text`，表格文字用 `--fields rows --has rows`。
+- 单页只看顶层加 `--objects top`。已知 ID 可用 `--objects 7,12 --fields text,xywh,style` 查文字、位置和直接格式。选组展开全组。
+- 需要完整对象和备注时，直接读整页。
 
-`deck.py` 默认全稿，页码从 1 起。`--slides 3,8,12-14` 按原顺序去重，指定的隐藏页也会预览。首行 JSON 为文稿信息，随后每页一行。`xywh` 用英寸，组内为局部坐标。只看检查或预览结果加 `--summary`，与 `--objects` 互斥。两者均省略备注，保留整页提示，检查仍需 `--check`。
+`deck.py` 默认全稿，页码从 1 起。`--slides 3,8,12-14` 按原顺序去重，指定的隐藏页也会预览。首行 JSON 为文稿信息，随后每页一行。`xywh` 用英寸，组内为局部坐标。只看检查或预览结果用 `--summary`，与对象筛选互斥。精简输出省略备注，保留整页提示，检查仍需 `--check`。
 
 `spot.py` 用 `--shape ID` 选单个对象，含普通标题文本框。仅确认唯一标题占位符（`placeholder_type` 为 `title` 或 `ctrTitle`）后用 `--title`。表格加 `--cell 2,3`，已有备注用 `--notes`。只读时省略修改参数和 `-o`。修改时用 `--text '原文'` 限定唯一短语，可跨 run，加 `--replace '新文'` 或 `--color 585858`。
 

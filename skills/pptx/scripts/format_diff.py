@@ -164,6 +164,20 @@ def geometry_fields(shape, props, shared):
                 yield flag, True
 
 
+def body_fields(shape, inherited=(), links=None):
+    """Yield local cell fills and paragraph properties in document order."""
+    bodies = [((), shape.find(P+"txBody"))]
+    for r, row in enumerate(shape.findall(A+"graphic/"+A+"graphicData/"+A+"tbl/"+A+"tr"), 1):
+        for c, cell in enumerate(row.findall(A+"tc"), 1):
+            fill = paint(cell.find(A+"tcPr"), "fill")
+            yield (r, c), 0, {k: [(0, v)] for k, v in fill.items()}
+            bodies.append(((r, c), cell.find(A+"txBody")))
+    for cell, body in bodies:
+        if body is not None:
+            for n, para in enumerate(body.findall(A+"p"), 1):
+                yield cell, n, paragraph_fields(para, inherited, links)
+
+
 def collect(root, layer="slide", *, defaults=None, links=None):
     """Index fields by layer, object, optional table cell and paragraph."""
     result = {}
@@ -193,18 +207,9 @@ def collect(root, layer="slide", *, defaults=None, links=None):
                 if ref is not None and field not in fields:
                     fields[field] = [(0, signature(ref))]
         result[key+((), 0)] = fields
-        bodies = [((), shape.find(P+"txBody"))]
-        for r, row in enumerate(shape.findall(A+"graphic/"+A+"graphicData/"+A+"tbl/"+A+"tr"), 1):
-            for c, cell in enumerate(row.findall(A+"tc"), 1):
-                fill = paint(cell.find(A+"tcPr"), "fill")
-                result[key+((r, c), 0)] = {k: [(0, v)] for k, v in fill.items()}
-                bodies.append(((r, c), cell.find(A+"txBody")))
-        for cell, body in bodies:
-            if body is None:
-                continue
-            inherited = defaults.get(sid, ()) if defaults else ()
-            for n, para in enumerate(body.findall(A+"p"), 1):
-                result[key+(cell, n)] = paragraph_fields(para, inherited, links)
+        inherited = defaults.get(sid, ()) if defaults else ()
+        for cell, n, values in body_fields(shape, inherited, links):
+            result[key+(cell, n)] = values
     return result
 
 

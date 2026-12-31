@@ -13,7 +13,7 @@ from lxml import etree as ET
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.oxml.ns import qn
-from pptx.util import Inches
+from pptx.util import Inches, Pt
 
 from edit import SCRIPTS, cli
 
@@ -42,6 +42,10 @@ def build(source):
             table = slide.shapes.add_table(3, 1, Inches(1), Inches(3), Inches(2), Inches(2)).table
             for row, text in enumerate(("3", "7", "10")):
                 table.cell(row, 0).text = text
+            cell = table.cell(0, 0)
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = RGBColor.from_string("DEDEDE")
+            cell.text_frame.paragraphs[0].runs[0].font.bold = True
     deck.save(source)
 
 
@@ -196,6 +200,9 @@ def summary(tmp):
     assert header["check"] and "layouts" not in header
     assert page["object_count"] == 5 and "objects" not in page and "notes" not in page
     assert page["review"] == json.loads(full.splitlines()[1])["review"] == [["placeholder", box.shape_id]]
+    filtered = cli("deck", source, "--fields", "id", "--has", "connector", "--check", fails=True)
+    _, empty = map(json.loads, filtered.splitlines())
+    assert empty == dict(page, objects=[])
     info, read = cli("deck", source, "--summary")
     assert not info["check"] and read == page
 
@@ -222,8 +229,93 @@ def summary(tmp):
     assert missing.returncode == 2 and "requires --slide" in missing.stderr and not missing.stdout
 
 
+def fields(tmp):
+    source = tmp/"fields.pptx"
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    group = slide.shapes.add_group_shape()
+    nested = group.shapes.add_group_shape()
+    label = nested.shapes.add_textbox(*map(Inches, (1, 1, 3, 1)))
+    label.fill.solid()
+    label.fill.fore_color.rgb = RGBColor.from_string("F0E8E4")
+    label.line.width = Pt(1.5)
+    para = label.text_frame.paragraphs[0]
+    for value, bold in [("复核", False), ("中", True)]:
+        run = para.add_run()
+        run.text = value
+        run.font.size = Pt(18)
+        run.font.bold = bold
+        run.font.color.rgb = RGBColor.from_string("313131")
+    empty = nested.shapes.add_textbox(*map(Inches, (1, 3, 3, 1)))
+    empty.text = "  "
+    hidden = slide.shapes.add_textbox(*map(Inches, (5, 1, 3, 1)))
+    hidden.text = "隐藏"
+    hidden.element.find(".//{*}cNvPr").set("hidden", "1")
+    slide.notes_slide.notes_text_frame.text = "不应回传"
+    deck.save(source)
+    original = source.read_bytes()
+
+    header, page = cli("deck", source, "--fields", "id,text", "--has", "text")
+    assert "layouts" not in header and "notes" not in page and page["object_count"] == 5
+    outer, last = page["objects"]
+    assert last == dict(id=hidden.shape_id, hidden=True, text="隐藏")
+    inner, = outer["children"]
+    assert outer["id"] == group.shape_id and inner["child_count"] == 2
+    assert inner["children"] == [dict(id=label.shape_id, text="复核中")]
+    _, all_text = cli("deck", source, "--fields", "text")
+    assert all_text["objects"][0]["children"][0]["children"][1] == dict(id=empty.shape_id, text="  ")
+    _, top = cli("deck", source, "--slide", 1, "--objects", "top", "--fields", "name")
+    assert top["objects"][0] == dict(id=group.shape_id, name=group.name, child_count=1)
+    _, sub = cli("deck", source, "--slide", 1, "--objects", group.shape_id, "--has", "text")
+    child, = sub["objects"][0]["children"][0]["children"]
+    assert child["name"] == label.name and child["text"] == "复核中" and "style" not in child
+    _, selected = cli("deck", source, "--slide", 1, "--objects", label.shape_id, "--fields", "xywh,style")
+    one = selected["objects"][0]["children"][0]["children"][0]
+    assert set(one) == {"id", "xywh", "style"} and one["xywh"] == [1, 1, 3, 1]
+    style = one["style"]
+    assert style["fill"] == "F0E8E4" and style["line_width"] == 1.5
+    assert style["paragraphs"] == [dict(paragraph=1, size=18, color="313131", bold=[[0, False], [2, True]])]
+    assert "复核" not in json.dumps(selected, ensure_ascii=False)
+    # An unselected object's malformed formatting must not block inspection of a good one.
+    broken = tmp/"bad-size.pptx"
+    para.runs[-1]._r.find(qn("a:rPr")).set("sz", "invalid")
+    deck.save(broken)
+    _, good = cli("deck", broken, "--slide", 1, "--objects", hidden.shape_id, "--fields", "style")
+    assert good["objects"] == [dict(id=hidden.shape_id, hidden=True, style={"fill": {"kind": "noFill"}})]
+    assert f"invalid style on object {label.shape_id}" in cli("deck", broken, "--fields", "style", fails=True)
+    for args in [("--fields", ""), ("--fields", "text,"), ("--fields", "unknown"),
+                 ("--has", "typo"), ("--summary", "--fields", "id"), ("--style", "--has", "text"),
+                 ("--template", "--fields", "type")]:
+        bad = subprocess.run([sys.executable, SCRIPTS/"deck.py", source, *args, "--preview", tmp/"unused"],
+                             capture_output=True, text=True, timeout=30)
+        assert bad.returncode == 2 and not bad.stdout and not (tmp/"unused").exists(), bad.stderr
+    assert source.read_bytes() == original
+
+
+def field_kinds(tmp):
+    from connectors import sample
+    from fixture import defense
+    from samples import structured
+
+    path = tmp/"types.pptx"
+    structured(path)
+    _, entry = cli("deck", path, "--slide", 1, "--has", "placeholder", "--fields", "placeholder_type,placeholder")
+    assert [(o["placeholder"], o["placeholder_type"]) for o in entry["objects"]] == [(100, "title"), (0, "obj")]
+    sample(path)
+    _, entry = cli("deck", path, "--has", "connector", "--fields", "connector")
+    line, = entry["objects"]
+    assert set(line) == {"id", "connector"} and line["connector"]["end"] == dict(shape=3, site=1)
+    defense(path)
+    _, before, page, after = cli("deck", path, "--fields", "categories,series", "--has", "plots")
+    assert before["objects"] == after["objects"] == []
+    assert page["objects"] == [dict(id=4, categories=["第一轮", "第二轮", "第三轮"],
+                                   series=[dict(name="平均分", values=[69, 75, 85])])]
+
+
 def run(tmp):
     summary(tmp)
+    fields(tmp)
+    field_kinds(tmp)
     conversion(tmp)
     source, dest = tmp/"source.pptx", tmp/"dest.pptx"
     build(source)
@@ -256,12 +348,20 @@ def run(tmp):
     _, *rows = map(json.loads, result.splitlines())
     assert [(r["slide"], r["hidden"]) for r in rows] == [(i, i in HIDDEN) for i in PAGES]
     assert rows[2]["review"] == [["total mismatch", 4, 3, 1, "3", "10"]]
+    narrowed = cli("deck", dest, "--slides", selected, "--totals", rules,
+                   "--fields", "style,rows", "--has", "rows", fails=True)
+    _, *filtered = map(json.loads, narrowed.splitlines())
+    assert [{k: v for k, v in page.items() if k != "objects"} for page in filtered] == rows
+    table, = filtered[2]["objects"]
+    assert table["rows"] == [["3"], ["7"], ["10"]]
+    assert table["style"]["cells"] == [dict(cell=[1, 1], fill="DEDEDE")]
+    assert table["style"]["paragraphs"] == [dict(cell=[1, 1], paragraph=1, bold=True)]
     for spec in ("", "0", "26,31", "1,,3", "4-2"):
         cli("deck", dest, "--slides", spec, "--preview", tmp/"invalid", fails=True)
         assert not (tmp/"invalid").exists()
     if os.getenv("OFFICE_RENDER") == "1":
         preview(dest, tmp/"subset", PAGES, "--slides", selected, "--check", "--summary")
-        preview(dest, tmp/"one", [13], "--slide", "13")
+        preview(dest, tmp/"one", [13], "--slide", "13", "--fields", "rows", "--has", "rows")
         preview(dest, tmp/"whole", [n for n in range(1, 31) if n not in HIDDEN])
     assert sha256(source.read_bytes()).digest() == initial
 
