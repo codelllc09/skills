@@ -11,7 +11,7 @@
 - 删页会保留模板。`compose.py` 的 `review_unused_layouts` 列出本次失去全部示例页但仍保留的版式。对外发布前复查整稿 `--template`、备注和嵌入材料。需隔离旧内容时只借风格另建新稿。
 - 加 `--slide N` 查该页固定文字和图片 `fixed`、背景图 `background_images`、版式占位符 `slots`。按 `idx` 对应页内 `slide_ids`，`xywh` 是版式位置。`slide_only` 是未匹配版式的页内占位符。遇到 `ambiguous` 不猜对应关系。用普通 `--slide N` 核对位置与内容。母版和版式的 ID 不能直接交给 `spot.py`。仅改一页时不要改共享部件。
 - 仅借风格。用 `--style` 查主题和母版一级字样 `defaults`，不带文案和备注。可加 `--slide N`，默认略过隐藏页。`direct` 按声明统计字体、字号及纯色 RGB，每层只计一次，每类最多八项。版式占位符和原生图表内部样式另核。
-- 查询与预览、检查分开用。单页按隐藏标记过滤固定对象。`partial`、占位提示、图片里的字、最终配色和遮挡需看实际页面。
+- 模板和风格只查单页或整稿，与预览、检查分开用。单页按隐藏标记过滤固定对象。`partial`、占位提示、图片里的字、最终配色和遮挡需看实际页面。
 
 没有示例页时，把所选版式的 `part` 赋给 shell 变量 `part`。查背景和占位符，再从 POTX 建副本。PPTX 可直接用原稿作输入。
 
@@ -57,7 +57,7 @@ with open("draft.pptx", "xb") as output:
 - 普通文本框用 `--shape ID`，表格另加 `--cell 行,列`，从 1 起，合并区选左上角。`--level 0` 只改顶层段落。
 - 用 `deck.py` 确认有唯一标题占位符后，可用 `spot.py input.potx --slide 1 --title --bold -o revised.pptx` 改标题并另存演示稿，保留模板。
 - `--text` 不跨段或换行。等长替换保留各段格式，不等长替换须格式和链接一致。已有点击动作不覆盖。给唯一短语加链接用 `--text 资料 --link https://example.org/`。
-- 多处已定位的修改用 `spot.py input.pptx --batch edits.json -o revised.pptx`。依次执行，全部成功才写一次。例中改第 2 页标题和备注。`checked_slides` 为已回读改动部件的页码，`parts` 为部件名。跨页的独立小改也到此为止。担心溢出才用 `deck.py revised.pptx --slides 3,8,13,19,26 --check --summary --preview "$T/pages"`。模板和风格查询只支持单页或整稿。
+- 多处已定位的修改用 `spot.py input.pptx --batch edits.json -o revised.pptx`。依次执行，全部成功才写一次。例中改第 2 页标题和备注。`checked_slides` 为已回读改动部件的页码，`parts` 为部件名。
 
 ```json
 [
@@ -68,7 +68,7 @@ with open("draft.pptx", "xb") as output:
 
 ## 修改比对
 
-日常小改保存时已回读，无需另跑。验收连续改稿时，将历次 `spot.py` 参数按顺序合成 `--batch`，用最初原稿核对最终稿。只验最后一步时，输入应为上一步的结果。
+验收连续改稿时，将历次 `spot.py` 参数按顺序合成 `--batch`，从原稿一次核对终稿。只验最后一批时，用上一步的结果作输入，传入本批全部参数。漏列的改动（如备注）会被报为计划外差异。
 
 ```bash
 "${py[@]}" "$S/scripts/spot.py" input.pptx --slide 1 --shape 2 --size 36 --verify revised.pptx
