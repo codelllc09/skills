@@ -40,8 +40,8 @@ with open("draft.pptx", "xb") as output:
 
 ## 文字与链接
 
-- 模板可直接用 `deck.py` 查看。用 `spot.py input.potx --slide 1 --title --bold -o revised.pptx` 改标题并另存演示稿，保留模板。
-- `--title` 选择唯一的标题占位符。普通文本框用 `--shape ID`，表格另加 `--cell 行,列`，从 1 起，合并区选左上角。`--level 0` 只改顶层段落。
+- 普通文本框用 `--shape ID`，表格另加 `--cell 行,列`，从 1 起，合并区选左上角。`--level 0` 只改顶层段落。
+- 用 `deck.py` 确认有唯一标题占位符后，可用 `spot.py input.potx --slide 1 --title --bold -o revised.pptx` 改标题并另存演示稿，保留模板。
 - `--text` 不跨段或换行。等长替换保留各段格式，不等长替换须格式和链接一致。已有点击动作不覆盖。给唯一短语加链接用 `--text 资料 --link https://example.org/`。
 - 多处已定位的修改用 `spot.py input.pptx --batch edits.json -o revised.pptx`。依次执行，全部成功才写一次。例中改第 2 页标题和备注。`checked_slides` 为已回读改动部件的页码，`parts` 为部件名。跨页的独立小改也到此为止。担心溢出才用 `deck.py revised.pptx --slides 3,8,13,19,26 --check --summary --preview "$T/pages"`。模板和风格查询只支持单页或整稿。
 
@@ -54,7 +54,7 @@ with open("draft.pptx", "xb") as output:
 
 ## 修改比对
 
-核对 `spot.py` 修改时，传原稿、修改要求和结果稿。连续改稿可将历次参数按顺序合成 `--batch`，用最初原稿核对最终稿。只传最后一步时，输入应为上一步的结果。日常小改无需加跑。
+日常小改保存时已回读，无需另跑。验收连续改稿时，将历次 `spot.py` 参数按顺序合成 `--batch`，用最初原稿核对最终稿。只验最后一步时，输入应为上一步的结果。
 
 ```bash
 "${py[@]}" "$S/scripts/spot.py" input.pptx --slide 1 --shape 2 --size 36 --verify revised.pptx

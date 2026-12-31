@@ -58,6 +58,10 @@ class Parts:
             matches = [s for s in tree.findall(P+"sp")
                        if any(ph.get("type") in kinds for ph in s.findall(P+"nvSpPr/"+P+"nvPr/"+P+"ph"))]
         if len(matches) != 1:
+            if args.title:
+                raise ValueError(f"--title requires one title placeholder (found {len(matches)}). "
+                                 f"Inspect with deck.py FILE --slide {args.slide} --objects top "
+                                 "and use --shape ID for the intended text box.")
             raise ValueError("expected a unique target")
         obj = matches[0]
         if any(ET.QName(p).localname == "AlternateContent" for p in obj.iterancestors()):
@@ -241,8 +245,8 @@ def change(parts, path, body, args):
 def options(parser):
     parser.add_argument("--slide", type=int)
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--shape", type=int)
-    group.add_argument("--title", action="store_true")
+    group.add_argument("--shape", type=int, help="one object ID from deck.py, including a text-box heading")
+    group.add_argument("--title", action="store_true", help="select the single title placeholder")
     group.add_argument("--notes", action="store_true")
     parser.add_argument("--cell", help="one-based row,column of a table shape")
     parser.add_argument("--level", type=int, choices=range(9), help="paragraph level, 0 for top-level")

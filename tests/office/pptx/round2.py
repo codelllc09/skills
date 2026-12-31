@@ -100,6 +100,15 @@ def local(folder):
             assert [(r.text, r.font.bold, r.font.italic) for r in runs] == [
                 ("申请", False, True), ("截止", True, True), ("日", False, True), ("不变", False, None)]
     rejected = folder/"rejected.pptx"
+    # A visual heading may be a plain text box. Never guess among zero or two title slots.
+    duplicate = folder/"two-titles.pptx"
+    deck = Presentation(source)
+    deck.slides[0].placeholders[0].element.find(".//{*}ph").set("type", "ctrTitle")
+    deck.save(duplicate)
+    for path, page, count in [(source, 2, 0), (duplicate, 1, 2)]:
+        error = cli("spot", path, "--slide", page, "--title", "--bold", "-o", rejected, fails=True)
+        assert f"title placeholder (found {count})" in error and "--shape ID" in error, error
+        assert f"--slide {page} --objects top" in error and not rejected.exists()
     for args, message in [
         (["--shape", 5, "--text", "申请截止", "--replace", "报名"], "merge different formats"),
         (["--shape", 3, "--cell", "1,2", "--bold"], "top-left"),
