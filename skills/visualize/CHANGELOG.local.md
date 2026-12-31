@@ -71,3 +71,7 @@
 | 2026-12-30 | v46.5 | SKILL.md、scripts、references、tests | 以解释和帮助理解为使用条件。保留 HTML。静态图用 --png 在同一次验收中另存图片并在回复中展示。互动图按需附首屏预览。 |
 | 2026-12-30 | v46.6 | SKILL.md | 触发描述补充按需交互，便于探索和比较。 |
 | 2026-12-30 | v46.7 | SKILL.md | 明确按需使用交互、附图和验收的条件，校正命令说明。 |
+| 2026-12-31 | v47 | assets/runtime.*、assets/charts.js、assets/figures.js、templates/dashboard.html、scripts/check_page.py、scripts/export_png.py、references、SKILL.md、tests | 页面右上角新增手动亮暗主题切换并记忆本机选择；VizTheme API 与 viz-theme-change 事件联动图表重绘。 |
+| 2026-12-31 | v48 | assets/figures.*、scripts/check_page.py、references/runtime-api.md、tests | 折線圖 ISO 日期軸改用日期欄與前後日按鈕取代長選單，缺測日吸附最近資料點。 |
+| 2026-12-31 | v49 | assets/runtime.*、scripts/check_page.py、scripts/export_png.py、references/runtime-api.md、SKILL.md、tests | 右上角新增批注模式：点选元素/图表点位或拖框区域，编号图钉与面板可编辑删除，自动存本机；可导出可编辑 Markdown、下载及汇入 JSON；PNG/打印隐藏批注层。 |
+| 2026-12-31 | v50 | assets/runtime.*、references/runtime-api.md、tests | 批注交互改版：点击批注只进入模式不展开面板，底部精简模式列；输入改为点击处浮卡，清单面板按需展开，图钉可随时点击编辑；旧批注自动迁移表单控件锚点。 |

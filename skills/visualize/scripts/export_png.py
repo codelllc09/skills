@@ -32,6 +32,7 @@ def capture_page(page, args, errors):
 
 def page_png(page, width, scale, errors):
     """Capture a settled page without resizing or opening a second browser."""
+    page.add_style_tag(content="[data-viz-theme-bar],[data-viz-note-layer],[data-viz-note-panel],[data-viz-annot-overlay],.viz-note-composer,.viz-annot-bar{display:none!important}")
     rect = page.evaluate("""() => {
         const body=document.body, root=document.documentElement, box=body.getBoundingClientRect();
         const hasContent=body.innerText.trim() || [...document.querySelectorAll('svg,canvas,img,video')]

@@ -180,7 +180,7 @@ if(q) {
 
 所有設定式圖均用 `--kind 名稱` 或 `Viz.名稱(設定, 容器)`。標示圖名和單位，用數值而非帶單位的字串傳座標。
 
-- `line` 的 labels 對應 series 各組的 data，缺測填 null。static 關閉互動，showValues 標值，單一序列八點內預設標值。flat 標出相鄰相等的區段，可給字串自訂說明。窄版讀數會自動轉為圖下清單。
+- `line` 的 labels 對應 series 各組的 data，缺測填 null。static 關閉互動，showValues 標值，單一序列八點內預設標值。flat 標出相鄰相等的區段，可給字串自訂說明。窄版讀數會自動轉為圖下清單。遞增的 ISO 日期（YYYY-MM-DD）改用日期欄與前後日按鈕，選到缺測日會吸附到最近的資料點。
 - `paired` 的 rows 每列為 [名稱, 原值, 新值]。better 為 lower 時以原值減新值決定改善順序，畫面增減一律為新值減原值。未給 better 時依增減量排序。totals 給兩期分母，自動換算百分比與百分點。可設 labels、sorted、sortName、unit、digits。
 - `bridge` 用 start 和 changes 產生餘額。每個變動為 [名稱, 帶符號數值]，可跨零。索引 0 為期初，1 為第一個變動。choose(i) 選取，onSelect(row,i) 的 row 有 name、from、to、delta。總量欄從零起算。
 - `histogram` 用原始樣本。series 各組為 {name,data}，過濾 null 後計算中位數與樣本量。widths 為正數陣列，start 須不大於所有觀測。左閉右開，最多 400 箱，每組用相同的計數尺度。
@@ -192,13 +192,22 @@ if(q) {
 ## 主题与常用类
 
 - CSS 变量：`--background`（页面）、`--foreground`、`--card`、`--card-foreground`、`--popover`、`--primary`、`--primary-foreground`、`--secondary`、`--muted`、`--muted-foreground`、`--accent`、`--accent-foreground`、`--destructive`、`--border`、`--border-strong`、`--input`、`--ring`、`--blue`/`--orange`/`--green`/`--red`/`--purple`/`--yellow`、`--viz-series-1`…`6`、`--font-sans`、`--font-mono`、`--radius`。
-- 全部用 `light-dark()` / `var(--…)` 跟随系统主题；不写死亮暗色值，不引 Google Fonts（runtime 已用本机字体栈）。
+- 全部用 `light-dark()` / `var(--…)` 定义颜色，不写死亮暗色值，不引 Google Fonts（runtime 已用本机字体栈）。
+- 页面右上角自带主题切换按钮：预设跟随系统，点击后切到明亮/黑暗并记在 `localStorage`（`visualize:theme`）。`VizTheme.theme` 读当前主题，`VizTheme.preference` 为 `light`/`dark`/`auto`；`VizTheme.set("light"|"dark"|"auto")`、`VizTheme.toggle()` 控制。切换或系统主题变化时 `document` 派发 `viz-theme-change`（`detail: {theme, preference}`）；自订 ECharts 或缓存过颜色值的画布要监听它重绘，内建 Plot、ECharts 助手、图解与表格已自动处理。
 - 类：`.card`、`.widget`、`.viz-grid`、`.viz-stat`、`.viz-stat-value`、`.viz-row`、`.viz-controls`、`.viz-tile`、`.viz-badge`、`.nav.nav-pills` + `.nav-link`、`.progress`/`.progress-bar`、`.table`/`.table-sm`/`.table-responsive`、`.btn`/`.btn-primary`/`.btn-ghost`/`.btn-sm`、`.form-label`/`.form-control`/`.form-select`/`.form-range`/`.form-check`/`.form-switch`、`.text-small`/`.text-muted`/`.text-destructive`/`.tabular-nums`/`.sr-only`、`.cursor-interaction`。
 - 工具提示：`data-tooltip="…"`（可选 `data-tooltip-placement`）；图标：`<i data-lucide="search" aria-hidden="true"></i>`，动态新增后调 `window.vizRefreshIcons()`。
 
+## 批註
+
+頁面右上角工具列有「批註」按鈕：點擊進入批註模式，底部出現精簡模式列（不会自动展開清單面板）；點選元素、圖表點位或拖曳框選區域後，在點擊位置旁浮出輸入卡片，儲存即新增編號圖釘。模式列的「清單」按鈕才展開批註清單（可編輯、刪除、匯出、下載/匯入 JSON、清除全部）；圖釘也可隨時點擊編輯。按 `Esc`、「完成」或再次點擊工具列按鈕退出。
+
+- 批註按頁面自動存在 `localStorage` 的 `visualize:annotations:<pathname><search>`，重新整理仍保留；元素錨點用 CSS 選擇器加相對座標重定位，元素被重繪或找不到時退回最後記錄的文件座標。舊版把表單外層 `<label>` 當目標的批註，載入時會自動轉到對應控制項並清理標籤。
+- 面板的「匯出批註」開啟可編輯 Markdown 草稿（與現有帶回對話草稿相同，複製後貼回對話）；「下載 JSON」另存 `{version, page, exportedAt, annotations}`；「匯入 JSON」可還原批註繼續編輯（會先確認是否取代現有批註）。
+- PNG 匯出與列印自動隱藏工具列、批註圖釘與面板；物件本身仍可正常互動。
+
 ## VizCharts（ECharts 6.1.0 助手）
 
-`render.py` 内嵌 ECharts 和来源。`mount` 设置主题、提示框、图例与网格，随容器宽度和明暗主题重绘。
+`render.py` 内嵌 ECharts 和来源。`mount` 设置主题、提示框、图例与网格，随容器宽度和明暗主题（含手动切换）重绘。
 
 ```html
 <div id="trend" style="height:320px" role="img" aria-label="每日营收趋势"></div>

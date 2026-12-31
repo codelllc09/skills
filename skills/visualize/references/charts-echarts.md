@@ -24,7 +24,7 @@
 - `await VizCharts.mount(el, option, { renderer: "canvas"|"svg" })` 返回 `{ update(option), resize(), dispose(), instance }`；同一容器再次 `mount` 会就地更新，不重复 `init`。
 - 默认 option 可被自己的 option 覆盖：`color`、`tooltip`、`legend`、`xAxis`/`yAxis`、`series` 等；多系列默认显示图例，单系列/Pie 默认不显示（需要就显式传 `legend: {show: true/false}`）。
 - `VizCharts.tokens()` 返回已解析的 `{ background, card, ink, muted, border, series, font }`；`VizCharts.fmt` 提供 `number/compact/currency/percent/signedPercent`。
-- 若必须手动初始化 ECharts：先 `getInstanceByDom` 防重复，`textStyle.fontFamily` 设正文字体，CSS 变量先解析成实际颜色，监听 `matchMedia("(prefers-color-scheme: dark)")` 重绘；`aria.enabled` 或容器 `role="img"` + `aria-label`；`tooltip.confine: true`；导出/高 DPI 用 `renderer: "svg"`。
+- 若必须手动初始化 ECharts：先 `getInstanceByDom` 防重复，`textStyle.fontFamily` 设正文字体，CSS 变量先解析成实际颜色，监听 `document` 的 `viz-theme-change` 事件重绘（勿只监听 `matchMedia`，否则手动切换不会触发）；`aria.enabled` 或容器 `role="img"` + `aria-label`；`tooltip.confine: true`；导出/高 DPI 用 `renderer: "svg"`。
 - 容器必须有高度；大量点用 canvas；动画首帧 300ms 内到位，状态切换只过渡变化属性；`prefers-reduced-motion` 时设 `animation: false`。
 
 ## 族 → option 要点

@@ -1199,6 +1199,6 @@ date,region,channel,orders,revenue,refunds
   shareDim.addEventListener("change", () => renderShare(filterRows(currentRange().start, currentRange().end)));
   compareMode.addEventListener("change", () => renderCompare(filterRows(currentRange().start, currentRange().end)));
   breakdownEl.addEventListener("change", renderTrend);
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderCharts);
+  document.addEventListener("viz-theme-change", renderCharts);
   await renderAll();
 </script>

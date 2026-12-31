@@ -29,9 +29,81 @@
       /* opaque origin or storage disabled: keep in memory */
     }
   };
+  // ---------------------------------------------------------------- theme
+  const themeKey = "visualize:theme";
+  const themeMedia = globalThis.matchMedia?.("(prefers-color-scheme: dark)") ?? null;
+  let themePreference = null;
+  try {
+    const savedTheme = localStorage.getItem(themeKey);
+    if (savedTheme === "light" || savedTheme === "dark") themePreference = savedTheme;
+  } catch {
+    /* opaque origin or storage disabled: fall back to the system theme */
+  }
+  let themeButton = null;
+  const effectiveTheme = () => themePreference || (themeMedia?.matches ? "dark" : "light");
+  const themeIcon = {
+    light: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>',
+    dark: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11Z"/></svg>',
+  };
+  function paintThemeToggle() {
+    if (!themeButton) return;
+    const next = effectiveTheme() === "dark" ? "light" : "dark";
+    const label = next === "light"
+      ? langText("切換至明亮主題", "切换至明亮主题", "Switch to light theme")
+      : langText("切換至黑暗主題", "切换至黑暗主题", "Switch to dark theme");
+    themeButton.innerHTML = themeIcon[next];
+    themeButton.setAttribute("aria-label", label);
+    themeButton.title = label;
+  }
+  const syncTheme = (notify = true) => {
+    if (themePreference) document.documentElement.dataset.vizTheme = themePreference;
+    else delete document.documentElement.dataset.vizTheme;
+    if (themeButton) paintThemeToggle();
+    if (notify) document.dispatchEvent(new CustomEvent("viz-theme-change", {
+      detail: { theme: effectiveTheme(), preference: themePreference || "auto" },
+    }));
+  };
+  const setTheme = value => {
+    const next = value === "auto" || value == null ? null : value;
+    if (next !== null && next !== "light" && next !== "dark")
+      throw Error('VizTheme.set expects "light", "dark" or "auto"');
+    const changed = next !== themePreference;
+    themePreference = next;
+    try {
+      if (next) localStorage.setItem(themeKey, next);
+      else localStorage.removeItem(themeKey);
+    } catch {
+      /* opaque origin or storage disabled: keep the in-memory preference */
+    }
+    syncTheme(changed);
+  };
+  const toggleTheme = () => setTheme(effectiveTheme() === "dark" ? "light" : "dark");
+  const mountThemeToggle = () => {
+    if (themeButton || document.querySelector("[data-viz-theme-toggle]")) return;
+    const bar = document.createElement("div");
+    bar.className = "viz-theme-bar";
+    bar.dataset.vizThemeBar = "";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "viz-theme-toggle";
+    button.dataset.vizThemeToggle = "";
+    button.addEventListener("click", toggleTheme);
+    bar.append(button);
+    document.body.prepend(bar);
+    themeButton = button;
+    paintThemeToggle();
+  };
+  globalThis.VizTheme = Object.freeze({
+    get theme() { return effectiveTheme(); },
+    get preference() { return themePreference || "auto"; },
+    set: setTheme,
+    toggle: toggleTheme,
+  });
+  syncTheme(false);
+  themeMedia?.addEventListener?.("change", () => { if (!themePreference) syncTheme(true); });
   // A file has no Pi message channel. Show a local, editable draft and require
   // a separate click to copy it. Never simulate a delivered message.
-  function draft(input) {
+  function draft(input, options) {
     const text=typeof input==='string'?input:input?.prompt;
     if (typeof text!=='string' || !text.trim()) throw Error('draft: supply nonempty prompt text');
     const el=(name,value)=>{
@@ -39,7 +111,7 @@
       if (value!=null) node.textContent=value;
       return node;
     };
-    const dialog=el('dialog'), heading=langText('帶回對話','带回对话','Continue in chat');
+    const dialog=el('dialog'), heading=options?.title || langText('帶回對話','带回对话','Continue in chat');
     dialog.className='viz-draft';
     dialog.setAttribute('aria-label',heading);
     const body=el('textarea'), copy=el('button',langText('複製','复制','Copy'));
@@ -48,7 +120,7 @@
     status.setAttribute('role','status');
     body.value=text;
     body.setAttribute('aria-label',heading);
-    body.rows=5;
+    body.rows=Math.min(12, Math.max(5, String(text).split('\n').length + 1));
     body.spellcheck=false;
     copy.type=close.type='button';
     copy.className='btn btn-primary';close.className='btn';
@@ -2114,7 +2186,7 @@
       const echarts = await load();
       let ctrl = controllers.get(el);
       if (!ctrl) {
-        ctrl = { option, renderer: opts.renderer || "canvas", inst: null, ro: null, mq: null, onTheme: null, disposed: false };
+        ctrl = { option, renderer: opts.renderer || "canvas", inst: null, ro: null, onTheme: null, disposed: false };
         ctrl.render = () => {
           if (ctrl.disposed || !el.isConnected) return;
           if (!ctrl.inst || ctrl.inst.isDisposed?.()) {
@@ -2128,10 +2200,7 @@
           ctrl.ro = new ResizeObserver(() => { if (!ctrl.disposed) ctrl.inst?.resize(); });
           ctrl.ro.observe(el);
         }
-        if (globalThis.matchMedia) {
-          ctrl.mq = matchMedia("(prefers-color-scheme: dark)");
-          ctrl.mq.addEventListener?.("change", ctrl.onTheme);
-        }
+        document.addEventListener("viz-theme-change", ctrl.onTheme);
         controllers.set(el, ctrl);
       } else {
         ctrl.option = option;
@@ -2146,7 +2215,7 @@
           if (ctrl.disposed) return;
           ctrl.disposed = true;
           ctrl.ro?.disconnect();
-          ctrl.mq?.removeEventListener?.("change", ctrl.onTheme);
+          document.removeEventListener("viz-theme-change", ctrl.onTheme);
           ctrl.inst?.dispose();
           controllers.delete(el);
         },
@@ -2176,8 +2245,666 @@
     if (!customElements.get(name)) customElements.define(name, cls);
   }
 
+  // ---------------------------------------------------------------- annotations
+  function initAnnotations() {
+    const tr = (t, s, e) => langText(t, s, e);
+    const storageKey = "visualize:annotations:" + location.pathname + location.search;
+    const SKIP = ".viz-theme-bar,.viz-note-panel,.viz-note-layer,.viz-annot-overlay,.viz-note-composer,.viz-annot-bar,dialog";
+    const make = (tag, cls, text) => {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    };
+    const normalize = source => {
+      const list = Array.isArray(source) ? source : Array.isArray(source?.annotations) ? source.annotations : [];
+      const out = [];
+      let next = 1;
+      for (const raw of list) {
+        if (!raw || typeof raw !== "object") continue;
+        const note = typeof raw.note === "string" ? raw.note.trim() : "";
+        if (!note) continue;
+        const label = typeof raw.label === "string" ? raw.label.trim() : "";
+        let item;
+        if (raw.kind === "box") {
+          const r = raw.rect;
+          if (!r || !["x", "y", "w", "h"].every(k => Number.isFinite(+r[k])) || +r.w <= 0 || +r.h <= 0) continue;
+          item = { kind: "box", note, label, rect: { x: +r.x, y: +r.y, w: +r.w, h: +r.h } };
+        } else if (raw.kind === "element" && typeof raw.selector === "string" && raw.selector.trim()) {
+          const fx = Number.isFinite(+raw.fx) ? Math.max(0, Math.min(1, +raw.fx)) : .5;
+          const fy = Number.isFinite(+raw.fy) ? Math.max(0, Math.min(1, +raw.fy)) : .5;
+          item = { kind: "element", note, label, selector: raw.selector, surface: raw.surface === "chart" ? "chart" : "element", fx, fy,
+            x: Number.isFinite(+raw.x) ? +raw.x : 0, y: Number.isFinite(+raw.y) ? +raw.y : 0 };
+        } else continue;
+        item.id = Number.isInteger(raw.id) && raw.id >= 1 ? raw.id : next;
+        next = Math.max(next, item.id + 1);
+        out.push(item);
+      }
+      const seen = new Set();
+      for (const item of out) {
+        if (seen.has(item.id)) item.id = next++;
+        seen.add(item.id);
+      }
+      return out;
+    };
+    let memory = [];
+    let items = [];
+    let active = false, editing = null, pending = null;
+    let layer = null, overlay = null, hoverBox = null, draftBox = null, hintBar = null;
+    let panel = null, listEl = null, statusEl = null, exportBtn = null, downloadBtn = null, clearBtn = null, fileInput = null, listButton = null;
+    let composer = null, composerTitle = null, composerContext = null, composerArea = null, composerDelete = null;
+    let button = null, countEl = null;
+    let dragStart = null, dragging = false, raf = 0, observer = null;
+    const load = () => {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        return raw ? normalize(JSON.parse(raw)) : [];
+      } catch {
+        return memory.slice();
+      }
+    };
+    const save = () => {
+      memory = items.slice();
+      try {
+        if (items.length) localStorage.setItem(storageKey, JSON.stringify(items));
+        else localStorage.removeItem(storageKey);
+      } catch {
+        /* opaque origin or storage disabled: keep in memory */
+      }
+    };
+    const nextId = () => items.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+    const cssEscape = value => globalThis.CSS?.escape ? CSS.escape(value) : String(value).replace(/[^a-zA-Z0-9_-]/g, c => "\\" + c);
+    const selectorFor = target => {
+      if (!(target instanceof Element)) return "";
+      if (target.id) {
+        const id = "#" + cssEscape(target.id);
+        try { if (document.querySelectorAll(id).length === 1) return id; } catch { /* ignore */ }
+      }
+      const parts = [];
+      let node = target;
+      while (node && node.nodeType === 1 && node !== document.documentElement) {
+        if (node.id) {
+          const id = "#" + cssEscape(node.id);
+          try {
+            if (document.querySelectorAll(id).length === 1) { parts.unshift(id); break; }
+          } catch { /* ignore */ }
+        }
+        let part = node.tagName.toLowerCase();
+        const parent = node.parentElement;
+        if (parent) {
+          const siblings = [...parent.children].filter(child => child.tagName === node.tagName);
+          if (siblings.length > 1) part += ":nth-of-type(" + (siblings.indexOf(node) + 1) + ")";
+        }
+        parts.unshift(part);
+        node = parent;
+      }
+      return parts.join(" > ");
+    };
+    const findTarget = selector => {
+      if (!selector) return null;
+      try { return document.querySelector(selector); } catch { return null; }
+    };
+    const labelFor = target => {
+      const tag = target.tagName.toLowerCase();
+      if (target === document.body) return tr("頁面背景", "页面背景", "Page");
+      if (target.matches?.("label")) {
+        const control = target.control || target.querySelector("select,input,textarea");
+        if (control) return labelFor(control);
+      }
+      if (tag === "svg" || tag === "canvas") {
+        const host = target.closest(".vz-plot,.vf-plot,[role='img'],figure") || target;
+        const aria = (host.getAttribute("aria-label") || target.getAttribute("aria-label") || "").trim();
+        const generic = new Set(["圖表", "图表", "Chart", "圖示", "图示", "Diagram"]);
+        if (aria && !generic.has(aria)) return aria.slice(0, 42);
+        let heading = null;
+        for (let node = target; node && !heading; node = node.parentElement) {
+          heading = node.querySelector?.(":scope > header h1, :scope > header h2, :scope > header h3, :scope > h1, :scope > h2, :scope > h3") || null;
+        }
+        if (!heading) heading = document.querySelector("h1,h2,h3");
+        const text = heading?.textContent?.replace(/\s+/g, " ").trim();
+        const kind = target.closest(".vf-plot,.vz-plot") || tag === "canvas" ? tr("圖表", "图表", "Chart") : tr("圖示", "图示", "Diagram");
+        return (text ? text.slice(0, 32) + " · " : "") + kind;
+      }
+      const clone = target.cloneNode(true);
+      clone.querySelectorAll?.("select,option,textarea,input,button").forEach(node => node.remove());
+      const raw = (target.getAttribute?.("aria-label") || target.getAttribute?.("title") || clone.textContent || "").replace(/\s+/g, " ").trim();
+      if (/^h[1-6]$/.test(tag)) return tr("標題", "标题", "Heading") + "「" + raw.slice(0, 40) + "」";
+      if (target.matches("button,[role='button']")) return tr("按鈕", "按钮", "Button") + "「" + (raw || tr("未命名", "未命名", "Unnamed")).slice(0, 32) + "」";
+      if (target.matches("a")) return tr("連結", "链接", "Link") + "「" + (raw || target.getAttribute("href") || "").slice(0, 32) + "」";
+      if (target.matches("input,select,textarea")) {
+        const label = target.labels?.[0];
+        const name = target.getAttribute("aria-label") || label?.querySelector("span")?.textContent || label?.firstChild?.textContent || target.getAttribute("placeholder") || target.name || target.type || tag;
+        return tr("欄位", "字段", "Field") + "「" + String(name).replace(/\s+/g, " ").trim().slice(0, 32) + "」";
+      }
+      if (target.matches("th,td")) return tr("表格儲存格", "表格单元格", "Cell") + "「" + raw.slice(0, 32) + "」";
+      if (target.matches(".panel,.card,.widget")) {
+        const heading = target.querySelector("h1,h2,h3,h4");
+        return tr("區塊", "区块", "Panel") + "「" + (heading?.textContent?.replace(/\s+/g, " ").trim() || raw).slice(0, 32) + "」";
+      }
+      return raw ? tag + "「" + raw.slice(0, 40) + "」" : tag;
+    };
+    const anchorAt = (target, x, y) => {
+      const rect = target.getBoundingClientRect();
+      const fx = rect.width > 0 ? Math.min(1, Math.max(0, (x - rect.left) / rect.width)) : .5;
+      const fy = rect.height > 0 ? Math.min(1, Math.max(0, (y - rect.top) / rect.height)) : .5;
+      const surface = target.matches("svg,canvas") || target.closest(".vf-plot,.vz-plot") ? "chart" : "element";
+      return { kind: "element", label: labelFor(target), selector: selectorFor(target), surface,
+        fx: +fx.toFixed(4), fy: +fy.toFixed(4), x: +(x + scrollX).toFixed(1), y: +(y + scrollY).toFixed(1) };
+    };
+    const upgradeItems = () => {
+      let changed = false;
+      for (const item of items) {
+        if (item.kind !== "element") continue;
+        const target = findTarget(item.selector);
+        if (!target) continue;
+        let actual = target;
+        if (target.matches?.("label")) {
+          const control = target.control || target.querySelector("select,input,textarea");
+          if (control) {
+            actual = control;
+            const rect = control.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              item.fx = +Math.min(1, Math.max(0, (item.x - rect.left - scrollX) / rect.width)).toFixed(4);
+              item.fy = +Math.min(1, Math.max(0, (item.y - rect.top - scrollY) / rect.height)).toFixed(4);
+            }
+            item.selector = selectorFor(control);
+            changed = true;
+          }
+        }
+        const label = labelFor(actual);
+        if (label && label !== item.label) { item.label = label; changed = true; }
+        const surface = actual.matches("svg,canvas") || actual.closest(".vf-plot,.vz-plot") ? "chart" : "element";
+        if (surface !== item.surface) { item.surface = surface; changed = true; }
+      }
+      if (changed) save();
+    };
+    const targetPosition = item => {
+      const target = findTarget(item.selector);
+      if (target) {
+        const rect = target.getBoundingClientRect();
+        return { x: rect.left + scrollX + item.fx * rect.width, y: rect.top + scrollY + item.fy * rect.height, found: true };
+      }
+      return { x: item.x, y: item.y, found: false };
+    };
+    const describeAnnotation = item => {
+      if (!item) return "";
+      if (item.kind === "box") return tr("框選區域", "框选区域", "Selected area") + " · " + Math.round(item.rect.w) + "×" + Math.round(item.rect.h);
+      const point = item.surface === "chart" ? " · x " + Math.round(item.fx * 100) + "% · y " + Math.round(item.fy * 100) + "%" : "";
+      return (item.label || item.selector) + point;
+    };
+    const ensureLayer = () => {
+      if (layer && layer.isConnected) return layer;
+      layer = make("div", "viz-note-layer");
+      layer.dataset.vizNoteLayer = "";
+      document.body.append(layer);
+      return layer;
+    };
+    const renderMarkers = () => {
+      if (observer) observer.disconnect();
+      ensureLayer();
+      layer.replaceChildren();
+      layer.setAttribute("aria-hidden", "false");
+      items.forEach((item, index) => {
+        const label = item.label || (item.kind === "box" ? tr("框選區域", "框选区域", "Selected area") : tr("元素", "元素", "Element"));
+        const pin = make("button", "viz-note-pin", String(index + 1));
+        pin.type = "button";
+        pin.dataset.noteId = String(item.id);
+        pin.tabIndex = 0;
+        pin.setAttribute("aria-label", tr("批註", "批注", "Annotation") + " " + (index + 1) + " · " + label);
+        pin.title = item.note;
+        pin.addEventListener("click", event => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (composer && !composer.hidden) return;
+          const rect = pin.getBoundingClientRect();
+          openEditor(item, null, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+        });
+        if (item.kind === "box") {
+          const box = make("div", "viz-note-box");
+          box.style.left = item.rect.x + "px";
+          box.style.top = item.rect.y + "px";
+          box.style.width = item.rect.w + "px";
+          box.style.height = item.rect.h + "px";
+          box.append(pin);
+          layer.append(box);
+        } else {
+          const pos = targetPosition(item);
+          pin.style.left = pos.x + "px";
+          pin.style.top = pos.y + "px";
+          layer.append(pin);
+        }
+      });
+      if (observer) observer.observe(document.body, { childList: true, subtree: true });
+    };
+    const scheduleRender = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; renderMarkers(); });
+    };
+    function closeOverlay() {
+      if (overlay) { overlay.remove(); overlay = null; }
+      if (hintBar) { hintBar.remove(); hintBar = null; listButton = null; }
+      hoverBox = null;
+      draftBox = null;
+      dragStart = null;
+      dragging = false;
+    }
+    const pickAt = (x, y) => {
+      if (!overlay) return null;
+      overlay.style.pointerEvents = "none";
+      const stack = document.elementsFromPoint(x, y);
+      overlay.style.pointerEvents = "";
+      const raw = stack.find(node => node instanceof Element && !node.closest(SKIP));
+      if (!raw) return null;
+      const semantic = raw.closest("button,a,input,select,textarea,summary,th,td,h1,h2,h3,h4,h5,h6,[role='button'],[role='tab']");
+      if (semantic) return semantic;
+      const label = raw.closest("label");
+      const control = label?.control || label?.querySelector("select,input,textarea");
+      if (control) return control;
+      const chart = raw.closest("svg,canvas");
+      if (chart) return chart;
+      return raw.closest("figure,.card,.panel,.widget,[role='img'],.viz-controls,dash-filters,dash-table") || raw;
+    };
+    const showHover = target => {
+      if (!hoverBox) return;
+      if (!target) { hoverBox.hidden = true; return; }
+      const rect = target.getBoundingClientRect();
+      hoverBox.hidden = false;
+      hoverBox.style.left = rect.left + "px";
+      hoverBox.style.top = rect.top + "px";
+      hoverBox.style.width = Math.max(1, rect.width) + "px";
+      hoverBox.style.height = Math.max(1, rect.height) + "px";
+    };
+    function createOverlay() {
+      overlay = make("div", "viz-annot-overlay");
+      overlay.dataset.vizAnnotOverlay = "";
+      overlay.setAttribute("aria-hidden", "true");
+      hoverBox = make("div", "viz-annot-hover");
+      hoverBox.hidden = true;
+      overlay.append(hoverBox);
+      overlay.addEventListener("pointerdown", event => {
+        if (event.button !== undefined && event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (composer && !composer.hidden) {
+          if (!composerArea.value.trim()) closeComposer();
+          return;
+        }
+        dragStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        dragging = false;
+        showHover(null);
+        try { overlay.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+      });
+      overlay.addEventListener("pointermove", event => {
+        if (!dragStart) {
+          if (composer && !composer.hidden) { showHover(null); return; }
+          if (event.pointerType === "mouse") showHover(pickAt(event.clientX, event.clientY));
+          return;
+        }
+        const dx = event.clientX - dragStart.x, dy = event.clientY - dragStart.y;
+        if (!dragging && Math.hypot(dx, dy) >= 6) {
+          dragging = true;
+          showHover(null);
+          draftBox = make("div", "viz-annot-draft");
+          overlay.append(draftBox);
+        }
+        if (dragging && draftBox) {
+          draftBox.style.left = Math.min(event.clientX, dragStart.x) + "px";
+          draftBox.style.top = Math.min(event.clientY, dragStart.y) + "px";
+          draftBox.style.width = Math.abs(dx) + "px";
+          draftBox.style.height = Math.abs(dy) + "px";
+        }
+      });
+      const finish = event => {
+        if (!dragStart) return;
+        const start = dragStart;
+        const wasDragging = dragging;
+        dragStart = null;
+        dragging = false;
+        if (draftBox) { draftBox.remove(); draftBox = null; }
+        const dx = event.clientX - start.x, dy = event.clientY - start.y;
+        if (wasDragging && Math.abs(dx) >= 8 && Math.abs(dy) >= 8) {
+          const rect = {
+            x: +(Math.min(start.x, event.clientX) + scrollX).toFixed(1),
+            y: +(Math.min(start.y, event.clientY) + scrollY).toFixed(1),
+            w: +Math.abs(dx).toFixed(1), h: +Math.abs(dy).toFixed(1),
+          };
+          openEditor(null, { kind: "box", label: tr("框選區域", "框选区域", "Selected area"), rect },
+            { x: Math.min(start.x, event.clientX), y: Math.min(start.y, event.clientY) });
+        } else {
+          const target = pickAt(event.clientX, event.clientY);
+          if (target) openEditor(null, anchorAt(target, event.clientX, event.clientY), { x: event.clientX, y: event.clientY });
+        }
+      };
+      overlay.addEventListener("pointerup", finish);
+      overlay.addEventListener("pointercancel", () => {
+        dragStart = null;
+        dragging = false;
+        if (draftBox) { draftBox.remove(); draftBox = null; }
+      });
+      overlay.addEventListener("pointerleave", () => { if (!dragStart) showHover(null); });
+      document.body.append(overlay);
+    }
+    function ensureComposer() {
+      if (composer) return composer;
+      composer = make("form", "viz-note-composer");
+      composer.hidden = true;
+      composer.setAttribute("role", "dialog");
+      composer.setAttribute("aria-label", tr("批註", "批注", "Annotation"));
+      composerTitle = make("strong", "viz-note-composer-title");
+      composerContext = make("div", "viz-note-context");
+      composerArea = make("textarea");
+      composerArea.maxLength = 4000;
+      composerArea.spellcheck = false;
+      composerArea.placeholder = tr("說明要怎麼修改…", "说明要怎么修改…", "Describe what to change…");
+      composerArea.setAttribute("aria-label", tr("批註內容", "批注内容", "Note"));
+      const actions = make("div", "viz-note-actions");
+      composerDelete = make("button", "viz-note-delete", tr("刪除", "删除", "Delete"));
+      composerDelete.type = "button";
+      const spacer = make("span", "viz-note-spacer");
+      const cancel = make("button", null, tr("取消", "取消", "Cancel"));
+      cancel.type = "button";
+      cancel.onclick = closeComposer;
+      const saveButton = make("button", "primary", tr("儲存", "保存", "Save"));
+      saveButton.type = "submit";
+      actions.append(composerDelete, spacer, cancel, saveButton);
+      composer.append(composerTitle, composerContext, composerArea, actions);
+      composer.addEventListener("submit", event => {
+        event.preventDefault();
+        const note = composerArea.value.trim();
+        if (!note) { composerArea.focus(); return; }
+        if (editing) editing.note = note;
+        else if (pending) { pending.id = nextId(); pending.note = note; items.push(pending); }
+        else { closeComposer(); return; }
+        editing = null;
+        pending = null;
+        save();
+        renderMarkers();
+        renderPanel();
+        if (statusEl) statusEl.textContent = "";
+        closeComposer();
+      });
+      composerDelete.addEventListener("click", () => {
+        if (!editing) return;
+        const id = editing.id;
+        closeComposer();
+        removeItem(id);
+      });
+      document.body.append(composer);
+      return composer;
+    }
+    function closeComposer() {
+      if (!composer) return;
+      composer.hidden = true;
+      editing = null;
+      pending = null;
+      composer.style.left = composer.style.top = "";
+    }
+    function placeComposer(anchor) {
+      if (!composer) return;
+      if (window.innerWidth <= 560) { composer.style.left = composer.style.top = ""; return; }
+      const rect = composer.getBoundingClientRect();
+      const width = rect.width || 300, height = rect.height || 180;
+      const ax = anchor?.x ?? window.innerWidth / 2, ay = anchor?.y ?? 120;
+      let left = ax + 16;
+      if (left + width > window.innerWidth - 10) left = ax - width - 16;
+      left = Math.max(10, Math.min(window.innerWidth - width - 10, left));
+      let top = ay - 24;
+      top = Math.max(10, Math.min(window.innerHeight - height - 10, top));
+      composer.style.left = left + "px";
+      composer.style.top = top + "px";
+    }
+    function openEditor(existing, draftItem, anchor) {
+      ensureComposer();
+      editing = existing || null;
+      pending = existing ? null : draftItem;
+      composerTitle.textContent = editing ? tr("編輯批註", "编辑批注", "Edit annotation") : tr("新增批註", "新增批注", "Add annotation");
+      composerContext.textContent = describeAnnotation(editing || pending);
+      composerArea.value = editing ? editing.note : "";
+      composerDelete.hidden = !editing;
+      composer.hidden = false;
+      placeComposer(anchor);
+      requestAnimationFrame(() => composerArea.focus());
+    }
+    function updateHintBar() {
+      if (!listButton) return;
+      listButton.textContent = tr("清單", "清单", "List") + (items.length ? " " + items.length : "");
+    }
+    function createHintBar() {
+      hintBar = make("div", "viz-annot-bar");
+      hintBar.dataset.vizAnnotBar = "";
+      const text = make("span", "viz-annot-bar-text", tr("批註模式：點選元素或圖表點位，或拖曳框選區域", "批注模式：点选元素或图表点位，或拖拽框选区域", "Annotation mode: click an element or chart point, or drag to select an area"));
+      listButton = make("button", "viz-annot-bar-btn", tr("清單", "清单", "List"));
+      listButton.type = "button";
+      listButton.dataset.vizAnnotList = "";
+      listButton.onclick = () => togglePanel();
+      const done = make("button", "viz-annot-bar-btn primary", tr("完成", "完成", "Done"));
+      done.type = "button";
+      done.onclick = () => setActive(false);
+      hintBar.append(text, listButton, done);
+      document.body.append(hintBar);
+      updateHintBar();
+    }
+    function removeItem(id) {
+      items = items.filter(item => item.id !== id);
+      save();
+      renderMarkers();
+      renderPanel();
+    }
+    function renderPanel() {
+      if (button && countEl) {
+        countEl.textContent = String(items.length);
+        countEl.hidden = !items.length;
+        const name = tr("批註", "批注", "Annotations") + (items.length ? " (" + items.length + ")" : "");
+        button.setAttribute("aria-label", name);
+        button.title = name;
+      }
+      updateHintBar();
+      if (!panel || !listEl) return;
+      listEl.replaceChildren();
+      [exportBtn, downloadBtn, clearBtn].forEach(node => { if (node) node.disabled = !items.length; });
+      if (!items.length) {
+        listEl.append(make("li", "viz-note-empty", tr("尚無批註。點選頁面元素或拖曳框選區域開始。", "尚无批注。点选页面元素或拖拽框选区域开始。", "No annotations yet. Click an element or drag to select an area.")));
+        return;
+      }
+      items.forEach((item, index) => {
+        const li = make("li", "viz-note-item");
+        const head = make("div", "viz-note-item-head");
+        head.append(make("span", "viz-note-item-num", String(index + 1)),
+          make("span", "viz-note-item-target", item.kind === "box" ? (item.label || tr("框選區域", "框选区域", "Selected area")) : (item.label || tr("元素", "元素", "Element"))));
+        const text = make("p", "viz-note-item-text", item.note);
+        const actions = make("div", "viz-note-item-actions");
+        const edit = make("button", "viz-note-link", tr("編輯", "编辑", "Edit"));
+        edit.type = "button";
+        edit.onclick = event => openEditor(item, null, { x: event.clientX, y: event.clientY });
+        const del = make("button", "viz-note-link", tr("刪除", "删除", "Delete"));
+        del.type = "button";
+        del.onclick = () => { removeItem(item.id); if (statusEl) statusEl.textContent = ""; };
+        actions.append(edit, del);
+        li.append(head, text, actions);
+        listEl.append(li);
+      });
+    }
+    function setStatus(text) {
+      if (statusEl) statusEl.textContent = text || "";
+    }
+    function reportText() {
+      const file = (location.pathname.split("/").pop() || "").replace(/%20/g, " ");
+      const lines = ["# " + tr("批註", "批注", "Annotations") + " · " + (document.title || file || tr("頁面", "页面", "Page")), ""];
+      if (file) lines.push("- " + tr("頁面", "页面", "Page") + ": `" + file + "`", "");
+      items.forEach((item, index) => {
+        const name = item.label || (item.kind === "box" ? tr("框選區域", "框选区域", "Selected area") : tr("元素", "元素", "Element"));
+        const locator = item.kind === "box"
+          ? tr("座標", "坐标", "Position") + " " + Math.round(item.rect.x) + ", " + Math.round(item.rect.y) + " · " + Math.round(item.rect.w) + "×" + Math.round(item.rect.h)
+          : "`" + item.selector + "`" + (item.surface === "chart" ? " · x " + Math.round(item.fx * 100) + "% · y " + Math.round(item.fy * 100) + "%" : "");
+        lines.push((index + 1) + ". **" + name + "** — " + locator);
+        for (const line of String(item.note).split(/\r?\n/)) lines.push("   " + line);
+        lines.push("");
+      });
+      return lines.join("\n").trimEnd() + "\n";
+    }
+    function exportAnnotations() {
+      if (!items.length) return;
+      draft(reportText(), { title: tr("匯出批註", "导出批注", "Export annotations") });
+    }
+    function downloadJSON() {
+      if (!items.length) return;
+      const payload = {
+        version: 1,
+        page: { title: document.title, file: (location.pathname.split("/").pop() || "").replace(/%20/g, " ") },
+        exportedAt: new Date().toISOString(),
+        annotations: items.map(item => ({ ...item })),
+      };
+      const base = (document.title || "annotations").replace(/[\\/:*?"<>|]+/g, "-").trim().slice(0, 48) || "annotations";
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = base + ".annotations.json";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatus(tr("已下載 JSON。", "已下载 JSON。", "JSON downloaded."));
+    }
+    const importJSON = async file => {
+      try {
+        const next = normalize(JSON.parse(await file.text()));
+        if (!next.length) throw Error(tr("沒有可匯入的批註", "没有可导入的批注", "No annotations to import"));
+        if (items.length && !confirm(tr("匯入會取代目前的批註，要繼續嗎？", "导入会取代目前的批注，要继续吗？", "Importing will replace the current annotations. Continue?"))) return;
+        items = next;
+        upgradeItems();
+        save();
+        renderMarkers();
+        renderPanel();
+        setStatus(tr("已匯入", "已导入", "Imported") + " " + items.length + tr(" 則批註", " 则批注", ""));
+      } catch (error) {
+        setStatus(tr("匯入失敗：", "导入失败：", "Import failed: ") + (error?.message || error));
+      } finally {
+        if (fileInput) fileInput.value = "";
+      }
+    };
+    function ensurePanel() {
+      if (panel) return panel;
+      panel = make("aside", "viz-note-panel");
+      panel.dataset.vizNotePanel = "";
+      panel.hidden = true;
+      panel.setAttribute("aria-label", tr("批註", "批注", "Annotations"));
+      const head = make("div", "viz-note-head");
+      const title = make("h2", null, tr("批註", "批注", "Annotations"));
+      const close = make("button", "viz-note-close");
+      close.type = "button";
+      close.setAttribute("aria-label", tr("收起清單", "收起清单", "Hide list"));
+      close.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+      close.addEventListener("click", () => togglePanel(false));
+      head.append(title, close);
+      const hint = make("p", "viz-note-hint", tr("點選頁面元素或拖曳框選區域可新增批註；收起清單不影響批註模式。", "点选页面元素或拖拽框选区域可新增批注；收起清单不影响批注模式。", "Click an element or drag to select an area to add a note. Hiding the list keeps annotation mode active."));
+      listEl = make("ol", "viz-note-list");
+      statusEl = make("div", "viz-note-status");
+      statusEl.setAttribute("role", "status");
+      const foot = make("div", "viz-note-foot");
+      const addButton = (label, cls, handler) => {
+        const node = make("button", cls, label);
+        node.type = "button";
+        node.addEventListener("click", handler);
+        foot.append(node);
+        return node;
+      };
+      exportBtn = addButton(tr("匯出批註", "导出批注", "Export"), "viz-note-btn primary", exportAnnotations);
+      downloadBtn = addButton(tr("下載 JSON", "下载 JSON", "Download JSON"), "viz-note-btn", downloadJSON);
+      const importBtn = addButton(tr("匯入 JSON", "导入 JSON", "Import JSON"), "viz-note-btn", () => fileInput?.click());
+      clearBtn = addButton(tr("清除全部", "清除全部", "Clear all"), "viz-note-btn danger", () => {
+        if (!items.length) return;
+        if (!confirm(tr("清除全部批註？", "清除全部批注？", "Clear all annotations?"))) return;
+        items = [];
+        save();
+        renderMarkers();
+        renderPanel();
+        setStatus("");
+      });
+      fileInput = make("input");
+      fileInput.type = "file";
+      fileInput.accept = "application/json,.json";
+      fileInput.hidden = true;
+      fileInput.dataset.vizNoteImport = "";
+      fileInput.addEventListener("change", () => { const file = fileInput.files?.[0]; if (file) importJSON(file); });
+      panel.append(head, hint, listEl, statusEl, foot, fileInput);
+      document.body.append(panel);
+      return panel;
+    }
+    function togglePanel(force) {
+      ensurePanel();
+      const open = force === undefined ? panel.hidden : !!force;
+      panel.hidden = !open;
+      if (open) renderPanel();
+    }
+    function setActive(next) {
+      if (active === next) return;
+      active = next;
+      document.body.classList.toggle("viz-annotating", active);
+      if (button) button.setAttribute("aria-pressed", String(active));
+      if (active) {
+        if (!overlay) createOverlay();
+        if (!hintBar) createHintBar();
+        renderPanel();
+        renderMarkers();
+        setStatus("");
+      } else {
+        closeComposer();
+        closeOverlay();
+        if (panel) panel.hidden = true;
+        renderMarkers();
+      }
+    }
+    // toolbar button
+    let bar = document.querySelector(".viz-theme-bar");
+    if (!bar) {
+      bar = make("div", "viz-theme-bar");
+      bar.dataset.vizThemeBar = "";
+      document.body.prepend(bar);
+    }
+    if (!document.querySelector("[data-viz-annotate-toggle]")) {
+      button = make("button", "viz-annot-toggle");
+      button.type = "button";
+      button.dataset.vizAnnotateToggle = "";
+      button.setAttribute("aria-pressed", "false");
+      button.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg><span></span><span class="viz-annot-count" hidden></span>';
+      button.querySelector("span").textContent = tr("批註", "批注", "Annotate");
+      countEl = button.querySelector(".viz-annot-count");
+      button.addEventListener("click", () => setActive(!active));
+      bar.prepend(button);
+      const name = tr("批註", "批注", "Annotations");
+      button.setAttribute("aria-label", name);
+      button.title = name;
+    }
+    observer = new MutationObserver(mutations => {
+      if (!active && !items.length) return;
+      if (mutations.some(m => !(m.target instanceof Element && m.target.closest(".viz-note-layer,.viz-note-panel,.viz-theme-bar,.viz-note-composer,.viz-annot-bar,dialog")))) scheduleRender();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    items = load();
+    upgradeItems();
+    renderPanel();
+    renderMarkers();
+    window.addEventListener("resize", scheduleRender);
+    window.addEventListener("load", scheduleRender);
+    if (document.fonts?.ready) document.fonts.ready.then(() => scheduleRender());
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        if (document.querySelector("dialog[open]")) return;
+        if (composer && !composer.hidden) { event.preventDefault(); closeComposer(); return; }
+        if (active) setActive(false);
+      } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && composer && !composer.hidden) {
+        event.preventDefault();
+        if (composer.requestSubmit) composer.requestSubmit();
+        else composer.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+      }
+    });
+  }
+
   // ---------------------------------------------------------------- boot
   const boot = () => {
+    mountThemeToggle();
+    initAnnotations();
     initTabs();
     for (const root of document.querySelectorAll(variantSelector)) initCarousel(root);
     scanIcons();

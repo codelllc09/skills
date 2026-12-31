@@ -34,14 +34,13 @@
 
   function plot(spec, target, options) {
     const host = frame(spec, target);
-    const theme = matchMedia("(prefers-color-scheme: dark)");
     let width;
     const observer = new ResizeObserver(() => {
       if (width !== host.clientWidth) draw();
     });
     function dispose() {
       observer.disconnect();
-      theme.removeEventListener("change", draw);
+      document.removeEventListener("viz-theme-change", draw);
     }
     function draw() {
       if (!host.isConnected) return dispose();
@@ -70,7 +69,7 @@
     }
     draw();
     observer.observe(host);
-    theme.addEventListener("change", draw);
+    document.addEventListener("viz-theme-change", draw);
     return {dispose, element:host, resize:draw};
   }
   api.plot = ({title, takeaway, note, ...options}, target) =>

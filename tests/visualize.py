@@ -625,11 +625,11 @@ class Charts(unittest.TestCase):
         <script>UI.live(()=>UI.id("value").textContent = UI.id("r").valueAsNumber * 4)</script>"""
         for w, theme in ((320, "dark"), (980, "light")):
             p = self.app(form, w, theme)
-            values = lambda: p.locator("span,output,b").all_text_contents()
+            values = lambda: p.locator("form span,form output,form b").all_text_contents()
             self.assertEqual(values(), ["2.00","2","8"])
             p.locator("#r").press("ArrowRight")
             self.assertEqual(values(), ["2.10","2.1","8.4"])
-            p.locator("button").click()
+            p.locator("form button").click()
             p.wait_for_function("document.querySelector('output').textContent === '2'")
             self.assertEqual(values(), ["2.00","2","8"])
             self.assertEqual(p.evaluate("""() => {
@@ -637,7 +637,7 @@ class Charts(unittest.TestCase):
                 return b.offsetTop>=a.offsetTop+a.offsetHeight;
             }"""), w == 320)
             if w == 320:
-                self.assertGreaterEqual(p.locator("button").bounding_box()["height"],44)
+                self.assertGreaterEqual(p.locator("form button").bounding_box()["height"],44)
 
     def test_touch_mark_and_button_geometry(self):
         pg = self.app("""<style>.mark{position:absolute;height:34px;padding:0;left:10px;width:115px}
@@ -716,6 +716,153 @@ class Charts(unittest.TestCase):
             draw("label,n\nAn exceptionally long category,1\nAnother unusually long category,5", "line")
             pg = draw("group,n\nA,0\nA,10\nB,5\nB,15", "box")
             self.assertTrue(pg.locator("svg rect").count())
+
+    def test_annotations_click_box_edit_persist_export_import(self):
+        import json, render
+        fragment = (
+            '<h1>Annotated demo</h1><p>Adjustable layout</p>'
+            '<button id="go" type="button">Apply</button>'
+            '<div id="chart" style="height:220px"></div>'
+            '<script>Viz.line({title:"Annotated demo",labels:["2025-01-01","2025-01-02","2025-01-03"],'
+            'series:[{name:"n",data:[1,3,2]}]},"#chart")</script>'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "annot.html"
+            path.write_text(render.render(fragment, "Annotated demo", "en"), encoding="utf-8")
+            page = self.browser.new_page(viewport=dict(width=800, height=760), accept_downloads=True,
+                                         reduced_motion="reduce", color_scheme="light")
+            self.addCleanup(page.context.close)
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.add_init_script("""Object.defineProperty(navigator,'clipboard',{value:{
+              writeText: async text=>{window.testCopied=text}
+            }})""")
+            page.goto(path.as_uri())
+            toggle = page.locator("[data-viz-annotate-toggle]")
+            self.assertEqual(toggle.get_attribute("aria-label"), "Annotations")
+            toggle.click()
+            self.assertEqual(toggle.get_attribute("aria-pressed"), "true")
+            self.assertEqual(page.locator(".viz-annot-overlay").count(), 1)
+            self.assertFalse(page.locator(".viz-note-panel").is_visible())
+            self.assertTrue(page.locator(".viz-annot-bar").is_visible())
+            page.mouse.move(120, 60)
+            self.assertTrue(page.locator(".viz-annot-hover").is_visible())
+            box = page.locator("#go").bounding_box()
+            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            self.assertEqual(page.locator(".viz-note-composer").is_visible(), True)
+            self.assertIn("Button", page.locator(".viz-note-context").inner_text())
+            self.assertIn("Apply", page.locator(".viz-note-context").inner_text())
+            page.locator(".viz-note-composer textarea").fill("Make this button primary.")
+            page.locator(".viz-note-composer button[type=submit]").click()
+            self.assertEqual(page.locator(".viz-note-pin").count(), 1)
+            self.assertEqual(page.locator("[data-viz-annot-list]").inner_text(), "List 1")
+            self.assertFalse(page.locator(".viz-note-panel").is_visible())
+            page.mouse.move(150, 500)
+            page.mouse.down()
+            page.mouse.move(320, 560, steps=5)
+            page.mouse.up()
+            self.assertIn("Selected area", page.locator(".viz-note-context").inner_text())
+            page.locator(".viz-note-composer textarea").fill("Reduce this empty area.")
+            page.locator(".viz-note-composer button[type=submit]").click()
+            self.assertEqual(page.locator(".viz-note-pin").count(), 2)
+            self.assertEqual(page.locator(".viz-note-box").count(), 1)
+            page.locator(".viz-note-pin").first.click()
+            self.assertEqual(page.locator(".viz-note-composer textarea").input_value(), "Make this button primary.")
+            page.locator(".viz-note-composer textarea").fill("Make this button primary and larger.")
+            page.locator(".viz-note-composer button[type=submit]").click()
+            page.locator("[data-viz-annot-list]").click()
+            self.assertTrue(page.locator(".viz-note-panel").is_visible())
+            self.assertIn("Make this button primary and larger.", page.locator(".viz-note-item").first.inner_text())
+            page.locator(".viz-note-item").nth(1).get_by_role("button", name="Delete").click()
+            self.assertEqual(page.locator(".viz-note-pin").count(), 1)
+            self.assertEqual(page.locator(".viz-note-box").count(), 0)
+            page.get_by_role("button", name="Export").click()
+            report = page.locator("dialog.viz-draft textarea").input_value()
+            self.assertIn("Annotated demo", report)
+            self.assertIn("Make this button primary and larger.", report)
+            self.assertIn("#go", report)
+            page.locator("dialog.viz-draft textarea").fill(report + "\nExtra instruction")
+            page.locator("dialog.viz-draft .btn-primary").click()
+            self.assertIn("Extra instruction", page.evaluate("window.testCopied"))
+            page.keyboard.press("Escape")
+            page.wait_for_function("!document.querySelector('dialog.viz-draft')")
+            with page.expect_download() as download:
+                page.get_by_role("button", name="Download JSON").click()
+            downloaded = Path(download.value.path())
+            payload = json.loads(downloaded.read_text())
+            self.assertEqual(len(payload["annotations"]), 1)
+            self.assertEqual(payload["annotations"][0]["kind"], "element")
+            self.assertIn("Make this button primary and larger.", payload["annotations"][0]["note"])
+            page.get_by_role("button", name="Clear all").click()
+            self.assertEqual(page.locator(".viz-note-pin").count(), 0)
+            page.locator("input[data-viz-note-import]").set_input_files(str(downloaded))
+            page.wait_for_function("document.querySelectorAll('.viz-note-pin').length === 1")
+            self.assertIn("Imported 1", page.locator(".viz-note-status").inner_text())
+            self.assertIn("Make this button primary and larger.", page.locator(".viz-note-item").first.inner_text())
+            page.keyboard.press("Escape")
+            self.assertFalse(page.locator(".viz-note-panel").is_visible())
+            self.assertEqual(page.locator(".viz-annot-overlay").count(), 0)
+            self.assertEqual(toggle.get_attribute("aria-pressed"), "false")
+            page.reload()
+            page.wait_for_selector(".viz-note-pin")
+            self.assertEqual(page.locator(".viz-note-pin").count(), 1)
+            self.assertEqual(page.locator(".viz-annot-count").inner_text(), "1")
+            page.locator(".viz-note-pin").first.click()
+            self.assertTrue(page.locator(".viz-note-composer").is_visible())
+            self.assertEqual(toggle.get_attribute("aria-pressed"), "false")
+            page.keyboard.press("Escape")
+            self.assertFalse(page.locator(".viz-note-composer").is_visible())
+            self.assertEqual(errors, [])
+
+    def test_annotation_label_targets_form_control(self):
+        import render
+        fragment = ('<form class="panel"><label id="filter"><span>Region</span>'
+                    '<select><option>All places</option><option>North</option></select></label></form>')
+        page = self.open_page(render.render(fragment, "Filter", "en"), "filter", width=360)
+        page.locator("[data-viz-annotate-toggle]").tap()
+        box = page.locator("#filter span").bounding_box()
+        page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        context = page.locator(".viz-note-context").inner_text()
+        self.assertIn("Field", context)
+        self.assertIn("Region", context)
+        self.assertNotIn("All places", context)
+        page.locator(".viz-note-composer textarea").fill("Make this multi-select")
+        page.locator(".viz-note-composer button[type=submit]").tap()
+        page.locator("[data-viz-annot-list]").tap()
+        page.get_by_role("button", name="Export").tap()
+        report = page.locator("dialog.viz-draft textarea").input_value()
+        self.assertIn("Region", report)
+        self.assertIn("> select", report)
+        self.assertNotIn("All places", report)
+
+    def test_line_date_picker_steps_and_snaps(self):
+        cfg = {"title": "Daily", "labels": ["2025-01-01", "2025-01-03", "2025-01-06"],
+               "series": [{"name": "n", "data": [1, 5, 3]}]}
+        page = self.render("line", cfg, width=360)
+        self.assertEqual(page.locator(".vf-line-info select").count(), 0)
+        field = page.locator("input.vf-line-date")
+        self.assertEqual(field.get_attribute("min"), "2025-01-01")
+        self.assertEqual(field.get_attribute("max"), "2025-01-06")
+        self.assertEqual(field.input_value(), "2025-01-06")
+        steps = page.locator(".vf-date-step")
+        self.assertTrue(steps.nth(1).is_disabled())
+        self.assertIn("3", page.locator(".vf-line-info dd").first.inner_text())
+        steps.nth(0).tap()
+        self.assertEqual(field.input_value(), "2025-01-03")
+        self.assertIn("5", page.locator(".vf-line-info dd").first.inner_text())
+        self.assertFalse(steps.nth(1).is_disabled())
+        steps.nth(0).tap()
+        self.assertEqual(field.input_value(), "2025-01-01")
+        self.assertTrue(steps.nth(0).is_disabled())
+        page.evaluate("""()=>{
+          const el=document.querySelector('.vf-line-date')
+          el.value='2025-01-05';el.dispatchEvent(new Event('change',{bubbles:true}))
+        }""")
+        self.assertEqual(field.input_value(), "2025-01-06")
+        self.assertIn("3", page.locator(".vf-line-info dd").first.inner_text())
+        categorical = self.render("line", {"labels": ["Alpha", "Beta"], "series": [{"name": "n", "data": [1, 2]}]})
+        self.assertEqual(categorical.locator(".vf-line-info select").count(), 1)
 
     def test_change_and_pooled_rates_across_widths(self):
         import render
@@ -876,6 +1023,74 @@ class Charts(unittest.TestCase):
         pg.emulate_media(color_scheme="dark")
         pg.wait_for_function("old=>" + option + "!==old", arg=old)
         self.assertEqual(pg.evaluate(option), pg.evaluate("VizCharts.tokens().card"))
+        pg.locator("[data-viz-theme-toggle]").click()
+        pg.wait_for_function("document.documentElement.dataset.vizTheme === 'light' && " + option + " === VizCharts.tokens().card")
+        self.assertEqual(pg.locator("[data-viz-theme-toggle]").get_attribute("aria-label"), "切换至黑暗主题")
+        self.assertEqual(pg.evaluate(option), pg.evaluate("VizCharts.tokens().card"))
+
+    def test_manual_theme_toggle_redraws_echarts(self):
+        import render
+        html = render.render(
+            '<div id="chart" style="height:280px" role="img" aria-label="Demo"></div>'
+            '<script>VizCharts.mount(document.getElementById("chart"),'
+            '{xAxis:{type:"category",data:["A","B"]},yAxis:{type:"value"},'
+            'series:[{type:"bar",data:[1,2]}]}).then(chart=>window.chart=chart)</script>',
+            "Theme", "en")
+        page = self.open_page(html, "theme", width=800, theme="light")
+        page.wait_for_function("window.chart")
+        self.assertEqual(page.evaluate("VizTheme.theme"), "light")
+        self.assertEqual(page.evaluate("VizTheme.preference"), "auto")
+        self.assertIsNone(page.evaluate("document.documentElement.dataset.vizTheme || null"))
+        toggle = page.locator("[data-viz-theme-toggle]")
+        self.assertEqual(toggle.get_attribute("aria-label"), "Switch to dark theme")
+        axis_color = "window.chart.instance.getOption().xAxis[0].axisLabel.color"
+        before = page.evaluate(axis_color)
+        toggle.click()
+        page.wait_for_function("document.documentElement.dataset.vizTheme === 'dark'")
+        self.assertEqual(page.evaluate("VizTheme.theme"), "dark")
+        self.assertEqual(page.evaluate("VizTheme.preference"), "dark")
+        self.assertEqual(toggle.get_attribute("aria-label"), "Switch to light theme")
+        after = page.evaluate(axis_color)
+        self.assertNotEqual(before, after)
+        self.assertEqual(after, page.evaluate("VizCharts.tokens().muted"))
+        toggle.click()
+        self.assertEqual(page.evaluate("VizTheme.theme"), "light")
+        self.assertEqual(page.evaluate("VizTheme.preference"), "light")
+        self.assertEqual(page.evaluate(axis_color), before)
+        page.evaluate("window.__themeEvents=[];document.addEventListener('viz-theme-change',e=>window.__themeEvents.push(e.detail))")
+        page.evaluate("VizTheme.set('dark')")
+        self.assertEqual(page.evaluate("window.__themeEvents.at(-1)"), {"theme": "dark", "preference": "dark"})
+        page.evaluate("VizTheme.set('auto')")
+        self.assertEqual(page.evaluate("VizTheme.preference"), "auto")
+        self.assertEqual(page.evaluate("VizTheme.theme"), "light")
+        self.assertIsNone(page.evaluate("document.documentElement.dataset.vizTheme || null"))
+        self.assertEqual(page.evaluate("window.__themeEvents.at(-1)"), {"theme": "light", "preference": "auto"})
+        with self.assertRaises(Exception):
+            page.evaluate("VizTheme.set('sepia')")
+
+    def test_theme_preference_persists_across_reload(self):
+        import render
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "theme.html"
+            path.write_text(render.render("<h1>Theme</h1><p>Persist the choice.</p>", "Theme", "en"), encoding="utf-8")
+            page = self.browser.new_page(viewport=dict(width=800, height=720), color_scheme="light",
+                                         reduced_motion="reduce", service_workers="block")
+            self.addCleanup(page.context.close)
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(path.as_uri())
+            page.locator("[data-viz-theme-toggle]").click()
+            page.wait_for_function("document.documentElement.dataset.vizTheme === 'dark'")
+            page.reload()
+            self.assertEqual(page.evaluate("VizTheme.theme"), "dark")
+            self.assertEqual(page.evaluate("VizTheme.preference"), "dark")
+            self.assertEqual(page.evaluate("document.documentElement.dataset.vizTheme"), "dark")
+            self.assertEqual(page.evaluate("localStorage.getItem('visualize:theme')"), "dark")
+            page.evaluate("VizTheme.set('auto')")
+            page.reload()
+            self.assertEqual(page.evaluate("VizTheme.theme"), "light")
+            self.assertEqual(page.evaluate("VizTheme.preference"), "auto")
+            self.assertEqual(errors, [])
 
     def test_graph_focus_feedback_and_restore(self):
         from check_page import PROBE
@@ -1299,7 +1514,7 @@ class Charts(unittest.TestCase):
         full=self.render("process",{"input":49,"stages":[["Drop",1],["Next",.5]],"switches":False},800,"dark")
         self.assertEqual(full.locator(".vp-loss strong").all_text_contents(),["49","0"])
         self.assertEqual(full.locator(".vp-summary dd").all_text_contents(),["0","0%","49"])
-        self.assertFalse(full.locator("button,input").count())
+        self.assertFalse(full.locator(".vf button,.vf input").count())
 
     def test_compare_multiway_tie_and_tariffs(self):
         page=self.render("compare",{"range":[0,10,2],"focus":4,"better":"lower","prefix":"€",
@@ -1357,7 +1572,7 @@ class Charts(unittest.TestCase):
                     return Math.round(360+Math.atan2(x,-y)*180/Math.PI)%360;
                 })""")
                 self.assertEqual(actual,expected)
-            hits=page.locator("svg").evaluate_all("""els=>els.filter(e=>{
+            hits=page.locator(".vf svg").evaluate_all("""els=>els.filter(e=>{
                 const tip=e.querySelector('.vp-minute'),x=tip.x2.baseVal.value,y=tip.y2.baseVal.value;
                 return [...e.querySelectorAll('text')].some(el=>{
                     const b=el.getBBox();return b.x<=x&&x<=b.x+b.width&&b.y<=y&&y<=b.y+b.height

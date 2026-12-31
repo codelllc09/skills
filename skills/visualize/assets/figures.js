@@ -1491,12 +1491,55 @@
     const {title,labels,series,unit='',target,extra}=cfg;
     const {root,out}=frame(cfg,host), n=labels.length;
     if(!n||!series.length||series.some(s=>s.data.length!==n||s.data.some(v=>v!=null&&!finite(v))))throw Error('line: labels and data lengths must match');
-    const info=$('div','vf-line-info'), menu=$('label'), select=$('select','form-select');
-    menu.append($('span','',typeof cfg.axis==='string'?cfg.axis:tr('選擇','选择','Select')));
-    labels.forEach((s,i)=>select.add(new Option(s,i)));
-    menu.append(select);info.append(menu);
-    if(n===1)select.disabled=true;
-    select.dataset.vizProbe='line';
+    let index=Math.max(0,Math.min(n-1,Number.isInteger(cfg.index)?cfg.index:n-1));
+    const validISO=s=>{
+      const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));
+      if(!m)return false;
+      return new Date(Date.UTC(+m[1],+m[2]-1,+m[3])).toISOString().slice(0,10)===s;
+    };
+    const dates=n>1&&labels.every((s,i)=>validISO(s)&&(!i||String(labels[i-1])<=String(s)));
+    const axisName=typeof cfg.axis==='string'?cfg.axis:tr('選擇','选择','Select');
+    const info=$('div','vf-line-info');
+    let menu,select=null,dateInput=null,prevDay=null,nextDay=null;
+    if(dates){
+      menu=$('div','vf-line-pick');
+      menu.append($('span','vf-line-axis',axisName));
+      const row=$('div','vf-date-control');
+      const step=(dir,label,path)=>{
+        const b=$('button','vf-date-step');
+        b.type='button';b.setAttribute('aria-label',label);b.title=label;
+        b.innerHTML='<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="'+path+'" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        b.onclick=()=>choose(index+dir);row.append(b);return b;
+      };
+      prevDay=step(-1,tr('前一天','前一天','Previous day'),'M10 3.5 5.5 8l4.5 4.5');
+      dateInput=$('input','form-control vf-line-date');
+      dateInput.type='date';dateInput.min=labels[0];dateInput.max=labels[n-1];dateInput.value=labels[index];
+      dateInput.setAttribute('aria-label',axisName);dateInput.dataset.vizProbe='line';
+      dateInput.onchange=()=>{
+        const value=dateInput.value;
+        if(!validISO(value)){dateInput.value=labels[index];return;}
+        const target=Date.parse(value+'T00:00:00Z');
+        let best=0,bestDiff=Infinity;
+        for(let i=0;i<n;i++){
+          const diff=Math.abs(Date.parse(labels[i]+'T00:00:00Z')-target);
+          if(diff<bestDiff){bestDiff=diff;best=i;}
+        }
+        dateInput.value=labels[best];
+        choose(best);
+      };
+      row.append(dateInput);
+      nextDay=step(1,tr('後一天','后一天','Next day'),'M6 3.5 10.5 8 6 12.5');
+      menu.append(row);
+    }else{
+      menu=$('label');
+      select=$('select','form-select');
+      menu.append($('span','',axisName));
+      labels.forEach((s,i)=>select.add(new Option(s,i)));
+      menu.append(select);
+      if(n===1)select.disabled=true;
+      select.dataset.vizProbe='line';
+    }
+    info.append(menu);
     const single=series.length===1,show=cfg.showValues??(single&&n<=8);
     const flat=[];
     if(cfg.flat){
@@ -1524,11 +1567,12 @@
       const targetKey=$('div','vf-note vf-target',label);
       out.append(targetKey);
     }
-    let index=Math.max(0,Math.min(n-1,Number.isInteger(cfg.index)?cfg.index:n-1));
     const all=series.flatMap(s=>s.data).filter(finite);
     if(finite(target))all.push(target);
     if(!all.length||series.every(s=>s.data.every(v=>v==null))){
-      chart.textContent=noData;select.disabled=true;
+      chart.textContent=noData;
+      if(select)select.disabled=true;
+      if(dateInput){dateInput.disabled=true;prevDay.disabled=nextDay.disabled=true;}
       info.append(values(series.map((s,i)=>[s.name,noData,i])));
       return {root,dispose:()=>{}};
     }
@@ -1537,7 +1581,12 @@
     if(domain.length!==2||domain[0]>lo||domain[1]<hi)throw Error('line: y must include all measurements and the target');
     if(cfg.difference&&series.length<2)throw Error('line: difference requires at least two series');
     function draw(w=chart.clientWidth){
-      select.selectedIndex=index;
+      if(select)select.selectedIndex=index;
+      if(dateInput){
+        if(dateInput.value!==labels[index])dateInput.value=labels[index];
+        prevDay.disabled=index<=0;
+        nextDay.disabled=index>=n-1;
+      }
       const current=series.map(s=>s.data[index]);
       const rows=series.map((s,i)=>[s.name,finite(current[i])?num(current[i],cfg.digits??6)+unit:noData,i,s.color,s.dash??(i===1)]);
       if(cfg.difference){
@@ -1581,7 +1630,7 @@
     function choose(i){
       if(Number.isInteger(i)&&i>=0&&i<n&&i!==index){index=i;draw();cfg.onSelect?.(i,series.map(s=>s.data[i]))}
     }
-    select.onchange=()=>choose(select.selectedIndex);
+    if(select)select.onchange=()=>choose(select.selectedIndex);
     const point=e=>{
       const p=chart.firstElementChild;
       if(p?.xAt)choose(Math.max(0,Math.min(n-1,Math.round(p.xAt(e.clientX,e.clientY)))));
@@ -4888,9 +4937,8 @@
       });
     };
     refreshContrast();
-    const theme=matchMedia('(prefers-color-scheme: dark)');
-    const colorChange=()=>{if(root.isConnected)refreshContrast();else theme.removeEventListener('change',colorChange)};
-    theme.addEventListener('change',colorChange);
+    const colorChange=()=>{if(root.isConnected)refreshContrast();else document.removeEventListener('viz-theme-change',colorChange)};
+    document.addEventListener('viz-theme-change',colorChange);
     const updateDetail=()=>{
       const now=get(n).data[focus],c=rc(focus).join(', ');
       cells.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===focus)));
@@ -4928,7 +4976,7 @@
       labels.forEach((l,i)=>l.textContent=counts[i]);
       map.focus(focus);updateDetail();
     }
-    update();return {root,dispose:()=>{map.dispose();theme.removeEventListener('change',colorChange)}};
+    update();return {root,dispose:()=>{map.dispose();document.removeEventListener('viz-theme-change',colorChange)}};
   }
   // end field
 

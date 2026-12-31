@@ -127,6 +127,14 @@ _PROBE = """async () => {
       choose(old===0?select.options.length-1:0);
       await wait();report(select.dataset.vizProbe,before,select.selectedOptions?.[0]?.text||'');choose(old);await wait();
     }
+    const datePicker=fig.querySelector('input[type="date"][data-viz-probe="line"]:enabled');
+    if(datePicker?.min&&datePicker?.max&&datePicker.min!==datePicker.max){
+      const old=datePicker.value,before=out.innerHTML;
+      const choose=v=>{datePicker.value=v;datePicker.dispatchEvent(new Event('change',{bubbles:true}))};
+      choose(old===datePicker.min?datePicker.max:datePicker.min);
+      await wait();report('line',before,datePicker.value);
+      choose(old);await wait();
+    }
     const sliders=[...fig.querySelectorAll('input[data-viz-probe="range"]:enabled')];
     const motion=sliders.find(e=>e.dataset.vizMotion);
     for(const input of new Set([...sliders.slice(0,2),...(motion?[motion]:[])])){
@@ -731,7 +739,8 @@ METRICS = """() => {
     if(partial.length===3)break;
   }
   const content=all('table,.vf-out,.viz-widget-surface,.viz-calendar-surface,figure,img,[role=img],dialog,form');
-  const elements=all('button,select,input,textarea,[role=button]');
+  const elements=all('button,select,input,textarea,[role=button]')
+    .filter(e=>!e.matches('[data-viz-theme-toggle],[data-viz-annotate-toggle]'));
   const selectable=elements.filter(e=>!e.matches(':disabled,[aria-disabled="true"]'));
   // Touch hit areas can overlap without increasing scrollWidth. Ignore
   // shared borders, hidden variants and nested controls.
@@ -820,6 +829,34 @@ METRICS = """() => {
 }"""
 
 PROBE = _PROBE.replace("MEASURE_PAGE", METRICS)
+
+THEME_PROBE = """async () => {
+  const btn = document.querySelector('[data-viz-theme-toggle]');
+  if (!btn) return [];
+  const root = document.documentElement;
+  const wait = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const sample = document.createElement('span');
+  sample.setAttribute('aria-hidden', 'true');
+  sample.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;color:var(--background)';
+  document.body.append(sample);
+  const read = () => ({
+    theme: root.dataset.vizTheme || '',
+    label: btn.getAttribute('aria-label') || '',
+    color: getComputedStyle(sample).color,
+    scheme: getComputedStyle(root).colorScheme,
+  });
+  const before = read();
+  btn.click(); await wait();
+  const after = read();
+  btn.click(); await wait();
+  const back = read();
+  sample.remove();
+  const ok = (after.theme === 'light' || after.theme === 'dark') &&
+    after.scheme === after.theme && after.color !== before.color &&
+    after.label !== before.label && back.color === before.color && back.label === before.label;
+  return [{type: 'theme', changed: ok, failure: !ok,
+    summary: [before.label, after.label, 'restore'].join(' → ')}];
+}"""
 
 
 def needs_review(key, values):
@@ -1037,7 +1074,8 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False, png=Fal
                     resize(360)
                     failures.extend(f"touch resize: {msg}" for msg in errors[prior:])
                 built_in = page.locator(".vf, .viz-compare, viz-waterfall, viz-calendar, viz-flame-chart, viz-stack-trace, dash-table").count()
-                if not errors and width in (800, 360) and (test is not None or built_in):
+                has_toggle = page.locator("[data-viz-theme-toggle]").count()
+                if not errors and width in (800, 360) and (test is not None or built_in or has_toggle):
                     prior=len(errors)
                     if test is not None:
                         try:
@@ -1047,6 +1085,8 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False, png=Fal
                         except PlaywrightError as exc:
                             failures.append(f"{label} test: {str(exc)[:300]}")
                     probes=page.evaluate(PROBE) if built_in else []
+                    if has_toggle:
+                        probes += page.evaluate(THEME_PROBE)
                     for probe in probes:
                         if probe.get('advice'):
                             if width==800 or probe.get('view'):
