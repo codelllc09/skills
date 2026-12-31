@@ -1,5 +1,5 @@
 // 取自 mattpocock/skills scripts/check-frontmatter.mjs（MIT）
-// Parses every SKILL.md's frontmatter with `yaml`, the parser the `skills`
+// Parses SKILL.md frontmatter with `yaml`, the parser the `skills`
 // installer uses, so a skill that would be skipped on install fails here first.
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -19,7 +19,8 @@ function* skillFiles(dir) {
 
 const failures = [];
 
-for (const file of skillFiles(join(root, "skills"))) {
+const files = process.argv.slice(2);
+for (const file of files.length ? files : skillFiles(join(root, "skills"))) {
   const where = relative(root, file);
   const match = readFileSync(file, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) {
@@ -46,4 +47,4 @@ if (failures.length > 0) {
   );
   process.exit(1);
 }
-console.log("All SKILL.md frontmatter parses.");
+console.log(files.length ? `Frontmatter OK: ${files.join(", ")}` : "All SKILL.md frontmatter parses.");
