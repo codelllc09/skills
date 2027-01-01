@@ -1030,7 +1030,9 @@ def minify_css(text: str) -> str:
             i += 1
             continue
         if space:
-            if out and out[-1] not in "{,;:" and c not in "},;:":
+            # A space before a pseudo-class can be the descendant combinator.
+            # In particular, ".table :is(th,td)" must not become ".table:is(th,td)".
+            if out and out[-1] not in "{,;:" and c not in "},;":
                 out.append(" ")
             space = False
         out.append(c)
@@ -1292,7 +1294,7 @@ def render(source: str, title: str, lang: str | None = None) -> str:
                 css += "\n" + minify_css((ASSETS / f"{name}.css").read_text(encoding="utf-8"))
         if dynamic or not used or not used.issubset(FIGURE_PURE_HELPERS) or modules:
             figure_css = (ASSETS / "figures.css").read_text(encoding="utf-8")
-            if not dynamic and used - FIGURE_PURE_HELPERS == {"line"}:
+            if not dynamic and (used - FIGURE_PURE_HELPERS) <= {"line", "lineMarker"}:
                 figure_css = select_features(figure_css, set())
             css += "\n" + minify_css(figure_css)
         bundle = _figure_bundle(figures, used, dynamic, modules)

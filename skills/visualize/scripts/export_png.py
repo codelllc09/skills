@@ -31,8 +31,17 @@ def capture_page(page, args, errors):
 
 
 def page_png(page, width, scale, errors):
-    """Capture a settled page without resizing or opening a second browser."""
-    page.add_style_tag(content="[data-viz-theme-bar],[data-viz-note-layer],[data-viz-note-panel],[data-viz-annot-overlay],.viz-note-composer,.viz-annot-bar{display:none!important}")
+    """Apply snapshot styles only for the capture, before interactive probes."""
+    chrome = page.add_style_tag(content="[data-viz-theme-bar],[data-viz-note-layer],[data-viz-note-panel],[data-viz-annot-overlay],.viz-note-composer,.viz-annot-bar{display:none!important}")
+    page.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
+    try:
+        return _capture_png(page, width, scale, errors)
+    finally:
+        page.evaluate("document.documentElement.removeAttribute('data-viz-snapshot')")
+        chrome.evaluate("style => style.remove()")
+
+
+def _capture_png(page, width, scale, errors):
     rect = page.evaluate("""() => {
         const body=document.body, root=document.documentElement, box=body.getBoundingClientRect();
         const hasContent=body.innerText.trim() || [...document.querySelectorAll('svg,canvas,img,video')]

@@ -29,13 +29,26 @@
     return e;
   };
   const dot = i=>'<i class="vf-dot" style="--tone:'+tone(i)+'"></i>';
+  // One 10 × 10 silhouette for the legend, live values and SVG points.
+  const markerPaths=[null,'M5 0 10 5 5 10 0 5Z','M1 1H9V9H1Z','M5 0 10 9H0Z','M0 1H10L5 10Z','M0 5 2.5 1H7.5L10 5 7.5 9H2.5Z'];
+  function lineMarker(index,color=tone(index)){
+    const el=$('i','vf-dot'),path=markerPaths[index%6];
+    el.style.setProperty('--tone',color);
+    if(path){
+      el.style.borderRadius='0';
+      el.style.clipPath='path("'+path+'")';
+    }
+    return el;
+  }
   function values(rows) {
     const node=$('dl','vf-values');
     node.setAttribute('aria-live','polite');
-    for (const [k,v,i,color,dash] of rows) {
+    for (const [k,v,i,color,dash,symbol] of rows) {
       const cell=$('div'), label=$('dt','',k);
       if(Number.isInteger(i)){
-        const marker=$('i',dash?'vf-dot vf-dashed':'vf-dot');marker.style.setProperty('--tone',color||tone(i));label.prepend(marker);
+        const marker=lineMarker(symbol??0,color||tone(i));
+        if(dash)marker.classList.add('vf-dashed');
+        label.prepend(marker);
       }
       cell.append(label,$('dd','',v??noData));
       node.append(cell);
@@ -112,7 +125,7 @@
     if(cfg.mark!=null){
       if(!Array.isArray(cfg.mark)||!finite(cfg.mark[0])||!finite(cfg.mark[1]))
         throw Error('plot: mark must be [x, y, optional label]');
-      series.push({points:[cfg.mark],color:cfg.markColor||tone(1),radius:6.5,line:false,highlight:true});
+      series.push({points:[cfg.mark],color:cfg.markColor||tone(1),symbol:cfg.markSymbol,radius:6.5,line:false,highlight:true});
     }
     const xy=series.flatMap(s=>s.points).filter(p=>p && finite(p[0]) && finite(p[1]));
     if(!xy.length)return $('p','vf-note',noData);
@@ -137,13 +150,14 @@
       const first=Math.ceil(a/grid-1e-8),last=Math.floor(b/grid+1e-8);
       return Array.from({length:Math.max(0,last-first+1)},(_,i)=>+((first+i)*grid).toPrecision(12));
     };
-    let yt=schematic?[]:blendTicks(cfg.yTicks||uniform(yd)||ticks(...yd,5),cfg.yPriority,yd);
+    const axisSize=cfg.axisSize??11.5, valueSize=cfg.axisSize??12;
+    let yt=schematic?[]:blendTicks(cfg.yTicks||uniform(yd)||ticks(...yd,cfg.tickCount??5),cfg.yPriority,yd);
     const precision=Math.max(4,Math.min(12,2-Math.floor(Math.log10(yd[1]-yd[0]))));
     const yFmt=cfg.yFormat||(v=>{
       const s=num(v,precision), withUnit=s+(cfg.unit||'');
-      return measure(withUnit,12)<w*.40-12?withUnit:measure(s,12)<w*.40-12?s:scientific(v);
+      return measure(withUnit,valueSize)<w*.40-12?withUnit:measure(s,valueSize)<w*.40-12?s:scientific(v);
     });
-    const labelWidths=[...yt, ...(finite(cfg.target)?[cfg.target]:[])].map(t=>measure(yFmt(t),12)+13);
+    const labelWidths=[...yt, ...(finite(cfg.target)?[cfg.target]:[])].map(t=>measure(yFmt(t),valueSize)+13);
     const left=schematic?(cfg.minLeft??26):Math.min(w*.42,Math.max(30,cfg.minLeft||0,...labelWidths));
     const top=schematic||cfg.pointText?30:18,right=cfg.right||(schematic?26:20),bottom=schematic?28:35,iw=Math.max(12,w-left-right);
     let ih=(cfg.height || (grid?Math.min(490,iw+top+bottom):Math.min(332,Math.max(235,w*.42))))-top-bottom;
@@ -167,7 +181,7 @@
       html+='<path d="M'+x0+' '+y+'h'+innerW+'" stroke="currentColor" stroke-dasharray="4 4" opacity=".68"/>'+text(x0-7,y+4,yFmt(cfg.target),'end');
     }
     if(grid&&!schematic)for(const v of yt)html+='<path d="M'+x0+' '+Y(v)+'h'+innerW+'" class="vf-guide"/>';
-    for(const {y,priority} of fitTicks(yt.map(y=>({y,px:Y(y),len:12,priority:cfg.yPriority?.includes(y)?2:0})),5)){
+    for(const {y,priority} of fitTicks(yt.map(y=>({y,px:Y(y),len:valueSize,priority:cfg.yPriority?.includes(y)?2:0})),5)){
       html+=(grid?'':'<path d="M'+x0+' '+Y(y)+'h'+innerW+'" class="vf-guide"/>')+text(x0-7,Y(y)+4,yFmt(y),'end',priority?'vf-key-tick':'vf-axis');
     }
     const xt=schematic?[]:blendTicks(cfg.xTicks||uniform(xd)||ticks(...xd,Math.max(2,Math.floor(innerW/65))),cfg.xPriority,xd);
@@ -178,7 +192,7 @@
     const limit=Math.max(30,Math.min(160,w/(xt.length>1?2.4:1.1)));
     // Protect both ends on dense or long axes. The selector retains the full labels.
     const positions=xt.map((x,i)=>{
-      const full=String(xFmt(x)),label=shorter(full,limit,11.5),len=measure(label,11.5)+2;
+      const full=String(xFmt(x)),label=shorter(full,limit,axisSize),len=measure(label,axisSize)+2;
       const priority=cfg.xPriority?.includes(x)?3:x===cfg.focus?2:i===0||i===xt.length-1?1:0;
       return {label,full,len,px:Math.max(len/2+2,Math.min(w-len/2-2,X(x))),priority};
     });
@@ -204,7 +218,10 @@
             else tagged.push(item);
           }
           if(s.highlight)marks+='<circle class="vf-focus" cx="'+a+'" cy="'+b+'" r="'+(r+5)+'" fill="'+col+'" opacity=".18"/>';
-          marks+='<circle cx="'+a+'" cy="'+b+'" r="'+r+'" fill="'+col+'" stroke="var(--background)" stroke-width="1.2"/>';
+          const shape=markerPaths[s.symbol%6];
+          const point=shape?'<path d="'+shape+'" transform="translate('+a+' '+b+') scale('+r/4+') translate(-5 -5)" vector-effect="non-scaling-stroke" stroke-linejoin="round"'
+            :'<circle cx="'+a+'" cy="'+b+'" r="'+r+'"';
+          marks+=point+' fill="'+col+'" stroke="var(--background)" stroke-width="1.2"/>';
         }
       }
       if(s.closed)d+='Z';
@@ -231,7 +248,7 @@
     });
     if(tagged.length<=100)for(const [x,y,name,r] of tagged){
       const clearance=tagged.reduce((max,[u,v,,size])=>Math.hypot(u-x,v-y)<1?Math.max(max,size):max,r);
-      const hw=measure(name,12)/2+3,dx=hw+clearance+4,dy=clearance+12;
+      const hw=measure(name,valueSize)/2+3,dx=hw+clearance+4,dy=clearance+valueSize;
       const fitX=Math.max(left-2+hw,Math.min(w-hw-1,x));
       const first=cfg.pointText?[[fitX,y-dy],[fitX,y+dy]]:[];
       if(cfg.avoidSeries)for(const k of [9,18,27,36,45,54]){
@@ -1495,6 +1512,8 @@
     if(xs.length!==n||xs.some((x,i)=>!finite(x)||(i&&x<=xs[i-1])))throw Error('line: positions must increase with labels');
     const at=new Map(xs.map((x,i)=>[x,i]));
     const mark=Array.isArray(cfg.mark)?[xs[cfg.mark[0]],...cfg.mark.slice(1)]:null;
+    const marked=mark?series.findIndex(s=>s.data[cfg.mark[0]]===mark[1]):-1;
+    const markColor=cfg.markColor||(marked>=0?(series[marked].color||tone(marked)):'var(--foreground)');
     let index=Math.max(0,Math.min(n-1,Number.isInteger(cfg.index)?cfg.index:n-1));
     const validISO=s=>{
       const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));
@@ -1543,6 +1562,7 @@
       if(n===1)select.disabled=true;
       select.dataset.vizProbe='line';
     }
+    menu.dataset.reading=labels[index];
     info.append(menu);
     const single=series.length===1,show=cfg.showValues??(single&&n<=8);
     const flat=[];
@@ -1556,10 +1576,10 @@
         flat.push([a,i,data[i]]);
       }
     }
-    if(!cfg.static)out.append(info);
-    else if(!single)out.append(keyFor(series));
-    const chart=$('div','vf-plot'+(cfg.static?'':' is-interactive'));
+    if(cfg.static&&!single)out.append(keyFor(series,true));
+    const chart=$('div','vf-plot vf-line-plot'+(cfg.static?'':' is-interactive'));
     out.append(chart);
+    if(!cfg.static)out.append(info);
     if(cfg.flat){
       const same=typeof cfg.flat==='string'?cfg.flat:tr('持平','持平','No change');
       for(const [a,b,v] of flat)out.append($('p','vf-horizontal',labels[a]+' – '+labels[b]+' · '+same+' · '+num(v,cfg.digits??6)+unit));
@@ -1577,7 +1597,7 @@
       chart.textContent=noData;
       if(select)select.disabled=true;
       if(dateInput){dateInput.disabled=true;prevDay.disabled=nextDay.disabled=true;}
-      info.append(values(series.map((s,i)=>[s.name,noData,i])));
+      info.append(values(series.map((s,i)=>[s.name,noData,i,s.color,s.dash,s.symbol??i])));
       return {root,dispose:()=>{}};
     }
     const lo=all.reduce((a,v)=>Math.min(a,v)),hi=all.reduce((a,v)=>Math.max(a,v)),pad=(hi-lo||Math.abs(lo)||1)*.07;
@@ -1592,7 +1612,7 @@
         nextDay.disabled=index>=n-1;
       }
       const current=series.map(s=>s.data[index]);
-      const rows=series.map((s,i)=>[s.name,finite(current[i])?num(current[i],cfg.digits??6)+unit:noData,i,s.color,s.dash??(i===1)]);
+      const rows=series.map((s,i)=>[s.name,finite(current[i])?num(current[i],cfg.digits??6)+unit:noData,i,s.color,s.dash,s.symbol??i]);
       if(cfg.difference){
         const suffix=typeof cfg.difference==='string'?cfg.difference:unit;
         const [a,b]=current;
@@ -1624,13 +1644,14 @@
         });
       }
       const p=plot(w,{
+        axisSize:13, tickCount:6, height:Math.min(310,Math.max(230,w*.39)),
         title, y:domain, x:n===1?[xs[0]-1,xs[0]+1]:[xs[0],xs[n-1]], xTicks:xs,
         xFormat:x=>cfg.xFormat?cfg.xFormat(at.get(x)):labels[at.get(x)], unit, focus:cfg.static?undefined:xs[index],target,
-        pointText:show||!!mark,mark,markColor:cfg.markColor,
+        pointText:show||!!mark,mark,markColor,markSymbol:series[marked]?.symbol??marked,
         over:(X,Y)=>flat.map(([a,b,v])=>'<line class="vf-constant" x1="'+(X(xs[a])+3)+'" x2="'+(X(xs[b])-3)+'" y1="'+Y(v)+'" y2="'+Y(v)+'" stroke="'+tone(1)+'" stroke-width="3"/>').join(''),
         series:series.map((s,i)=>({points:s.data.map((v,i)=>{const p=[xs[i],v];p.isolated=!finite(s.data[i-1])&&!finite(s.data[i+1]);return p}),
           labels:show?s.data.map(v=>finite(v)?num(v,cfg.digits??6):null):undefined,
-          dots:s.dots??n<=32,dash:s.dash??(i===1),color:s.color,step:s.step}))
+          name:s.name,dots:s.dots??n<=32,dash:s.dash,color:s.color,step:s.step,width:s.width??2.6,symbol:s.symbol??i}))
       });
       chart.replaceChildren(p);
       if(show&&single&&(p.querySelectorAll('.vf-point-label').length<series[0].data.filter(finite).length||
@@ -1645,7 +1666,10 @@
       }
     }
     function choose(i){
-      if(Number.isInteger(i)&&i>=0&&i<n&&i!==index){index=i;draw();cfg.onSelect?.(i,series.map(s=>s.data[i]))}
+      if(Number.isInteger(i)&&i>=0&&i<n&&i!==index){
+        index=i;menu.dataset.reading=labels[i];draw();
+        cfg.onSelect?.(i,series.map(s=>s.data[i]));
+      }
     }
     if(select)select.onchange=()=>choose(select.selectedIndex);
     const point=e=>{
@@ -2201,14 +2225,16 @@
     });
     return {root};
   }
-  function keyFor(series) {
+  function keyFor(series,withMarkers=false) {
     const key=$('div','vf-key');
     series.forEach((s,i)=>{
       if(!s.name)return;
       const label=$('span'),swatch=$('i','vf-swatch');
       swatch.style.color=s.color||tone(i);
       if(s.dash)swatch.style.borderTopStyle='dashed';
-      label.append(swatch,document.createTextNode(s.name));key.append(label);
+      if(withMarkers && !s.dash)label.append(lineMarker(s.symbol??i,s.color||tone(i)));
+      else label.append(swatch);
+      label.append(document.createTextNode(s.name));key.append(label);
     });
     return key;
   }
@@ -5037,7 +5063,7 @@
     const final=frames.length-1,dest=frames[final].stacks;
     const group=cells.map(()=>null);
     for(const [i,stack] of dest.entries())for(const id of stack)group[id]=i;
-    const palette=cfg.colors??[[tr('藍','蓝','Blue'),tone(0)],[tr('棕','棕','Brown'),tone(1)]];
+    const palette=cfg.colors??[[tr('藍','蓝','Blue'),'var(--blue)'],[tr('棕','棕','Brown'),'var(--orange)']];
     const inks=palette.map((s,i)=>Array.isArray(s)?s:[s,tone(i)]);
     const {root,controls,out}=frame(cfg,host),tools=$('div','vf-fold-tools'),status=$('div','vf-fold-info'),heading=$('div','vf-fold-title');
     const active=new Map();
@@ -6305,5 +6331,5 @@
   const kit = {frame, $, tr, esc, tone, num, finite, observe, svg, text, measure, scaleMarks, values, signed, noData,
     shorter, dataTable, plot, keyFor, groups, fitTicks, scene, clockMinute, hm};
   const extras = Object.assign({}, ...modules.map(make => make(kit)));
-  globalThis.Viz=Object.freeze({...extras,compare,draws,stacked,border,rates,seating,slots,projection,angles,route,share,folds,field,blend,walk,plane,lineage,breakdown,layers,threshold,matchups,ring,viewport,pivot,sets,gantt,pick,clock,graph,timeline,histogram,paired,bridge,form,waterfall,flame,stack,calendar,regions,flow,scatter,bars,steps,scene,line,sequence,matrix,plot,svg,tone,esc,num,signed,values});
+  globalThis.Viz=Object.freeze({...extras,compare,draws,stacked,border,rates,seating,slots,projection,angles,route,share,folds,field,blend,walk,plane,lineage,breakdown,layers,threshold,matchups,ring,viewport,pivot,sets,gantt,pick,clock,graph,timeline,histogram,paired,bridge,form,waterfall,flame,stack,calendar,regions,flow,scatter,bars,steps,scene,line,lineMarker,sequence,matrix,plot,svg,tone,esc,num,signed,values});
 })();

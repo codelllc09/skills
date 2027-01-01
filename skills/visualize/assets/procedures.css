@@ -15,14 +15,14 @@
 .vp-trace[data-state=old] .vp-past { background:var(--muted-foreground); }
 .vp-trace[data-state=ignored] .vp-past { background:repeating-linear-gradient(120deg,var(--viz-series-2) 0 3px,transparent 3px 5px); }
 .vp-trace[data-state=ignored] .vp-activity { outline-color:var(--viz-series-2); }
-.vp-trace[data-state=ignored] b,.vp-policy.vp-stale { color:var(--viz-series-2); font-weight:600; }
+.vp-trace[data-state=ignored] b,.vp-policy.vp-stale { color:var(--orange); font-weight:600; }
 .vp-trace[data-state=shown] b { color:var(--primary); font-weight:650; }
 .vp-clocks { display:flex; align-items:flex-start; justify-content:center; margin:auto; max-width:100%; }
 .vp-clocks figure { width:var(--face-size); text-align:center; margin:0; }
 .vp-clocks figure+figure { margin-left:6px; }
 .vp-clocks svg { display:block; margin:auto; }
 .vp-clocks figcaption { font-size:clamp(13px,2.2vw,19px); font-weight:600; line-height:1.35; margin-top:6px; overflow-wrap:anywhere; }
-.vp-elapsed { width:var(--step-width); height:var(--face-size); display:grid; place-content:center stretch; gap:5px; text-align:center; font-weight:600; font-size:var(--step-font); color:var(--viz-series-2); }
+.vp-elapsed { width:var(--step-width); height:var(--face-size); display:grid; place-content:center stretch; gap:5px; text-align:center; font-weight:600; font-size:var(--step-font); color:var(--orange); }
 .vp-elapsed i { display:block; position:relative; height:2px; background:currentColor; margin:0 12%; }
 .vp-elapsed i::after { content:""; position:absolute; width:7px; height:7px; border-right:2px solid; border-top:2px solid; top:1px; right:0; transform:translateY(-50%) rotate(45deg); }
 .vp-clock-column { flex-direction:column; align-items:center; gap:9px; }
@@ -44,7 +44,7 @@
 .vp-item:first-child::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--primary); top:7px; left:3px; }
 .vp-detail { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(96px,.6fr); gap:2px 14px; align-items:baseline; overflow-wrap:anywhere; }
 .vp-name { font-weight:550; }
-.vp-loss { color:var(--viz-series-2); font-size:14px; }
+.vp-loss { color:var(--orange); font-size:14px; }
 .vp-loss strong { font-weight:650; }
 .vp-remaining { grid-column:3; font-size:17px; text-align:right; }
 .vp-strip { display:flex; margin-top:6px; height:14px; border-radius:3px; overflow:hidden; background:var(--muted); }

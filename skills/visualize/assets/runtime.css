@@ -139,12 +139,13 @@
   --red: light-dark(#9f3328, #ec968a);
   --purple: light-dark(#665072, #b2a1c9);
   --yellow: light-dark(#806015, #c7af78);
-  --viz-series-1: light-dark(#1e4b71, #91b7d5);
-  --viz-series-2: light-dark(#915130, #d5a07b);
-  --viz-series-3: light-dark(#17665e, #7fbbb1);
-  --viz-series-4: light-dark(#665072, #b2a1c9);
-  --viz-series-5: light-dark(#565f70, #a6afbd);
-  --viz-series-6: light-dark(#806015, #c7af78);
+  /* Data marks have their own palette. Keep labels and controls on the ink tokens. */
+  --viz-series-1: light-dark(#1553d7, #709bff);
+  --viz-series-2: light-dark(#e56200, #ffb345);
+  --viz-series-3: light-dark(#008650, #34d787);
+  --viz-series-4: light-dark(#b321ab, #f58bdd);
+  --viz-series-5: light-dark(#0091bb, #45defb);
+  --viz-series-6: light-dark(#8f2b2a, #ff7673);
   --viz-label-ink: var(--foreground);
 }
 

@@ -28,7 +28,7 @@
 
 ## PNG
 
-`scripts/render.py view.html --png` 驗收並保留 HTML，另存同名 PNG，重名自動加序號。也能直接加在生成命令上。取 800 px 淺色頁的初始畫面，輸出兩倍解析度，含標題、圖例和註腳。PNG 在互動測試前擷取，驗收失敗不寫入。Pi 終端用 `read` 讀取輸出的實際圖片路徑一次，保留 PNG 和 HTML 連結。終端不支援圖片時用連結。
+`scripts/render.py view.html --png` 取 800 px 淺色頁的初始畫面，輸出兩倍解析度。驗收通過才覆寫同名 PNG。趨勢圖保留所選指標、日期和讀值，省去切換按鈕。Pi 終端用 `read` 讀取 PNG 一次，保留 PNG 和 HTML 連結。
 
 `scripts/run.py png view.html view.png 2 --page` 输出整页当前可见状态，保留标题、图例和控件。默认宽 928 CSS 像素，可加 `--width 360` 或 `--dark`。长表只含当前分页，滚动框只含可见部分。只导出内联 SVG 时去掉 --page，可用 `--selector '#chart'` 指定。没有 SVG 且未指定选择器时自动改为整页。离线导出不加载外部资产。
 
@@ -36,7 +36,7 @@
 
 `--series data.csv --columns 時間 分組 --metric 欄名 顯示名 單位` 可重複加 `--metric`。只嵌入選取欄位，支援 `--where`、`--agg`、`--every`。篩選保留顏色，最高點並列取首筆，摘要比較首尾都有值的系列。要改版面時編輯產生的片段，模板見 `templates/app-starter.html`。
 
-`Viz.line` 的 `positions` 是嚴格遞增的橫座標，預設等距。`mark:[索引,數值,文字]` 標記固定讀值，`markColor` 指定顏色。`compare:"first"` 顯示與期初的差值，百分比用百分點。
+`Viz.line` 的 `positions` 是嚴格遞增的橫座標，預設等距。系列預設實線，可設 `dash:true`。篩選時保留原序號 `i`，設 `color:Viz.tone(i), symbol:i`，圖例用 `Viz.lineMarker(i)`。`mark:[索引,數值,文字]` 沿用匹配的系列色，可用 `markColor` 覆寫。`compare:"first"` 顯示期初差，百分比用百分點。
 
 資料表可用 `--lookup data.csv --filter 分組 來源` 指定可見欄位並交叉篩選。不指定時沿用自動選單。`--where` 先從輸入排除無關列，`--columns` 只保留指定欄位。
 

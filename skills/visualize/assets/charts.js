@@ -3,6 +3,7 @@
   "use strict";
   const api = globalThis.VizCharts;
   const lang = document.documentElement.lang;
+  const presetFont = 13;
   const format = new Intl.NumberFormat(lang, {maximumSignificantDigits: 15}).format;
   const fmt = v => format(v).length > 19 ? Number(v.toPrecision(10)).toExponential() : format(v);
   const units = (v, unit) => [v, unit].filter(Boolean).join(" ");
@@ -51,7 +52,7 @@
       const chart = Plot.plot({
         width, height: width < 480 ? 290 : 360, marginTop:36, marginBottom:50, ariaLabel: spec.title,
         ...opt, color: {range: tk.series, ...opt.color},
-        style: opt.style ?? {fontFamily:tk.font, fontSize:"12px", color:tk.ink, background:tk.background}
+        style: opt.style ?? {fontFamily:tk.font, fontSize:(spec.kind ? presetFont : 12)+"px", color:tk.ink, background:tk.background}
       });
       host.replaceChildren(chart);
       if (spec.focus != null && spec.kind === "bar") {
@@ -93,7 +94,7 @@
       y:{label:measure, labelArrow:false, grid:true, ticks:5}};
     const number = v => units(fmt(v), unit);
     const ctx = document.createElement("canvas").getContext("2d");
-    ctx.font = "12px " + tk.font;
+    ctx.font = presetFont + "px " + tk.font;
     const size = s => Math.ceil(ctx.measureText(s).width);
     // Wrap at a word boundary where possible. Never hide the distinguishing suffix.
     function lines(v, available) {
@@ -185,7 +186,7 @@
         marks.push(Plot.barX(valid, {x1:0, x2:"y", y:"x", fill, insetTop, insetBottom, title, tip:true}),
           Plot.tickX(valid.filter(p => p.y === 0), {x:"y", y:"x", strokeWidth:3, stroke:color, insetTop, insetBottom}),
           Plot.text(points, {x:end,y:"x",text:reading,dx:tail-4,textAnchor:"end",dy:labelY,
-            fontWeight:650,fontSize:12,ariaDescription:"values"}));
+            fontWeight:650,fontSize:presetFont,ariaDescription:"values"}));
         if (above) {
           marks.push(Plot.text(points, {x:start,y:"x",text:p=>rows.get(p.x).join("\n"),
             dx:4-pad,dy:labelY-8,textAnchor:"start",lineAnchor:"top",lineHeight:1.3,ariaDescription:"categories"}));
@@ -208,6 +209,7 @@
     let data = points;
     if (kind === "line") {
       const {series, labels, positions} = spec;
+      options.height = narrow ? 280 : 336;
       const domain = positions || d3.range(labels.length);
       const group = series.length > 1;
       data = series.flatMap(([name, values]) =>
@@ -260,7 +262,7 @@
         options.symbol = {legend:true, fill:"color", stroke:"none", domain,
           range:["circle","diamond","square","triangle","star","hexagon"]};
       }
-      marks.push(Plot.line(data, {x:"x", y:"y", z:"group", stroke:ink, strokeWidth:2.3}),
+      marks.push(Plot.line(data, {x:"x", y:"y", z:"group", stroke:ink, strokeWidth:2.6}),
         Plot.dot(data.filter(p => Number.isFinite(p.y)), {x:"x", y:"y", fill:ink,
           symbol:group ? "group" : "circle", stroke:tk.background, strokeWidth:.8, r:labels.length > 60 ? 2.2 : 3.8, title, tip:true}));
     } else {
@@ -298,8 +300,8 @@
       // Keep the label outside the data area, including on a crowded line or scatter plot.
       options.marginTop = 67;
       marks.push(Plot.dot([chosen], {x:"x", y:"y", stroke:tk.ink, strokeWidth:1.5, r:8}),
-        Plot.text([chosen], {x:"x", frameAnchor:"top", text:() => text, textAnchor:anchor, dy:-46, fontSize:12,
-          lineWidth:(width-16)/12, textOverflow:"ellipsis-end",
+        Plot.text([chosen], {x:"x", frameAnchor:"top", text:() => text, textAnchor:anchor, dy:-46, fontSize:presetFont,
+          lineWidth:(width-16)/presetFont, textOverflow:"ellipsis-end",
           fill:tk.ink, stroke:tk.background, strokeWidth:4, fontWeight:650, ariaDescription:"highlight"}));
     }
     return options;

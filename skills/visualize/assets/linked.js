@@ -63,7 +63,7 @@ function linkedFigures(kit) {
       const block=$('section','vl-panel'), top=$('div','vl-head');
       const name=String(p.name??k+1), suffix=p.unit??'', digits=p.digits??cfg.digits??3;
       const heading=$('strong','vl-title',name), value=$('span','vl-value'), change=$('span','vl-change');
-      const area=$('div','vl-plot'), color=p.color ?? tone(k%3);
+      const area=$('div','vl-plot'), color=p.color ?? tone(k);
       if (staticView && suffix) heading.append($('span','vl-unit',suffix));
       top.append(heading);
       if (p.target!=null) {

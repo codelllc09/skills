@@ -384,6 +384,7 @@ class Launcher(unittest.TestCase):
     def test_runtime_and_figure_tree_shaking(self):
         import render
         simple = render.render("<p id=\"x\">hi</p>", "test", "en")
+        self.assertIn(".table :is(th,td)", simple)
         self.assertNotIn("VizCalendar", simple)
         self.assertNotIn("globalThis.Tweak", simple)
         self.assertNotIn("globalThis.VizCharts", simple)
@@ -400,6 +401,8 @@ class Launcher(unittest.TestCase):
         self.assertLess(len(line.encode()), 130_000)
         self.assertIn(".vf-point-label", line)
         self.assertIn(".vf-date-step", line)
+        self.assertIn(".vf-swatch", line)
+        self.assertIn(".vf-line-info :is(select,.vf-date-control)", line)
         self.assertNotIn(".vf-viewer", line)
         mixed = render.render("<script>Viz.line(a); Viz.viewport(b)</script>", "Both")
         self.assertIn(".vf-viewer", mixed)
@@ -439,6 +442,7 @@ class Launcher(unittest.TestCase):
         report = []
         fragment = view(every="month", report=report, source="Local", summary="A < B")
         self.assertTrue(fragment.startswith(render.APP_MARK + "\n"))
+        self.assertNotIn("<svg", fragment)
         self.assertEqual(fragment.count("</script>"), 1)
         self.assertNotIn("secret", fragment)
         self.assertEqual(render.check_fragment(fragment), ([], []))
@@ -987,14 +991,23 @@ class Charts(unittest.TestCase):
             self.assertAlmostEqual(geom[1], 0, places=4)
             pg.locator("#chart select").select_option(label="10")
             self.assertIn("+3 pp", pg.locator(".vf-delta").first.inner_text())
-            self.assertEqual(pg.locator("#chart .vf-point-label").text_content(), "12%")
+            self.assertEqual(pg.locator("#chart .vf-point-label").text_content(), "Peak 12%")
             color = pg.locator("#chart path[data-series]").last.get_attribute("stroke")
+            legend = pg.locator("#groups .vf-dot")
+            marker = "e=>[getComputedStyle(e).backgroundColor,getComputedStyle(e).clipPath]"
+            identity = legend.last.evaluate(marker)
+            self.assertNotEqual(identity[0], legend.first.evaluate(marker)[0])
+            self.assertNotEqual(identity[1], legend.first.evaluate(marker)[1])
+            self.assertEqual(pg.locator("#chart .vf-focus").evaluate("e=>getComputedStyle(e).fill"), identity[0])
+            self.assertEqual(pg.locator("#chart [data-reading]").get_attribute("data-reading"), "10")
             pg.get_by_role("tab", name="Flow").click()
             self.assertIn("A · 10 · 12 L", peak.inner_text())
             self.assertEqual(pg.locator("#chart path[data-series]").last.get_attribute("d").count("M"), 2)
             pg.get_by_role("button", name="A", exact=True).click()
             self.assertIn("B · 10 · 6 L", peak.inner_text())
             self.assertEqual(pg.locator("#chart path[data-series]").get_attribute("stroke"), color)
+            self.assertEqual(pg.locator("#chart .vf-values .vf-dot").evaluate(marker), identity)
+            self.assertEqual(pg.locator("#chart .vf-focus").evaluate("e=>getComputedStyle(e).fill"), identity[0])
             self.assertEqual(pg.get_by_role("button", name="B", exact=True).get_attribute("aria-disabled"), "true")
             pg.locator("#groups button").last.evaluate("b=>b.click()")
             self.assertIn("B · 10 · 6 L", peak.inner_text())
@@ -1006,7 +1019,8 @@ class Charts(unittest.TestCase):
             self.assertFalse(errors)
 
     def test_series_conclusions_and_ties(self):
-        import render
+        import render, struct
+        from export_png import page_png
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "data.csv"
             path.write_text("month,area,rate,flow\n2026-01,A,10.1,0\n2026-02,A,11,8\n2026-03,A,12.2,1\n"
@@ -1019,6 +1033,27 @@ class Charts(unittest.TestCase):
         self.assertIn("A、B", summary.inner_text())
         self.assertIn("2.1 個百分點", summary.inner_text())
         self.assertEqual(page.locator("#data-table th").first.text_content(), "月份")
+        self.assertEqual(page.locator("#chart text[aria-label]").all_text_contents(), ["1 月", "2 月", "3 月"])
+        self.assertGreaterEqual(page.locator("#chart .vf-axis").first.evaluate(
+            "e=>parseFloat(getComputedStyle(e).fontSize)"), 13)
+        self.assertGreater(page.locator(".vf-line-info").bounding_box()["y"],
+                           page.locator("#chart svg").bounding_box()["y"])
+        # The exported page keeps the plot and readout, without leaving the live page in snapshot mode.
+        image = page_png(page, 800, 1, [])
+        width, height = struct.unpack(">II", image[16:24])
+        self.assertEqual(width, 800)
+        self.assertLess(height, 600)
+        self.assertGreater(page.locator("#chart svg").bounding_box()["height"], 260)
+        self.assertTrue(page.locator("details summary").is_visible())
+        self.assertTrue(page.locator("[data-viz-theme-bar]").is_visible())
+        self.assertIsNone(page.locator("html").get_attribute("data-viz-snapshot"))
+        page.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
+        self.assertEqual(page.locator("#metric button:visible").all_text_contents(), ["比率"])
+        self.assertFalse(page.locator("#chart select").is_visible())
+        self.assertEqual(page.locator("[data-reading]").evaluate(
+            "e=>getComputedStyle(e,'::after').content"), '"2026-03"')
+        self.assertFalse(page.locator("details summary").is_visible())
+        page.evaluate("document.documentElement.removeAttribute('data-viz-snapshot')")
         page.get_by_role("tab", name="流量").click()
         self.assertNotIn("逐月上升", summary.inner_text())
         self.assertIn("A · 2026-02", page.locator("#peak").inner_text())

@@ -2180,8 +2180,8 @@
       const axis = {
         axisLine: { show: true, lineStyle: { color: tk.border } },
         axisTick: { show: false },
-        axisLabel: { color: tk.muted, fontSize: 11 },
-        nameTextStyle: { color: tk.muted, fontSize: 11 },
+        axisLabel: { color: tk.muted, fontSize: 13 },
+        nameTextStyle: { color: tk.muted, fontSize: 13 },
         splitLine: { lineStyle: { color: tk.border, type: "dashed", opacity: 0.8 } },
         splitArea: { show: false },
       };
@@ -2197,7 +2197,7 @@
           textStyle: { color: tk.ink, fontSize: 12 },
           extraCssText: "box-shadow:0 4px 14px rgb(0 0 0 / 12%);border-radius:8px;padding:8px 10px;",
         },
-        legend: { show: showLegend, ...(option?.legend?.bottom == null ? { top: 0 } : {}), textStyle: { color: tk.muted, fontSize: 12 }, itemWidth: 9, itemHeight: 9, icon: "circle" },
+        legend: { show: showLegend, ...(option?.legend?.bottom == null ? { top: 0 } : {}), textStyle: { color: tk.ink, fontSize: 13 }, itemWidth: 9, itemHeight: 9, icon: "circle" },
         grid: { left: 8, right: 16, top: 44, bottom: 6, containLabel: true },
       };
       if (option && (option.xAxis !== undefined || option.yAxis !== undefined)) {

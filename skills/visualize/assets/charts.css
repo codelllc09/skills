@@ -19,7 +19,7 @@
   line-height: 1.6;
   text-wrap: pretty;
 }
-.vz-chart .vz-plot { margin: 16px 0 10px; min-width: 0; }
+.vz-chart .vz-plot { margin: 10px 0 6px; min-width: 0; }
 .vz-chart .vz-plot figure { margin: 0; }
 .vz-chart .vz-plot svg { display: block; }
 .vz-chart .vz-plot figure > div { max-width: 100%; font: 13px/1.5 var(--font-sans); }
@@ -30,12 +30,9 @@
 .vz-chart .vz-plot .vz-focus { font-weight: 750; text-decoration: underline; text-underline-offset: 3px; }
 .vz-chart .vz-note {
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 1.65;
-  padding-top: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  padding-top: 6px;
   border-top: 1px solid var(--border);
 }
 .vz-chart .vz-note:empty { display: none; }
-@media (max-width: 480px) {
-  .vz-chart .vz-plot { margin-top: 10px; }
-}
