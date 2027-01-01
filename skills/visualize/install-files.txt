@@ -4,4 +4,5 @@ assets/*.css
 assets/*.js
 assets/vendor/*.js
 references/widgets/*.md
+scripts/pi-design.mjs
 templates/*.html

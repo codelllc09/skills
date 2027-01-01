@@ -49,6 +49,7 @@ test("visualize ships the skill and license without creating an environment", {
 	assert.ok(existsSync(path.join(dest, "templates", "dashboard.html")));
 	assert.ok(existsSync(path.join(dest, "references", "runtime-api.md")));
 	assert.ok(existsSync(path.join(dest, "references", "runtime-api-advanced.md")));
+	assert.ok(existsSync(path.join(dest, "scripts", "pi-design.mjs")));
 	const template = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), path.join(dest, "templates", "dashboard.html"), "--check"], { cwd, env });
 	assert.equal(template.status, 0, template.stderr);
 	writeFileSync(path.join(cwd, "data.csv"), "date,region,channel,orders,revenue,refunds\n2026-01-01,East,Web,2,100.5,2.1\n");
@@ -175,6 +176,88 @@ test("visualize runtime is valid JavaScript", { skip: run("node", ["-v"]).status
 		const result = run("node", ["--check", path.join(src, "assets", asset)]);
 		assert.equal(result.status, 0, result.stderr);
 	}
+});
+
+test("visualize Pi preview edits only an empty editor after confirmation", { skip: !py, timeout: 10000 }, async t => {
+	const { default: design } = await import("../skills/visualize/scripts/pi-design.mjs");
+	const cwd = mkdtempSync(path.join(os.tmpdir(), "viz-design-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	writeFileSync(path.join(cwd, "fragment.html"), '<div data-tweak id="demo">Example</div>');
+	const made = run(py, ["-ISB", path.join(src, "scripts/render.py"), "fragment.html", "my page.html"], { cwd });
+	assert.equal(made.status, 0, made.stderr);
+	let command, shutdown, message, editor = "", calls = 0;
+	const ui = {
+		notify(text) { message = text; },
+		confirm: async () => false,
+		getEditorText: () => editor,
+		setEditorText(text) { editor = text; calls++; },
+	};
+	design({
+		registerCommand(name, options) { assert.equal(name, "viz-design"); command = options.handler; },
+		on(event, fn) { assert.equal(event, "session_shutdown"); shutdown = fn; },
+	});
+	t.after(() => shutdown());
+	const open = async (file = '"my page.html"') => {
+		await command(file, { cwd, ui, hasUI:true });
+		return message.split("\n").at(-1);
+	};
+	assert.doesNotMatch(await open("fragment.html"), /127\.0\.0\.1/);
+	const url = await open();
+	assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{48}$/);
+	const { origin } = new URL(url);
+	const response = await fetch(url);
+	assert.equal(response.status, 200);
+	assert.match(response.headers.get("content-security-policy"), /connect-src 'self'/);
+	assert.match(await response.text(), /visualizeState\.writeDraft = async/);
+	assert.doesNotMatch(readFileSync(path.join(cwd, "my page.html"), "utf8"), /visualizeState\.writeDraft = async/);
+	assert.equal((await fetch(origin + "/fragment.html")).status, 404);
+	const send = async (body, from = origin) => (await fetch(url + "/draft", {
+		method:"POST", headers:{ Origin:from }, body,
+	})).status;
+	assert.equal(await send("draft", "null"), 403);
+	assert.equal(await send("x".repeat(32769)), 413);
+	assert.equal(await send("!command"), 422);
+	assert.equal(await send("draft"), 403);
+	assert.equal(calls, 0);
+	editor = "existing";
+	ui.confirm = async () => true;
+	assert.equal(await send("overwrite"), 409);
+	assert.equal(editor, "existing");
+	editor = "";
+	let ready, accept;
+	const shown = new Promise(resolve => { ready = resolve; });
+	ui.confirm = () => new Promise(resolve => { accept = resolve; ready(); });
+	const pending = send("one");
+	await shown;
+	assert.equal(await send("two"), 409);
+	editor = "typed while waiting";
+	accept(true);
+	assert.equal(await pending, 409);
+	assert.equal(editor, "typed while waiting");
+	editor = "";
+	ui.confirm = async () => true;
+	assert.equal(await send("採用 B\n4px → 8px"), 200);
+	assert.equal(editor, "採用 B\n4px → 8px");
+	assert.equal(calls, 1);
+	editor = "";
+	const next = await open();
+	assert.notEqual(next, url);
+	await assert.rejects(fetch(url));
+	await open("stop");
+	await assert.rejects(fetch(next));
+	const last = await open();
+	let received;
+	const waiting = new Promise(resolve => { received = resolve; });
+	ui.confirm = (_, __, {signal}) => new Promise(resolve => {
+		signal.addEventListener("abort", () => resolve(true), { once:true });
+		received();
+	});
+	const closing = fetch(last + "/draft", { method:"POST", headers:{ Origin:new URL(last).origin }, body:"late" });
+	await waiting;
+	shutdown();
+	await assert.rejects(closing);
+	assert.equal(calls, 1);
+	assert.equal(editor, "");
 });
 
 test("visualize launcher commands and interpreter isolation", { skip: py ? false : "needs Python" }, () => {

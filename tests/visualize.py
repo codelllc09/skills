@@ -387,6 +387,13 @@ class Launcher(unittest.TestCase):
         self.assertIn(".table :is(th,td)", simple)
         self.assertNotIn("VizCalendar", simple)
         self.assertNotIn("globalThis.Tweak", simple)
+        self.assertNotIn("data-viz-design-api", simple)
+        self.assertNotIn("writeDraft", simple)
+        self.assertNotIn(".viz-tweak-entry", simple)
+        design = render.render('<div data-tweak></div>', "test", "en")
+        self.assertIn('<script data-viz-design-api="1">', design)
+        self.assertIn("globalThis.Tweak", design)
+        self.assertNotIn('fetch(location.pathname', design)
         self.assertNotIn("globalThis.VizCharts", simple)
         self.assertIn("initAnnotations", simple)
         self.assertLess(len(simple.encode()), 120_000)
@@ -761,6 +768,229 @@ class Charts(unittest.TestCase):
         self.assertFalse(p.locator(".viz-carousel-next").is_visible())
         self.assertEqual(p.locator(".viz-carousel-count").inner_text(),"2 / 2")
 
+    def tweak_page(self, kind, width, lang="en", shared=True):
+        import render
+        html = """<div class="viz-KIND" aria-label="Tabs">
+          <section data-variant="A"><div aria-label="Strip"></div></section>
+          <section data-variant="B" hidden><div aria-label="Strip"></div></section>
+          <section data-variant="Original" hidden>Read only</section>
+          </div><script type="module">
+          const states=[],tools=[],shared={compact:false};
+          for(const el of document.querySelectorAll('[aria-label=Strip]')){
+            const model={size:4,color:'#b4befe',mark:true,align:'l'};
+            const draw=()=>{el.textContent=[model.size,model.color,model.mark,model.align].join(' · ')};
+            draw();
+            states.push(model);
+            tools.push(new Tweak({container:el,onChange:draw})
+              .addSlider(model,'size',{min:0,max:20,step:2,unit:'px',label:'Size',reference:'strip.size'})
+              .addColorPicker(model,'color',{label:'Accent',reference:'--accent'})
+              .addToggle(model,'mark',{label:'Mark'})
+              .addSelect(model,'align',{label:'Align',options:[{label:'Left',value:'l'},{label:'Right',value:'r'}]}));
+          }
+          if(SHARED)tools.push(new Tweak({container:document.querySelector('.viz-KIND')})
+            .addToggle(shared,'compact',{label:'Compact'}));
+          window.example={states,tools,shared};
+          </script>""".replace("KIND",kind).replace("SHARED",str(shared).lower())
+        p = self.app(html, width, "dark" if width <= 360 else "light") if lang == "en" else self.open_page(
+            render.render("<figure>" + html + "</figure>", "Model", lang), "design", width)
+        self.assertEqual(p.locator(".viz-theme-bar .viz-tweaks-toggle").count(), 1)
+        self.assertTrue(p.locator(".viz-tweaks-panel").is_hidden())
+        return p
+
+    def test_toolbar_icons_and_keyboard(self):
+        for width,lang,side in ((800,"en",34),(320,"zh-TW",44)):
+            p = self.tweak_page("carousel",width,lang)
+            buttons = p.locator(".viz-theme-bar > button")
+            names = ["Adjust design","Annotations","Switch to dark theme"] if lang=="en" else [
+                "調整設計","批註","切換至黑暗主題"]
+            self.assertEqual(buttons.evaluate_all("bs=>bs.map(b=>b.title)"), names)
+            self.assertEqual(buttons.evaluate_all("bs=>bs.map(b=>b.getAttribute('aria-label'))"), names)
+            self.assertEqual(buttons.all_inner_texts(),["","",""])
+            self.assertTrue(buttons.evaluate_all("""(bs,side)=>bs.every(b=>{
+              const r=b.getBoundingClientRect(),icon=b.querySelector('svg[aria-hidden=true]').getBoundingClientRect();
+              return r.width===side && r.height===side && icon.width===16 && icon.height===16 &&
+                Math.abs(icon.x+8-r.x-side/2)<1 && Math.abs(icon.y+8-r.y-side/2)<1;
+            })""",side))
+            buttons.first.focus()
+            p.keyboard.press("Enter")
+            self.assertEqual(buttons.first.get_attribute("aria-expanded"),"true")
+            p.keyboard.press("Escape")
+            p.keyboard.press("Tab")
+            p.keyboard.press("Space")
+            self.assertEqual(buttons.nth(1).get_attribute("aria-pressed"),"true")
+            p.keyboard.press("Escape")
+            buttons.last.press("Enter")
+            self.assertNotEqual(buttons.last.get_attribute("title"),names[-1])
+            self.assertEqual(buttons.last.get_attribute("title"),buttons.last.get_attribute("aria-label"))
+
+    def test_tweak_isolation_preview_reset_and_draft(self):
+        for kind,w in (("compare",320),("carousel",1100)):
+            p = self.tweak_page(kind,w)
+            ui = p.locator(".viz-tweaks-panel")
+            toggle = p.locator(".viz-tweaks-toggle")
+            toggle.click()
+            preview = ui.locator(".viz-tweak-preview")
+            reset = ui.locator(".viz-tweak-reset")
+            size = ui.get_by_role("spinbutton")
+            values = lambda: p.evaluate("[...example.states.map(s=>s.size),example.shared.compact]")
+            def select(i):
+                if kind == "compare":
+                    p.get_by_role("tab").nth(i).click()
+                else:
+                    p.locator(".viz-carousel-select").select_option(str(i))
+            self.assertEqual(ui.locator(".viz-tweak").count(),5)
+            self.assertEqual(ui.locator(".viz-tweaks-scope strong").all_text_contents(),
+                             ["Tabs › A","Shared settings"])
+            size.fill("12")
+            self.assertTrue(size.evaluate("e=>e===document.activeElement"))
+            ui.get_by_role("switch",name="Compact").click()
+            preview.click()
+            self.assertEqual(values(),[4,4,False])
+            self.assertTrue(size.is_disabled())
+            self.assertTrue(ui.locator(".viz-tweak-feedback").is_disabled())
+            p.keyboard.press("Escape")
+            self.assertTrue(ui.is_visible())
+            self.assertEqual(values(),[12,4,True])
+            preview.click()
+            select(1)
+            self.assertEqual(values(),[12,4,True])
+            self.assertEqual(size.input_value(),"4")
+            self.assertEqual(preview.get_attribute("aria-pressed"),"false")
+            ui.get_by_role("button",name="Increase Size").click()
+            self.assertEqual(values(),[12,6,True])
+            reset.first.click()
+            self.assertEqual(values(),[12,4,True])
+            size.fill("10")
+            reset.last.click()
+            self.assertEqual(values(),[12,10,False])
+            ui.get_by_role("switch",name="Mark").click()
+            ui.locator("select").select_option("r")
+            preview.click()
+            ui.locator(".viz-tweak-close").click()
+            self.assertEqual(values(),[12,10,False])
+            self.assertTrue(toggle.evaluate("e=>e===document.activeElement"))
+            toggle.click()
+            select(2)
+            self.assertEqual(ui.locator(".viz-tweak").count(),1)
+            self.assertEqual(preview.get_attribute("aria-disabled"),"true")
+            select(0)
+            self.assertEqual(size.input_value(),"12")
+            ui.locator(".viz-tweaks-note").fill("Keep A <b>verbatim</b>")
+            ui.locator(".viz-tweak-feedback").click()
+            body = p.locator("dialog.viz-draft textarea")
+            text = body.input_value()
+            for part in ("Selected · Tabs › A","Tabs › A · Strip","Tabs › B · Strip",
+                         "Size (strip.size)  4px → 12px","4px → 10px","On → Off",
+                         "Left (l) → Right (r)","Keep A <b>verbatim</b>"):
+                self.assertIn(part,text)
+            self.assertNotIn("Compact",text)
+            self.assertTrue(body.is_editable())
+            self.assertFalse(p.locator("dialog b").count())
+            p.keyboard.press("Escape")
+            self.assertTrue(ui.is_visible())
+            p.keyboard.press("Escape")
+            self.assertTrue(ui.is_hidden())
+            self.assertEqual(values(),[12,10,False])
+
+    def test_tweak_entry_touch_and_disposal(self):
+        from check_page import PROBE
+        p = self.tweak_page("carousel",320,"zh-TW",shared=False)
+        self.assertEqual(p.locator(".viz-carousel-next").get_attribute("aria-label"),"下一個方案")
+        report = p.evaluate(PROBE)
+        self.assertFalse([r for r in report if r.get("failure")],report)
+        self.assertTrue({"carousel","tweak"} <= {r.get("type") for r in report})
+        self.assertEqual(p.locator(".viz-carousel-count").inner_text(),"1 / 3")
+        p.get_by_role("button",name="調整設計").tap()
+        ui = p.locator(".viz-tweaks-panel")
+        self.assertTrue(ui.locator("button,input,select,textarea").evaluate_all(
+            "els=>els.every(e=>{const r=e.getBoundingClientRect();return r.width>=44&&r.height>=44})"))
+        self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"),320)
+        size = ui.get_by_role("spinbutton")
+        size.fill("7")
+        size.press("Enter")
+        self.assertEqual(size.get_attribute("aria-invalid"),"true")
+        size.press("Escape")
+        self.assertEqual(size.input_value(),"4")
+        size.fill("20")
+        self.assertEqual(ui.get_by_role("slider").input_value(),"20")
+        self.assertEqual(ui.locator(".viz-tweak-step").last.get_attribute("aria-disabled"),"true")
+        ui.get_by_role("slider").press("ArrowLeft")
+        self.assertEqual(size.input_value(),"18")
+        color = ui.get_by_role("textbox",name="Accent HEX")
+        color.fill("bad")
+        color.press("Enter")
+        self.assertEqual(color.get_attribute("aria-invalid"),"true")
+        self.assertEqual(p.evaluate("example.states[0].color"),"#b4befe")
+        color.fill("20AB77")
+        color.press("Tab")
+        self.assertEqual(color.input_value(),"#20ab77")
+        self.assertEqual(ui.locator("[type=color]").input_value(),"#20ab77")
+        self.assertIn("18 · #20ab77",p.locator("[aria-label=Strip]:visible").first.inner_text())
+        ui.locator(".viz-tweak-feedback").tap()
+        self.assertIn("Accent (--accent)  #b4befe → #20ab77",p.locator("dialog textarea").input_value())
+        p.keyboard.press("Escape")
+        p.locator(".viz-carousel-prev").tap()
+        self.assertEqual(ui.locator(".viz-tweaks-empty").inner_text(),"此方案沒有可調選項")
+        p.locator(".viz-carousel-next").tap()
+        self.assertEqual(size.input_value(),"18")
+        ui.locator(".viz-tweak-preview").tap()
+        p.evaluate("example.tools.forEach(t=>t.dispose())")
+        self.assertEqual(p.evaluate("example.states[0].size"),18)
+        self.assertEqual(p.locator(".viz-tweaks-root,.viz-tweaks-toggle,[data-viz-design]").count(),0)
+
+    def test_tweak_layout_and_export(self):
+        from export_png import page_png
+        p = self.tweak_page("carousel",1024)
+        p.set_viewport_size(dict(width=1024,height=470))
+        before = page_png(p,1024,1,[])
+        p.locator(".viz-tweaks-toggle").click()
+        ui = p.locator(".viz-tweaks-panel")
+        self.assertTrue(ui.evaluate("""el=>{
+          const scroll=el.querySelector('.viz-tweaks-scroll'),rect=scroll.getBoundingClientRect();
+          const action=el.querySelector('.viz-tweaks-note').getBoundingClientRect();
+          return scroll.scrollHeight>scroll.clientHeight && rect.bottom<=action.top &&
+            document.elementFromPoint(action.left+5,action.top+5).tagName==='TEXTAREA' &&
+            el.getBoundingClientRect().left>=document.querySelector('.viz-carousel').getBoundingClientRect().right;
+        }"""))
+        self.assertEqual(before,page_png(p,1024,1,[]))
+        self.assertTrue(ui.is_visible())
+        ui.get_by_role("spinbutton").fill("10")
+        self.assertNotEqual(before,page_png(p,1024,1,[]))
+        self.assertEqual(ui.get_by_role("spinbutton").input_value(),"10")
+        p.emulate_media(media="print")
+        self.assertTrue(ui.is_hidden())
+        p.emulate_media(media="screen")
+        self.assertTrue(ui.is_visible())
+
+    def test_tweak_shared_only_switch_and_long_page_snapshot(self):
+        from export_png import page_png
+        p = self.app("""<div class="viz-carousel" aria-label="Options">
+          <section data-variant="A">First option</section><section data-variant="B">Second</section>
+          </div><div id="common" aria-label="Common"></div><div style="height:1250px">More</div>
+          <script>
+          const settings = {dense:false};
+          const common = document.getElementById('common');
+          const draw = () => common.textContent = settings.dense ? 'Tight' : 'Normal';
+          draw();
+          new Tweak({container:common,onChange:draw}).addToggle(settings,'dense',{label:'Compact'});
+          </script>""",1080)
+        p.locator(".viz-tweaks-toggle").click()
+        p.get_by_role("switch",name="Compact").click()
+        p.locator(".viz-tweak-preview").click()
+        self.assertEqual(p.locator("#common").inner_text(),"Normal")
+        p.locator(".viz-carousel-next").click()
+        self.assertEqual(p.locator("#common").inner_text(),"Tight")
+        self.assertEqual(p.locator(".viz-tweak-preview").get_attribute("aria-pressed"),"false")
+        p.locator(".viz-tweak-close").click()
+        normal = page_png(p,1080,1,[])
+        p.locator(".viz-tweaks-toggle").click()
+        p.locator(".viz-tweaks-note").fill("This note is private")
+        p.locator(".viz-tweak-feedback").click()
+        self.assertEqual(p.locator(".viz-draft button").count(),2)
+        self.assertTrue(normal == page_png(p,1080,1,[]),"Design feedback leaked into the PNG")
+        self.assertIn("This note is private",p.locator(".viz-draft textarea").input_value())
+        self.assertTrue(p.locator(".viz-draft").is_visible())
+
     def test_live_range_and_reset(self):
         form = """<form class="panel">
         <div class="row">
@@ -888,6 +1118,8 @@ class Charts(unittest.TestCase):
             page.goto(path.as_uri())
             toggle = page.locator("[data-viz-annotate-toggle]")
             self.assertEqual(toggle.get_attribute("aria-label"), "Annotations")
+            self.assertEqual(page.locator(".viz-theme-bar > button").count(),2)
+            initial_box = toggle.bounding_box()
             toggle.click()
             self.assertEqual(toggle.get_attribute("aria-pressed"), "true")
             self.assertEqual(page.locator(".viz-annot-overlay").count(), 1)
@@ -955,6 +1187,8 @@ class Charts(unittest.TestCase):
             page.wait_for_selector(".viz-note-pin")
             self.assertEqual(page.locator(".viz-note-pin").count(), 1)
             self.assertEqual(page.locator(".viz-annot-count").inner_text(), "1")
+            self.assertEqual(toggle.get_attribute("title"), "Annotations (1)")
+            self.assertEqual(toggle.bounding_box(), initial_box)
             page.locator(".viz-note-pin").first.click()
             self.assertTrue(page.locator(".viz-note-composer").is_visible())
             self.assertEqual(toggle.get_attribute("aria-pressed"), "false")

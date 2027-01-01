@@ -13,6 +13,59 @@ _PROBE = """async () => {
   const samples=[];
   const measure=MEASURE_PAGE;
   const wait=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  function inspectView(baseline,name){
+    const current=measure();
+    for(const key of ['errors','invalid','controlHits','partial','cut','clipped','hits','smallLabels','contrast']){
+      const extra=current[key].filter(x=>!baseline[key].some(y=>JSON.stringify(x)===JSON.stringify(y)));
+      if(!extra.length)continue;
+      const summary=name+', '+key+': '+extra.slice(0,2).join(' · ');
+      samples.push(key==='errors'?{failure:true,summary}:{advice:true,review:key!=='partial'||extra.some(x=>x.startsWith('clip ')),view:true,summary});
+    }
+  }
+  for(const root of [...document.querySelectorAll('.viz-carousel')].slice(0,4)){
+    if(root.closest('[inert],[hidden]')||!root.getBoundingClientRect().width)continue;
+    const pages=[...root.querySelectorAll(':scope > [data-variant]')];
+    if(pages.length<2)continue;
+    const picker=root.querySelector(':scope > .viz-carousel-controls > select');
+    const active=()=>pages.filter(p=>!p.hidden&&p.getBoundingClientRect().width);
+    const original=picker?.selectedIndex,baseline=measure();
+    const seen=pages.length>8?[0,Math.floor(pages.length/2),pages.length-1]:pages.map((_,i)=>i);
+    const show=async i=>{
+      picker.selectedIndex=i;
+      picker.dispatchEvent(new Event('change'));
+      await wait();
+    };
+    const valid=i=>active().length===1&&active()[0]===pages[i]&&root.dataset.activeVariant===pages[i].dataset.variant;
+    let ok=original>=0&&picker.options.length===pages.length&&valid(original);
+    if(ok){
+      try{
+        for(const i of seen){
+          if(i===original)continue;
+          await show(i);
+          ok&&=valid(i)&&document.documentElement.scrollWidth<=innerWidth+1;
+          inspectView(baseline,'design '+(i+1)+' ('+pages[i].dataset.variant+')');
+        }
+      }finally{await show(original);}
+      ok&&=valid(original);
+    }
+    const summary='carousel · '+seen.length+'/'+pages.length+' designs · visibility + return';
+    samples.push(ok?{type:'carousel',changed:true,summary}:{failure:true,summary});
+  }
+  const design=document.querySelector('.viz-tweaks-toggle[aria-expanded=false]:not([hidden])');
+  if(design){
+    const baseline=measure(),focus=document.activeElement,x=scrollX,y=scrollY;
+    design.click();await wait();
+    const panel=document.getElementById(design.getAttribute('aria-controls'));
+    let ok=design.getAttribute('aria-expanded')==='true'&&!!panel?.getBoundingClientRect().width&&
+      !!panel.querySelector('.viz-tweak,.viz-tweaks-empty')&&panel.scrollWidth<=panel.clientWidth+1&&
+      document.documentElement.scrollWidth<=innerWidth+1;
+    inspectView(baseline,'design controls');
+    if(design.getAttribute('aria-expanded')==='true')design.click();
+    focus?.focus({preventScroll:true});scrollTo(x,y);await wait();
+    ok&&=panel.hidden&&design.getAttribute('aria-expanded')==='false';
+    const summary='design controls · open + layout + close';
+    samples.push(ok?{type:'tweak',changed:true,summary}:{failure:true,summary});
+  }
   for(const root of [...document.querySelectorAll('.viz-compare')].slice(0,4)){
     if(root.closest('[inert]')||!root.getBoundingClientRect().width)continue;
     const tabs=[...root.querySelectorAll(':scope > dash-tabs > [role=tab]')];
@@ -35,13 +88,7 @@ _PROBE = """async () => {
         document.documentElement.scrollWidth<=innerWidth+1;
       if(!ok||original===i)continue;
       // A layout audit of the initial page alone misses defects on other tabs.
-      const current=measure();
-      for(const key of ['errors','invalid','controlHits','partial','cut','clipped','hits','smallLabels','contrast']){
-        const extra=current[key].filter(x=>!baseline[key].some(y=>JSON.stringify(x)===JSON.stringify(y)));
-        if(!extra.length)continue;
-        const summary='page '+(i+1)+' ('+panel.dataset.variant+'), '+key+': '+extra.slice(0,2).join(' · ');
-        samples.push(key==='errors'?{failure:true,summary}:{advice:true,review:key!=='partial'||extra.some(x=>x.startsWith('clip ')),view:true,summary});
-      }
+      inspectView(baseline,'page '+(i+1)+' ('+panel.dataset.variant+')');
     }
     if(original>=0){tabs[original].click();await wait();ok&&=selected()[0]===first;}
     const summary='comparison · '+seen.length+'/'+pages.length+' pages · visibility + stable frame + return';
@@ -1103,7 +1150,7 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False, png=Fal
                                 print("窄屏標籤相碰。優先換行或增加間距，保留完整名稱。")
                     resize(360)
                     failures.extend(f"touch resize: {msg}" for msg in errors[prior:])
-                built_in = page.locator(".vf, .viz-compare, viz-waterfall, viz-calendar, viz-flame-chart, viz-stack-trace, dash-table").count()
+                built_in = page.locator(".vf, .viz-compare, .viz-carousel, .viz-tweaks-toggle, viz-waterfall, viz-calendar, viz-flame-chart, viz-stack-trace, dash-table").count()
                 has_toggle = page.locator("[data-viz-theme-toggle]").count()
                 if not errors and width in (800, 360) and (test is not None or built_in or has_toggle):
                     prior=len(errors)

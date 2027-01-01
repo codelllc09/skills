@@ -33,6 +33,19 @@
       /* opaque origin or storage disabled: keep in memory */
     }
   };
+  // ---------------------------------------------------------------- toolbar
+  const toolIcon = paths => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  function toolButton(cls, click) {
+    const button = document.createElement("button");
+    button.className = "viz-toolbar-button " + cls;
+    button.type = "button";
+    button.addEventListener("click", click);
+    return button;
+  }
+  function toolLabel(button, label) {
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
   // ---------------------------------------------------------------- theme
   const themeKey = "visualize:theme";
   const themeMedia = globalThis.matchMedia?.("(prefers-color-scheme: dark)") ?? null;
@@ -46,8 +59,8 @@
   let themeButton = null;
   const effectiveTheme = () => themePreference || (themeMedia?.matches ? "dark" : "light");
   const themeIcon = {
-    light: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>',
-    dark: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11Z"/></svg>',
+    light: toolIcon('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>'),
+    dark: toolIcon('<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11Z"/>'),
   };
   function paintThemeToggle() {
     if (!themeButton) return;
@@ -56,8 +69,7 @@
       ? langText("切換至明亮主題", "切换至明亮主题", "Switch to light theme")
       : langText("切換至黑暗主題", "切换至黑暗主题", "Switch to dark theme");
     themeButton.innerHTML = themeIcon[next];
-    themeButton.setAttribute("aria-label", label);
-    themeButton.title = label;
+    toolLabel(themeButton, label);
   }
   const syncTheme = (notify = true) => {
     if (themePreference) document.documentElement.dataset.vizTheme = themePreference;
@@ -87,11 +99,8 @@
     const bar = document.createElement("div");
     bar.className = "viz-theme-bar";
     bar.dataset.vizThemeBar = "";
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "viz-theme-toggle";
+    const button = toolButton("viz-theme-toggle", toggleTheme);
     button.dataset.vizThemeToggle = "";
-    button.addEventListener("click", toggleTheme);
     bar.append(button);
     document.body.prepend(bar);
     themeButton = button;
@@ -392,20 +401,21 @@
     root.dataset.vizCarouselReady = "1";
     root.setAttribute("role", "group");
     if (root.matches(".viz-compare")) return initComparison(root, panels);
+    const name = i => panels[i].dataset.variant || langText("方案 ","方案 ","Variant ") + (i + 1);
     panels.forEach((panel, i) => {
       panel.hidden = i !== 0;
       panel.setAttribute("role", "group");
-      if (!panel.hasAttribute("aria-label")) panel.setAttribute("aria-label", panel.dataset.variant || `Variant ${i + 1}`);
+      if (!panel.hasAttribute("aria-label")) panel.setAttribute("aria-label", name(i));
     });
     root.dataset.activeVariant = panels[0].dataset.variant || "";
     if (panels.length === 1) return;
     const controls = document.createElement("div");
     controls.className = "viz-carousel-controls";
     controls.innerHTML =
-      `<button type="button" class="viz-carousel-prev" aria-label="${esc(root.dataset.previousLabel || "Previous variant")}">${chevron(-1)}</button>` +
+      `<button type="button" class="viz-carousel-prev" aria-label="${esc(root.dataset.previousLabel || langText("上一個方案","上一个方案","Previous variant"))}">${chevron(-1)}</button>` +
       `<span class="viz-carousel-count tabular-nums"></span>` +
-      `<select class="viz-carousel-select" aria-label="${esc(root.getAttribute("aria-label") || "Variants")}"></select>` +
-      `<button type="button" class="viz-carousel-next" aria-label="${esc(root.dataset.nextLabel || "Next variant")}">${chevron(1)}</button>`;
+      `<select class="viz-carousel-select" aria-label="${esc(root.getAttribute("aria-label") || langText("方案","方案","Variants"))}"></select>` +
+      `<button type="button" class="viz-carousel-next" aria-label="${esc(root.dataset.nextLabel || langText("下一個方案","下一个方案","Next variant"))}">${chevron(1)}</button>`;
     const prev = controls.querySelector(".viz-carousel-prev");
     const next = controls.querySelector(".viz-carousel-next");
     const count = controls.querySelector(".viz-carousel-count");
@@ -413,7 +423,7 @@
     panels.forEach((panel, i) => {
       const opt = document.createElement("option");
       opt.value = String(i);
-      opt.textContent = panel.dataset.variant || `Variant ${i + 1}`;
+      opt.textContent = name(i);
       select.append(opt);
     });
     const status = document.createElement("span");
@@ -437,152 +447,442 @@
   };
 
   /* @viz-feature:tweak:start */
-  // ---------------------------------------------------------------- Tweak
+  // Design controls are opt-in. A group takes its scope from the product element,
+  // not its label (different variants often use identical labels).
   const tweakGroups = new Set();
-  let tweakRoot = null;
-  let tweakPanelOpen = false;
-  const renderTweaks = () => {
+  const tweakVariant = ".viz-carousel > [data-variant],.viz-compare > [data-variant]";
+  const tweakScope = group => group.container.closest(tweakVariant);
+  const tweakVisible = node => node.isConnected && !node.closest("[hidden],[inert],[aria-hidden=true]");
+  const tweakName = g => g.container.getAttribute("aria-label") || g.container.id || langText("元件","组件","Component");
+  const tweakNode = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    el.className = cls;
+    if (text != null) el.textContent = text;
+    return el;
+  };
+  const tweakButton = (cls, text, click) => {
+    const button = tweakNode("button",cls,text);
+    button.type = "button";
+    button.onclick = click;
+    return button;
+  };
+  const tweakChanged = b => !Object.is(b.object[b.property],b.initial);
+  const tweakDirty = group => group.bindings.some(tweakChanged);
+  let tweakUI, tweakPreview, tweakObserver;
+  function tweakPath(panel) {
+    const path = [];
+    while (panel) {
+      const root = panel.parentElement;
+      path.unshift(panel.dataset.variant);
+      if (root.getAttribute("aria-label")) path.unshift(root.getAttribute("aria-label"));
+      panel = root.closest(tweakVariant);
+    }
+    return path.join(" › ");
+  }
+  // Update the whole model before callbacks read related properties.
+  function applyTweaks(groups, saved) {
+    for (const g of groups) {
+      for (const b of g.bindings) b.object[b.property] = saved?.has(b) ? saved.get(b) : b.initial;
+    }
+    for (const g of groups) {
+      try { g.onChange?.(); } catch (e) { console.error(e); }
+    }
+  }
+  function restoreTweaks() {
+    if (!tweakPreview) return;
+    const { groups, saved } = tweakPreview;
+    tweakPreview = null;
+    applyTweaks(groups,saved);
+  }
+  function tweakSummary(note) {
+    const groups = [...tweakGroups].filter(g => g.container.isConnected);
+    const variants = [...document.querySelectorAll(tweakVariant)].filter(tweakVisible);
+    const lines = [langText("設計調整","设计调整","Design changes") + " · " + document.title];
+    for (const panel of variants) {
+      if (panel.querySelector(tweakVariant)) continue;
+      lines.push(langText("目前方案","当前方案","Selected") + " · " + tweakPath(panel));
+    }
+    const value = (b, v) => {
+      if (b.type === "toggle") return v ? langText("開","开","On") : langText("關","关","Off");
+      if (b.type === "select") {
+        const opt = b.options.find(o => typeof o === "object" && o.value === v);
+        if (opt?.label && opt.label !== v) return opt.label + " (" + v + ")";
+      }
+      return String(v) + (b.unit || "");
+    };
+    for (const g of groups.filter(tweakDirty)) {
+      const scope = tweakScope(g);
+      const name = scope ? tweakPath(scope) : variants.length ? langText("共享設定","共享设置","Shared") : "";
+      const component = tweakName(g);
+      lines.push("",name && (component === name || component === scope?.dataset.variant) ? name :
+        [name,component].filter(Boolean).join(" · "));
+      for (const b of g.bindings.filter(tweakChanged)) {
+        const ref = b.reference ? " (" + b.reference + ")" : "";
+        lines.push("- " + b.label + ref + "  " + value(b,b.initial) + " → " + value(b,b.object[b.property]));
+      }
+    }
+    if (note.trim()) lines.push("",langText("補充意見","补充意见","Notes"),note.trim());
+    return lines.join("\n");
+  }
+  function reviewTweaks(note) {
+    const dialog = draft(tweakSummary(note));
+    // Only an explicitly connected host can offer an editor. Standalone files stay offline.
+    const write = globalThis.visualizeState?.writeDraft;
+    if (!write) return;
+    const body = dialog.querySelector("textarea"), status = dialog.querySelector("[role=status]");
+    const actions = dialog.querySelector("div");
+    actions.lastElementChild.classList.remove("btn-primary");
+    const controller = new AbortController();
+    dialog.addEventListener("close",() => controller.abort(),{once:true});
+    const use = tweakButton("btn btn-primary",langText("放入 Pi","放入 Pi","Use in Pi"),async () => {
+      body.readOnly = use.disabled = true;
+      status.textContent = langText("請在 Pi 確認…","请在 Pi 确认…","Confirm in Pi…");
+      let code;
+      try { code = await write(body.value,controller.signal); } catch { code = 0; }
+      body.readOnly = use.disabled = false;
+      status.textContent = code === 200 ? langText("已放入 Pi 輸入框，尚未傳送。","已放入 Pi 输入框，尚未发送。","Placed in Pi. Nothing sent.") :
+        code === 409 ? langText("Pi 輸入框非空或正在確認。","Pi 输入框非空或正在确认。","Pi is busy or has a draft.") :
+        code === 403 ? langText("已取消。","已取消。","Cancelled.") :
+        code === 413 ? langText("草稿過長，請縮短或複製。","草稿过长，请缩短或复制。","Shorten the draft or copy it.") :
+        langText("無法放入 Pi，請複製。","无法放入 Pi，请复制。","Pi unavailable. Copy the draft.");
+    });
+    status.textContent = langText("放入 Pi 後仍需手動傳送。","放入 Pi 后仍需手动发送。","Review in Pi before sending.");
+    actions.append(use);
+  }
+  function updateTweakStatus() {
+    const { preview, fields, count, actions, resets } = tweakUI;
+    const original = !!tweakPreview;
+    const changes = [...tweakGroups].reduce((n,g) => n + (g.container.isConnected ?
+      g.bindings.filter(b => original && tweakPreview.saved.has(b)
+        ? !Object.is(tweakPreview.saved.get(b),b.initial) : tweakChanged(b)).length : 0),0);
+    count.textContent = changes ? changes + langText(" 項調整"," 项调整",changes === 1 ? " change" : " changes") : "";
+    count.hidden = !changes;
+    preview.textContent = original ? langText("回到調整","返回调整","Back to edits") : langText("預覽原始","预览原始","Preview original");
+    preview.setAttribute("aria-pressed",String(original));
+    preview.setAttribute("aria-disabled",String(!original && ![...tweakGroups].some(g => tweakVisible(g.container) && tweakDirty(g))));
+    fields.disabled = original;
+    actions.disabled = original;
+    for (const [button,groups] of resets) button.setAttribute("aria-disabled",String(!groups.some(tweakDirty)));
+  }
+  function toggleTweakPreview() {
+    if (tweakPreview) restoreTweaks();
+    else {
+      const groups = [...tweakGroups].filter(g => tweakVisible(g.container));
+      if (!groups.some(tweakDirty)) return;
+      const saved = new Map();
+      for (const g of groups) for (const b of g.bindings) saved.set(b,b.object[b.property]);
+      tweakPreview = {groups,saved};
+      applyTweaks(groups);
+    }
+    for (const sync of tweakUI.sync) sync();
+    updateTweakStatus();
+  }
+  function tweakRow(group,b) {
+    const row = tweakNode("div","viz-tweak viz-tweak-" + b.type);
+    const caption = tweakNode("label","viz-tweak-label",b.label);
+    const control = tweakNode("div","viz-tweak-control");
+    const id = "viz-tweak-" + (++tweakUI.sequence);
+    const hint = tweakNode("small","viz-tweak-error");
+    hint.id = id + "-help";
+    hint.setAttribute("role","status");
+    caption.htmlFor = id;
+    if (b.reference) {
+      const ref = tweakNode("code","",b.reference);
+      ref.title = b.reference;
+      caption.append(ref);
+    }
+    row.append(caption,control);
+    const input = tweakNode(b.type === "select" ? "select" : "input","");
+    input.id = id;
+    input.setAttribute("aria-label",b.label);
+    let sync = () => { input.value = b.object[b.property]; };
+    const change = value => {
+      if (tweakPreview || Object.is(value,b.object[b.property])) return;
+      b.object[b.property] = value;
+      try { group.onChange?.(); } catch (e) { console.error(e); }
+      sync();
+      updateTweakStatus();
+    };
+    if (b.type === "toggle") {
+      input.type = "checkbox";
+      input.setAttribute("role","switch");
+      sync = () => { input.checked = b.object[b.property]; };
+      input.onchange = () => change(input.checked);
+      control.append(input);
+    } else if (b.type === "select") {
+      for (const opt of b.options) {
+        const item = typeof opt === "string" ? {value:opt} : opt;
+        input.append(new Option(item.label ?? item.value,item.value));
+      }
+      input.onchange = () => change(input.value);
+      control.append(input);
+    } else {
+      const color = b.type === "color";
+      const editor = tweakNode("input","viz-tweak-entry");
+      editor.setAttribute("aria-label",b.label + (color ? " HEX" : langText("數值","数值"," value")));
+      editor.setAttribute("aria-describedby",hint.id);
+      const help = color ? "#RRGGBB" :
+        b.min + " – " + b.max + (b.step === "any" ? "" : " · " + langText("步長 ","步长 ","Step ") + b.step);
+      editor.title = help;
+      const valid = () => color ? /^#?[0-9a-f]{6}$/i.test(editor.value.trim()) : editor.value !== "" && editor.validity.valid;
+      let down, up;
+      const clear = () => { hint.textContent = ""; editor.removeAttribute("aria-invalid"); };
+      sync = () => {
+        const value = b.object[b.property];
+        input.value = value;
+        if (document.activeElement !== editor) { editor.value = value; clear(); }
+        if (down) {
+          down.setAttribute("aria-disabled",String(+value <= +b.min));
+          up.setAttribute("aria-disabled",String(+value + +b.step > +b.max + +b.step * 1e-8));
+        }
+      };
+      if (color) {
+        input.type = "color";
+        input.oninput = () => change(input.value);
+        editor.spellcheck = false;
+        editor.maxLength = 7;
+        editor.autocomplete = "off";
+        control.append(input,editor);
+      } else {
+        const limits = {min:b.min,max:b.max,step:b.step};
+        Object.assign(input,{type:"range",...limits});
+        Object.assign(editor,{type:"number",inputMode:"decimal",...limits});
+        const step = dir => tweakButton("viz-tweak-step",dir > 0 ? "+" : "−",e => {
+          if (e.currentTarget.getAttribute("aria-disabled") === "true") return;
+          if (dir > 0) input.stepUp(); else input.stepDown();
+          change(input.valueAsNumber);
+        });
+        if (b.step !== "any") {
+          down = step(-1); up = step(1);
+          down.setAttribute("aria-label",langText("減少","减少","Decrease ") + b.label);
+          up.setAttribute("aria-label",langText("增加","增加","Increase ") + b.label);
+          control.append(down);
+        }
+        control.append(editor);
+        if (b.unit) control.append(tweakNode("span","viz-tweak-unit",b.unit));
+        if (up) control.append(up);
+        input.oninput = () => change(input.valueAsNumber);
+        row.append(input);
+      }
+      const commit = () => {
+        if (!valid()) {
+          hint.textContent = help;
+          editor.setAttribute("aria-invalid","true");
+          return false;
+        }
+        clear();
+        const value = color ? "#" + editor.value.trim().replace(/^#/,"").toLowerCase() : editor.valueAsNumber;
+        change(value);
+        return true;
+      };
+      editor.oninput = () => { if (valid()) commit(); else clear(); };
+      editor.onblur = () => { editor.value = b.object[b.property]; clear(); };
+      editor.onkeydown = e => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (commit()) editor.select();
+        } else if (e.key === "Escape" && (editor.value !== String(b.object[b.property]) || !valid())) {
+          e.preventDefault(); e.stopPropagation();
+          editor.value = b.object[b.property]; clear(); editor.select();
+        }
+      };
+      row.append(hint);
+    }
+    tweakUI.sync.push(sync);
+    sync();
+    return row;
+  }
+  function paintTweaks() {
+    const { fields, sync, resets } = tweakUI;
+    fields.replaceChildren();
+    sync.length = resets.length = 0;
+    const sections = new Map();
+    const variants = !!document.querySelector(tweakVariant);
+    for (const g of tweakGroups) {
+      if (!g.bindings.length || !g.container.isConnected) continue;
+      const scope = tweakScope(g);
+      if (!tweakVisible(g.container)) continue;
+      if (!sections.has(scope)) sections.set(scope,[]);
+      sections.get(scope).push(g);
+    }
+    if (!sections.size) fields.append(tweakNode("p","viz-tweaks-empty",
+      langText("此方案沒有可調選項","此方案没有可调选项","No controls for this design")));
+    for (const [scope,groups] of [...sections].sort(([a],[b]) => Number(!a)-Number(!b))) {
+      const title = scope ? tweakPath(scope) : variants ? langText("共享設定","共享设置","Shared settings")
+        : langText("設定","设置","Settings");
+      const head = tweakNode("div","viz-tweaks-scope");
+      const reset = tweakButton("viz-tweak-reset",langText("重設","重置","Reset"),() => {
+        if (tweakPreview || !groups.some(tweakDirty)) return;
+        applyTweaks(groups);
+        for (const fn of sync) fn();
+        updateTweakStatus();
+      });
+      reset.setAttribute("aria-label",reset.textContent + " " + title);
+      reset.title = reset.getAttribute("aria-label");
+      resets.push([reset,groups]);
+      head.append(tweakNode("strong","",title),reset);
+      fields.append(head);
+      for (const g of groups) {
+        const section = tweakNode("div","viz-tweaks-group");
+        const name = tweakName(g);
+        section.setAttribute("role","group");
+        section.setAttribute("aria-label",name);
+        if (name !== title && name !== scope?.dataset.variant && (groups.length > 1 || !g.container.matches(variantSelector)))
+          section.append(tweakNode("h4","",name));
+        for (const b of g.bindings) section.append(tweakRow(g,b));
+        fields.append(section);
+      }
+    }
+    fields.parentElement.scrollTop = 0;
+    tweakUI.panel.scrollTop = 0;
+    updateTweakStatus();
+  }
+  function setTweaksOpen(open) {
+    const { panel, toggle } = tweakUI;
+    restoreTweaks();
+    panel.hidden = !open;
+    document.documentElement.toggleAttribute("data-viz-design",open);
+    toggle.setAttribute("aria-expanded",String(open));
+    if (open) {
+      paintTweaks();
+      panel.focus({preventScroll:true});
+      if (getComputedStyle(panel).position !== "fixed") panel.scrollIntoView({block:"nearest"});
+    } else toggle.focus();
+  }
+  function makeTweakPanel() {
+    const panel = tweakNode("div","viz-tweaks-root viz-tweaks-panel");
+    panel.id = "viz-tweaks-panel";
+    panel.hidden = true;
+    panel.tabIndex = -1;
+    panel.setAttribute("role","region");
+    const title = langText("設計控件","设计控件","Design controls");
+    panel.setAttribute("aria-label",title);
+    const toggle = toolButton("viz-tweaks-toggle",() => setTweaksOpen(panel.hidden));
+    toggle.innerHTML = toolIcon('<path d="M2.5 5H6m5 0h10.5M2.5 12H13m5 0h3.5M2.5 19H6m5 0h10.5"/><circle cx="8.5" cy="5" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="19" r="2.5"/>');
+    toolLabel(toggle,langText("調整設計","调整设计","Adjust design"));
+    toggle.setAttribute("aria-expanded","false");
+    toggle.setAttribute("aria-controls",panel.id);
+    const header = tweakNode("div","viz-tweaks-header");
+    const preview = tweakButton("viz-tweak-preview","",toggleTweakPreview);
+    const close = tweakButton("viz-tweak-close","×",() => setTweaksOpen(false));
+    close.setAttribute("aria-label",langText("關閉設計控件","关闭设计控件","Close design controls"));
+    header.append(tweakNode("strong","",title),preview,close);
+    const scroll = tweakNode("div","viz-tweaks-scroll");
+    const fields = tweakNode("fieldset","viz-tweaks-fields");
+    scroll.append(fields);
+    const actions = tweakNode("fieldset","viz-tweaks-actions");
+    const note = tweakNode("textarea","viz-tweaks-note");
+    note.rows = 2;
+    note.placeholder = langText("補充修改意見…","补充修改意见…","Describe further changes…");
+    note.setAttribute("aria-label",note.placeholder);
+    const count = tweakNode("span","viz-tweaks-count");
+    count.setAttribute("role","status");
+    const feedback = tweakButton("viz-tweak-feedback",langText("帶回對話","带回对话","Continue in chat"),() => {
+      reviewTweaks(note.value);
+    });
+    actions.append(note,count,feedback);
+    panel.append(header,scroll,actions);
+    document.body.append(panel);
+    document.addEventListener("keydown",tweakEscape);
+    window.addEventListener("pagehide",endTweakPreview);
+    return {panel,toggle,preview,count,fields,actions,resets:[],sync:[],sequence:0};
+  }
+  function endTweakPreview() {
+    if (tweakPreview) toggleTweakPreview();
+  }
+  function tweakEscape(e) {
+    if (e.key !== "Escape" || e.defaultPrevented || tweakUI.panel.hidden ||
+        document.querySelector("dialog[open],.viz-annot-overlay")) return;
+    e.preventDefault();
+    if (tweakPreview) toggleTweakPreview();
+    else setTweaksOpen(false);
+  }
+  // Watch only changes to a variant or an ancestor of a bound component.
+  // An onChange that redraws children must not rebuild the focused input.
+  function watchTweaks() {
+    if (tweakObserver) return;
+    tweakObserver = new MutationObserver(records => {
+      const owns = el => el.nodeType === 1 && [...tweakGroups].some(g => el.contains(g.container));
+      for (const record of records) {
+        if (record.type === "attributes" ? (owns(record.target) ||
+            (record.attributeName === "data-active-variant" && record.target.matches(variantSelector))) :
+            [...record.removedNodes,...record.addedNodes].some(owns)) {
+          renderTweaks(); break;
+        }
+      }
+    });
+    tweakObserver.observe(document.body,{childList:true,subtree:true,attributes:true,
+      attributeFilter:["hidden","inert","aria-hidden","data-active-variant"]});
+  }
+  function renderTweaks() {
+    if (document.readyState === "loading") return;
+    restoreTweaks();
     if (!tweakGroups.size) {
-      tweakRoot?.remove();
-      tweakRoot = null;
+      tweakObserver?.disconnect();
+      tweakObserver = null;
+      if (tweakUI) {
+        document.removeEventListener("keydown",tweakEscape);
+        window.removeEventListener("pagehide",endTweakPreview);
+        document.documentElement.removeAttribute("data-viz-design");
+        tweakUI.panel.remove(); tweakUI.toggle.remove();
+        tweakUI = null;
+      }
       return;
     }
-    if (!tweakRoot) {
-      tweakRoot = document.createElement("div");
-      tweakRoot.className = "viz-tweaks-root";
-      tweakRoot.innerHTML =
-        `<div class="viz-tweaks-panel" hidden></div>` +
-        `<button type="button" class="btn btn-sm viz-tweaks-toggle" aria-expanded="false">Design</button>`;
-      document.body.append(tweakRoot);
-      const toggle = tweakRoot.querySelector(".viz-tweaks-toggle");
-      toggle.addEventListener("click", () => {
-        tweakPanelOpen = !tweakPanelOpen;
-        toggle.setAttribute("aria-expanded", String(tweakPanelOpen));
-        renderTweaks();
-      });
-    }
-    const panel = tweakRoot.querySelector(".viz-tweaks-panel");
-    panel.hidden = !tweakPanelOpen;
-    if (!tweakPanelOpen) return;
-    panel.replaceChildren();
-    for (const group of tweakGroups) {
-      if (!group.container?.isConnected) continue;
-      const section = document.createElement("div");
-      section.className = "viz-tweaks-group";
-      const hd = document.createElement("h4");
-      hd.textContent = group.container.getAttribute("aria-label") || group.container.id || "Mockup";
-      section.append(hd);
-      for (const binding of group.bindings) {
-        const row = document.createElement("label");
-        row.className = "viz-tweak";
-        const name = document.createElement("span");
-        name.textContent = binding.label;
-        row.append(name);
-        const fire = () => {
-          try { group.onChange?.(); } catch (e) { console.error(e); }
-          if (binding.type !== "range") return;
-        };
-        if (binding.type === "range") {
-          const input = document.createElement("input");
-          input.type = "range";
-          input.min = binding.min;
-          input.max = binding.max;
-          input.step = binding.step;
-          input.value = binding.object[binding.property];
-          const out = document.createElement("output");
-          out.textContent = `${input.value}${binding.unit || ""}`;
-          input.addEventListener("input", () => {
-            binding.object[binding.property] = input.valueAsNumber;
-            out.textContent = `${input.value}${binding.unit || ""}`;
-            fire();
-          });
-          row.append(out, input);
-          input.style.gridColumn = "1 / -1";
-        } else if (binding.type === "color") {
-          const input = document.createElement("input");
-          input.type = "color";
-          input.value = /^#[0-9a-f]{6}$/i.test(binding.object[binding.property]) ? binding.object[binding.property] : "#000000";
-          input.addEventListener("input", () => { binding.object[binding.property] = input.value; fire(); });
-          row.append(input);
-        } else if (binding.type === "toggle") {
-          const input = document.createElement("input");
-          input.type = "checkbox";
-          input.checked = Boolean(binding.object[binding.property]);
-          input.addEventListener("change", () => { binding.object[binding.property] = input.checked; fire(); });
-          row.append(input);
-        } else if (binding.type === "select") {
-          const select = document.createElement("select");
-          select.className = "form-select";
-          for (const option of binding.options) {
-            const o = document.createElement("option");
-            const value = typeof option === "object" ? option.value : option;
-            o.value = value;
-            o.textContent = typeof option === "object" ? (option.label ?? value) : option;
-            select.append(o);
-          }
-          select.value = binding.object[binding.property];
-          select.addEventListener("change", () => { binding.object[binding.property] = select.value; fire(); });
-          row.append(select);
-        }
-        section.append(row);
+    watchTweaks();
+    const ready = [...tweakGroups].some(g => g.bindings.length && g.container.isConnected);
+    if (ready && !tweakUI) tweakUI = makeTweakPanel();
+    if (tweakUI) {
+      const bar = document.querySelector("[data-viz-theme-bar]") || document.body;
+      if (tweakUI.toggle.parentElement !== bar) bar.prepend(tweakUI.toggle);
+      tweakUI.toggle.hidden = !ready;
+      if (!tweakUI.panel.hidden) {
+        if (ready) paintTweaks();
+        else setTweaksOpen(false);
       }
-      panel.append(section);
     }
-    const actions = document.createElement("div");
-    actions.className = "viz-tweaks-actions";
-    const reset = document.createElement("button");
-    reset.type = "button";
-    reset.className = "btn btn-sm";
-    reset.textContent = "Reset";
-    reset.addEventListener("click", () => {
-      for (const group of tweakGroups) {
-        for (const b of group.bindings) b.object[b.property] = b.initial;
-        try { group.onChange?.(); } catch (e) { console.error(e); }
-      }
-      renderTweaks();
-    });
-    actions.append(reset);
-    panel.append(actions);
-  };
+  }
   class Tweak {
-    constructor({ container, onChange } = {}) {
+    constructor({container,onChange} = {}) {
+      if (!(container instanceof Element)) throw TypeError("Tweak requires a container element");
       this.container = container;
       this.onChange = onChange;
       this.bindings = [];
       this.supported = true;
       this.disposed = false;
-      tweakGroups.add(this);
     }
-    _add(type, object, property, options = {}) {
-      if (this.bindings.length >= 12) throw new RangeError("Tweak supports at most 12 controls per component");
-      const binding = { type, object, property, initial: object[property], ...options };
+    _add(type,object,property,options) {
+      if (this.disposed) throw Error("Tweak has been disposed");
+      if (this.bindings.length >= 12) throw RangeError("Tweak supports at most 12 controls per component");
+      if (options.reference && !/^[\p{L}\p{N}_./:@$#-]+$/u.test(options.reference))
+        throw TypeError("Tweak reference must be a token or property name");
+      const {label = property, reference} = options;
+      const binding = {type,object,property,label,reference,initial:object[property]};
+      if (type === "range") {
+        const {min=0,max=100,step=1,unit=""} = options;
+        Object.assign(binding,{min,max,step,unit});
+      }
+      if (type === "select") {
+        binding.options = options.options ?? [];
+        if (binding.options.length > 12) throw RangeError("Tweak supports at most 12 options per select");
+      }
       this.bindings.push(binding);
+      tweakGroups.add(this);
       renderTweaks();
       return this;
     }
-    addSlider(object, property, options = {}) {
-      return this._add("range", object, property, {
-        min: options.min ?? 0, max: options.max ?? 100, step: options.step ?? 1,
-        unit: options.unit ?? "", label: options.label ?? property,
-      });
-    }
-    addColorPicker(object, property, options = {}) {
-      return this._add("color", object, property, { label: options.label ?? property });
-    }
-    addToggle(object, property, options = {}) {
-      return this._add("toggle", object, property, { label: options.label ?? property });
-    }
-    addSelect(object, property, options = {}) {
-      return this._add("select", object, property, { options: options.options || [], label: options.label ?? property });
-    }
+    addSlider(object,property,options={}) { return this._add("range",object,property,options); }
+    addColorPicker(object,property,options={}) { return this._add("color",object,property,options); }
+    addToggle(object,property,options={}) { return this._add("toggle",object,property,options); }
+    addSelect(object,property,options={}) { return this._add("select",object,property,options); }
     dispose() {
+      restoreTweaks();
       this.disposed = true;
       tweakGroups.delete(this);
       renderTweaks();
     }
   }
   globalThis.Tweak = Tweak;
-
   /* @viz-feature:tweak:end */
 
   /* @viz-feature:dash:start */
@@ -2466,7 +2766,7 @@
   function initAnnotations() {
     const tr = (t, s, e) => langText(t, s, e);
     const storageKey = "visualize:annotations:" + location.pathname + location.search;
-    const SKIP = ".viz-theme-bar,.viz-note-panel,.viz-note-layer,.viz-annot-overlay,.viz-note-composer,.viz-annot-bar,dialog";
+    const SKIP = ".viz-theme-bar,.viz-tweaks-root,.viz-note-panel,.viz-note-layer,.viz-annot-overlay,.viz-note-composer,.viz-annot-bar,dialog";
     const make = (tag, cls, text) => {
       const node = document.createElement(tag);
       if (cls) node.className = cls;
@@ -2909,11 +3209,10 @@
     }
     function renderPanel() {
       if (button && countEl) {
-        countEl.textContent = String(items.length);
+        countEl.textContent = items.length > 99 ? "99+" : String(items.length);
         countEl.hidden = !items.length;
         const name = tr("批註", "批注", "Annotations") + (items.length ? " (" + items.length + ")" : "");
-        button.setAttribute("aria-label", name);
-        button.title = name;
+        toolLabel(button, name);
       }
       updateHintBar();
       if (!panel || !listEl) return;
@@ -3080,18 +3379,14 @@
       document.body.prepend(bar);
     }
     if (!document.querySelector("[data-viz-annotate-toggle]")) {
-      button = make("button", "viz-annot-toggle");
-      button.type = "button";
+      button = toolButton("viz-annot-toggle", () => setActive(!active));
       button.dataset.vizAnnotateToggle = "";
       button.setAttribute("aria-pressed", "false");
-      button.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg><span></span><span class="viz-annot-count" hidden></span>';
-      button.querySelector("span").textContent = tr("批註", "批注", "Annotate");
-      countEl = button.querySelector(".viz-annot-count");
-      button.addEventListener("click", () => setActive(!active));
+      button.innerHTML = toolIcon('<path d="M6 3.5h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-8L4 21v-4.3a3 3 0 0 1-1-2.2v-8a3 3 0 0 1 3-3Z"/><path d="M7.5 8.5h9m-9 4h5.5"/>');
+      countEl = make("span", "viz-annot-count");
+      countEl.setAttribute("aria-hidden", "true");
+      button.append(countEl);
       bar.prepend(button);
-      const name = tr("批註", "批注", "Annotations");
-      button.setAttribute("aria-label", name);
-      button.title = name;
     }
     observer = new MutationObserver(mutations => {
       if (!active && !items.length) return;
@@ -3124,6 +3419,9 @@
     initAnnotations();
     initTabs();
     for (const root of document.querySelectorAll(variantSelector)) initCarousel(root);
+    /* @viz-feature:tweak:start */
+    renderTweaks();
+    /* @viz-feature:tweak:end */
     /* @viz-feature:icons:start */
     scanIcons();
     /* @viz-feature:icons:end */

@@ -53,7 +53,7 @@
 
 ## 设计控件（Tweak）
 
-运行时提供 `globalThis.Tweak`，把控件绑定到对象属性，并自动生成悬浮的 Design 面板（开关、重置、预览、提交式重置都在页内完成）。不要 import 其它 Tweak 脚本，不自己造面板或回调 ID。
+绑定参数后，点右上角的滑杆图标「调整设计」。宽屏在右侧留位，窄屏在预览下方展开。复用内置面板，默认收起。打印和 PNG 仅保留作品的当前效果。
 
 先渲染初始状态，再用可选 helper 守卫，保证独立打开时也能用：
 
@@ -70,22 +70,35 @@ render();
 
 if (globalThis.Tweak) {
   const tweak = new Tweak({ container: player, onChange: render });
-  tweak.addSlider(state, "radius", { label: "圆角", min: 0, max: 40, unit: "px" });
+  tweak.addSlider(state, "radius", { label: "圆角", min: 0, max: 40, unit: "px", reference: "player.radius" });
   tweak.addColorPicker(state, "accent", { label: "主色", reference: "--player-accent" });
   tweak.addToggle(state, "playing", { label: "播放中" });
 }
 ```
 
 - 给每个组件一个有描述性的 `aria-label` 作为分组标题；每个独立可编辑元素各用一个 `Tweak` 实例；保持注册的元素存活，在 `onChange` 更新其样式/后代而不是替换它。
-- 变体轮播中，把 `Tweak` 绑到每个变体内部独立可编辑的组件，并用匹配的 `aria-label`；面板显示当前可见变体的控件，切换设计时保留编辑；绑在变体外的控件对所有设计生效（共享设置）。不要再加一个选择当前变体的 Tweak 下拉。
+- `.viz-carousel` 和 `.viz-compare` 各方案用独立状态对象，`container` 指向方案内的组件。只显示当前方案的控件，切换保留修改。原稿可单独放一页，无需绑定。
+- 共享参数绑在方案外，在 `onChange` 更新相关组件。各方案与共享设置分开重置。「预览原始」临时查看当前方案和共享参数的初值。再次点击、按 Esc、切换或关闭均恢复修改。
 - API：
   - `addSlider(object, property, { min, max, step = 1, unit?, label?, reference? })` 绑定数字；`unit` 是标签里的显示单位，不进数值。
   - `addColorPicker(object, property, { label?, reference? })` 绑定 `#rrggbb` 字符串。
   - `addToggle(object, property, { label?, reference? })` 绑定布尔。
   - `addSelect(object, property, { options, label?, reference? })` 绑定字符串；options 可为字符串或 `{ label, value }`。
 - helper 在调 `onChange` 前更新对象属性（重置与原预览也一样）；`onChange` 必须是本地确定性渲染函数，不做网络写入或不可逆动作；初始值就是当前 mock 状态。
-- 每个组件最多 12 个控件，每个 select 最多 12 个选项；可选 `reference` 提示标识 token 或状态属性（如 `--player-accent`、`player.radius`），只用 `_ - . / : @ $ #`。
+- 每个组件最多 12 个控件，每个 select 最多 12 个选项。可选 `reference` 标明变量或状态属性，限字母、数字和 `_ - . / : @ $ #`。滑杆可直接输入数值，颜色可填六位 HEX。
 - 移除组件前调用 `tweak.dispose()` 清理注册。
+
+## 带回对话
+
+「带回对话」生成可编辑草稿，列出当前选择、各方案与共享设置的改动、原值、新值和补充意见。独立页复制后粘贴。修改仅在本页保留，刷新前先保存草稿。
+
+可选 Pi 交互模式（已测 1.12.0）。`S` 为 skill 目录，单次加载并预览可信的独立页。
+
+```bash
+pi -e "$S/scripts/pi-design.mjs" "/viz-design <HTML 路径>"
+```
+
+打开 Pi 显示的本机链接。只提供该页，禁用外部资源。点「放入 Pi」并在 Pi 确认后填入空白输入框，手动发送。用 `/viz-design stop` 关闭，切换预览、退出或 30 分钟后失效。
 
 ## 质量标准
 

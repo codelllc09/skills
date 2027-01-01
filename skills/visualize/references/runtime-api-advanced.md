@@ -135,7 +135,7 @@ if(q) {
 
 ## 批註
 
-頁面右上角工具列有「批註」按鈕：點擊進入批註模式，底部出現精簡模式列（不会自动展開清單面板）；點選元素、圖表點位或拖曳框選區域後，在點擊位置旁浮出輸入卡片，儲存即新增編號圖釘。模式列的「清單」按鈕才展開批註清單（可編輯、刪除、匯出、下載/匯入 JSON、清除全部）；圖釘也可隨時點擊編輯。按 `Esc`、「完成」或再次點擊工具列按鈕退出。
+點右上角的對話泡泡進入批註模式，角標顯示批註數。點選元素、圖表點位或拖曳框選區域後，填寫並儲存即可新增編號圖釘。點圖釘編輯，點底部「清單」可管理、匯出或匯入批註。按 `Esc`、「完成」或再點一次泡泡退出。
 
 - 批註按頁面自動存在 `localStorage` 的 `visualize:annotations:<pathname><search>`，重新整理仍保留；元素錨點用 CSS 選擇器加相對座標重定位，元素被重繪或找不到時退回最後記錄的文件座標。舊版把表單外層 `<label>` 當目標的批註，載入時會自動轉到對應控制項並清理標籤。
 - 面板的「匯出批註」開啟可編輯 Markdown 草稿（與現有帶回對話草稿相同，複製後貼回對話）；「下載 JSON」另存 `{version, page, exportedAt, annotations}`；「匯入 JSON」可還原批註繼續編輯（會先確認是否取代現有批註）。
@@ -168,7 +168,7 @@ chart.update({ ...nextOption });   // 切换度量/筛选时重绘
 ## 状态、Tweak 与微件
 
 - 状态：`window.visualizeState.get()` / `.set(obj)`（`localStorage`，≤16 KiB）；兼容 `window.openai.widgetState` / `setWidgetState` 及 `openai:set_globals` 事件。獨立頁的 `sendFollowUpMessage({prompt})` 會開啟本機草稿並回傳 `{sent:false}`，不會送訊息。也可在按鈕事件中呼叫 `visualizeState.draft(text)`。
-- `Tweak`：`new Tweak({ container, onChange })`，`addSlider` / `addColorPicker` / `addToggle` / `addSelect`，自动生成悬浮 Design 面板；最多 12 控件/组件。见 `mockups.md`。
+- `new Tweak({ container, onChange })` 生成[设计控件](mockups.md)，支持 `addSlider` / `addColorPicker` / `addToggle` / `addSelect`，每个组件最多 12 项。按方案独立重置、预览原始效果、生成修改草稿。
 - 轮播：`.viz-carousel` + `section[data-variant]`，运行时生成控件，无需 JS。
 - 微件：`<viz-calendar>`、`<viz-waterfall>`、`<viz-flame-chart>`、`<viz-stack-trace>`；API 见 `widgets/*.md`。
 

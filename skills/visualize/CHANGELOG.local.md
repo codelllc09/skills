@@ -89,3 +89,4 @@
 | 2027-01-02 | v62 | assets/figures.css、assets/runtime.css、tests | PNG 收緊表格行距，隱藏空白查詢欄與操作按鈕，保留篩選條件、筆數與頁碼。 |
 | 2027-01-02 | v63 | assets、templates、scripts、references、tests | 收緊儀表板、探索頁和互動元件。寬表自動分行，PNG 保留篩選和讀值。修正淨營收趨勢、缺日、漲跌幅、圖例狀態與隱藏分頁的驗收。 |
 | 2027-01-02 | v64 | SKILL.md、assets、templates、scripts、references、tests | 加入即時日期、可展開的篩選摘要、重設與行內明細。穩定圖表位置和鍵盤焦點，保留最後一條系列。滑桿支援逐格調整和直接輸入，時間與座標沿用顯示單位。 |
+| 2027-01-02 | v65 | SKILL.md、assets、scripts、references、tests | 設計控件依方案顯示，分開重設並可預覽初值。支援數值、HEX、修改草稿和選用的 Pi 編輯器回填。工具列統一為圖示按鈕。驗收輪播和面板，PNG 隱藏控件。 |

@@ -1309,6 +1309,7 @@ def render(source: str, title: str, lang: str | None = None) -> str:
             lang = hint.group(1)
     if not lang:
         lang = infer_language(source)
+    runtime = '<script data-viz-design-api="1">' if "tweak" in features else "<script>"
     return f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1318,7 +1319,7 @@ def render(source: str, title: str, lang: str | None = None) -> str:
 {css}
 </style></head>
 <body>
-{"".join(scripts)}<script>
+{"".join(scripts)}{runtime}
 {js}
 </script>
 <!-- visualize:fragment -->
