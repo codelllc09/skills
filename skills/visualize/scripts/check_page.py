@@ -47,9 +47,9 @@ _PROBE = """async () => {
     const summary='comparison · '+seen.length+'/'+pages.length+' pages · visibility + stable frame + return';
     samples.push(ok?{type:'views',changed:true,summary}:{failure:true,summary});
   }
-  for(const fig of [...document.querySelectorAll('.vf')].slice(0,4)){
+  async function probeFigure(fig){
     const out=fig.querySelector(':scope > .vf-out');
-    if(!out)continue;
+    if(!out)return;
     const violations=new Set();
     const checkRules=where=>{
       for(const flag of out.querySelectorAll('[data-viz-check]')){
@@ -195,7 +195,7 @@ _PROBE = """async () => {
     if(innerWidth>=700&&initialVector&&axis&&out.querySelector('.vf-note')&&out.querySelector('.vf-options')){
       const amounts=s=>[...s.replace(/−/g,'-').matchAll(/([+-]?\\d+(?:\\.\\d+)?)\\s*(°|%|℃|[a-zA-Z]+|厘米|公分|毫米|公尺|秒|分|天|元|人|米)/gu)]
         .map(m=>({n:+m[1],unit:m[2],key:(+m[1])+m[2]}));
-      const unit=amounts(axis.closest('label')?.querySelector('output')?.value||'')[0]?.unit;
+      const unit=amounts(axis.getAttribute('aria-valuetext')||axis.closest('label')?.querySelector('output')?.value||'')[0]?.unit;
       const notes=()=>[...out.querySelectorAll('.vf-note')].map(el=>el.innerText.trim());
       const examples=notes().flatMap(line=>{
         const numbers=amounts(line);
@@ -518,6 +518,25 @@ _PROBE = """async () => {
         label+' · '+n+' 個取樣點始終重合，沒有可見曲線。請檢查取樣函式是否使用自己的參數。連續曲線可用 fn:u=>[x(u),y(u)] 和 domain。單點用 line:false。'});
     }
     await wait();
+  }
+  for(const fig of [...document.querySelectorAll('.vf')].slice(0,4)){
+    // Inert comparison pages have geometry but their visible text is empty.
+    // Activate the page before exercising its controls, then restore the original view.
+    const restore=[];
+    try {
+      for(let pane=fig;pane;pane=pane.parentElement){
+        if(!pane.matches('.viz-compare > [data-variant][inert]'))continue;
+        const tabs=pane.parentElement.querySelector(':scope > dash-tabs');
+        if(!tabs)continue;
+        restore.push([tabs,tabs.value]);
+        tabs.value=pane.dataset.variant.trim();
+      }
+      if(restore.length)await wait();
+      if(!fig.closest('[inert],[hidden]'))await probeFigure(fig);
+    } finally {
+      for(const [tabs,value] of restore)tabs.value=value;
+      if(restore.length)await wait();
+    }
   }
   const frames=document.querySelector('viz-stack-trace');
   if(frames?.querySelector('[data-runtime-toggle]')){

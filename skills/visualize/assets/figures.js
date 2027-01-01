@@ -1147,6 +1147,86 @@
     };
   }
 
+  function nextTick(value,lo,hi,step,dir){
+    const tick=(value-lo)/step;
+    const next=dir>0?Math.floor(tick+1e-8)+1:Math.ceil(tick-1e-8)-1;
+    return Math.min(hi,Math.max(lo,lo+next*step));
+  }
+  // Keep the full-width track. All other input paths feed the same native range.
+  function precisionSlider(label,input,clockEntry){
+    const wrap=$('div','vf-slider'),adjust=$('div','vf-adjust'),output=$('output');
+    const lo=+input.min;
+    let step=+input.step,hi,last;
+    const reading=$('button','vf-reading'),status=$('small','vf-range-status');
+    status.setAttribute('role','status');
+    wrap.setAttribute('role','group');wrap.setAttribute('aria-label',label);
+    input.setAttribute('aria-label',label);input.dataset.vizProbe='range';
+    reading.type='button';reading.append(output);
+    reading.title=tr('點選讀值直接輸入','点击读值直接输入','Click to enter a value');
+    function set(value){
+      if(input.disabled||value===input.valueAsNumber)return;
+      input.value=value;
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    function nudge(dir,name){
+      const btn=$('button','vf-nudge',dir>0?'+':'−');
+      btn.type='button';btn.setAttribute('aria-label',name+label);
+      btn.onclick=()=>{
+        if(btn.getAttribute('aria-disabled')!=='true')set(nextTick(input.valueAsNumber,lo,last,step,dir));
+      };
+      return btn;
+    }
+    const less=nudge(-1,tr('減少','减少','Decrease ')),more=nudge(1,tr('增加','增加','Increase '));
+    if(step>0)adjust.append(less,reading,more);
+    else adjust.append(reading);
+    wrap.append($('span','',label),adjust,input,status);
+    reading.onclick=()=>{
+      const editor=$('input','vf-entry');
+      editor.setAttribute('aria-label',label);
+      if(clockEntry){
+        editor.inputMode='numeric';editor.value=output.value;editor.placeholder='HH:MM';
+      }else{
+        Object.assign(editor,{type:'number',inputMode:'decimal',min:lo,max:hi,step:step>0?step:'any',value:input.value});
+      }
+      const hint=clockEntry?.hint??lo+' – '+hi+(step>0?' · '+tr('步長 ','步长 ','Step ')+step:'');
+      editor.title=hint;
+      function close(apply,focus){
+        let value=editor.valueAsNumber;
+        if(clockEntry){
+          try{value=clockEntry.parse(editor.value.trim().replace(/^(\d{1,2})(\d{2})$/,'$1:$2'))}
+          catch{value=NaN}
+        }
+        const tick=(value-lo)/step;
+        const valid=value===input.valueAsNumber||finite(value)&&value>=lo&&value<=hi&&
+          (!(step>0)||Math.abs(tick-Math.round(tick))<1e-7);
+        if(apply&&!valid&&focus){
+          status.textContent=hint;editor.setAttribute('aria-invalid','true');editor.select();return;
+        }
+        editor.onblur=null;editor.remove();status.textContent='';
+        if(apply&&valid)set(value);
+        if(focus)reading.focus({preventScroll:true});
+      }
+      editor.onkeydown=e=>{
+        if(e.key==='Enter'||e.key==='Escape'){
+          e.preventDefault();e.stopPropagation();close(e.key==='Enter',true);
+        }
+      };
+      editor.oninput=()=>{editor.removeAttribute('aria-invalid');status.textContent=''};
+      editor.onblur=()=>close(true,false);
+      reading.after(editor);editor.focus({preventScroll:true});editor.select();
+    };
+    return {wrap,show(text){
+      hi=+input.max;
+      if(input.step!=='any')step=+input.step;
+      last=step>0?lo+Math.floor((hi-lo)/step+1e-8)*step:hi;
+      output.value=text;input.setAttribute('aria-valuetext',text);
+      reading.setAttribute('aria-label',tr('編輯','编辑','Edit ')+label+' '+text);
+      reading.disabled=input.disabled;
+      const n=input.valueAsNumber;
+      less.setAttribute('aria-disabled',String(input.disabled||n<=lo+step*1e-8));
+      more.setAttribute('aria-disabled',String(input.disabled||n>=last-step*1e-8));
+    }};
+  }
   function scene(cfg, host) {
     const tables=[];
     // Retain the focused control on keyboard-driven redraws, including its scroll position.
@@ -1401,10 +1481,9 @@
         });
         controls.append(group);
       }else{
-        const wrap=$('label','vf-slider'),output=$('output'),input=$('input','form-range');
+        const input=$('input','form-range');
         Object.assign(input,{type:'range',min:a,max:b,step,value:init??a});
-        input.setAttribute('aria-label',label);
-        input.dataset.vizProbe='range';
+        const {wrap,show}=precisionSlider(label,input,cfg.clockEntry);
         if((typeof cfg.play==='string'?cfg.play:cfg.play?.key)===key)input.dataset.vizMotion='true';
         state[key]=input.valueAsNumber;
         sync.push(()=>{
@@ -1421,7 +1500,7 @@
           // A formatter may return just a pluralised unit, e.g. " weeks".
           const onlyUnit=/^\s+[^\d\s][^\d]*$/u.test(labelText);
           const formatted=typeof suffix!=='function'||onlyUnit?num(state[key],6)+labelText:labelText;
-          output.value=formatted;input.setAttribute('aria-valuetext',formatted);
+          show(formatted);
         });
         input.oninput=()=>{stops.delete(key);state[key]=input.valueAsNumber;update()};
         input.onkeydown=e=>{
@@ -1431,13 +1510,8 @@
           e.preventDefault();stop();
           state[key]=nextTick(state[key],a,b,step,dir);update();
         };
-        wrap.append($('span','',label),output,input);controls.append(wrap);
+        controls.append(wrap);
       }
-    }
-    function nextTick(value,lo,hi,step,dir){
-      const tick=(value-lo)/step;
-      const next=dir>0?Math.floor(tick+1e-8)+1:Math.ceil(tick-1e-8)-1;
-      return Math.min(hi,Math.max(lo,lo+next*step));
     }
     let undoButton,previous;
     function set(patch) {
@@ -2661,7 +2735,7 @@
     });
     const axis=cfg.axis||entries[0].caption+' · '+date;
     return {...cfg,domain:[0,24],cycle:true,focus,step,axis,rows,stats:cfg.stats??stats,max:24-step,
-      unit:label,tickFormat:label,ticks:cfg.ticks??[0,4,8,12,16,20,24],noBands:!entries.some(z=>z.hours.length)};
+      unit:label,tickFormat:label,readClock:t=>clockMinute(t)/60,ticks:cfg.ticks??[0,4,8,12,16,20,24],noBands:!entries.some(z=>z.hours.length)};
   }
   // Time-of-day inputs use a single minute scale, including over midnight.
   function clockMinute(t){
@@ -2678,7 +2752,7 @@
   }
   function clockTimeline(c){
     const from=clockMinute(c.domain[0]),to=clockMinute(c.domain[1]),end=to<=from?to+1440:to;
-    const at=t=>{const v=clockMinute(t);return v<from&&end>1440?v+1440:v};
+    const at=t=>{const v=clockMinute(t);return v<from&&end>=1440?v+1440:v};
     const format=v=>v===end&&to===1440?'24:00':hm(v);
     function lanes(rows){return rows.map(([name,spans,caption])=>{
       if(!Array.isArray(spans)){spans=[[spans,caption]];caption=null}
@@ -2686,7 +2760,7 @@
       return [name,pairs,caption??pairs.map(([a,b])=>format(a)+'–'+format(b)).join(' / ')];
     })}
     if(!c.rows)throw Error('timeline: supply rows such as [[name, [[start, end]]]]');
-    return {...c,step:c.step??15,focus:at(c.focus??from),domain:[from,end],
+    return {...c,step:c.step??15,focus:at(c.focus??from),domain:[from,end],readClock:at,
       rows:typeof c.rows==='function'?t=>lanes(c.rows(t)):lanes(c.rows),unit:format,tickFormat:format,
       ticks:c.ticks?c.ticks.map(at):Array.from({length:Math.ceil((end-from)/60)},(_,i)=>Math.ceil(from/60)*60+i*60)};
   }
@@ -2699,7 +2773,9 @@
     const step=cfg.step??1, end=cfg.max??(cfg.cycle?d[1]-step:d[1]);
     if(!finite(step)||step<=0||!finite(end)||end<d[0]||end>d[1])throw Error('timeline: invalid cursor range');
     const axis=cfg.axis||tr('時間','时间','Time');
-    return scene({...cfg,controls:{t:[axis,d[0],end,cfg.focus??d[0],step,cfg.unit??'']},draw({t},ui){
+    const clockEntry=cfg.readClock&&{parse:cfg.readClock,hint:cfg.unit(d[0])+' – '+cfg.unit(end)+' · '+
+      Math.round(step*(cfg.zones?60:1))+tr(' 分鐘',' 分钟',' min')};
+    return scene({...cfg,clockEntry,controls:{t:[axis,d[0],end,cfg.focus??d[0],step,cfg.unit??'']},draw({t},ui){
       if(cfg.stats)ui.stats(cfg.stats(t));
       const rows=typeof cfg.rows==='function'?cfg.rows(t):cfg.rows;
       if(!cfg.noBands)ui.bands({...cfg,rows,focus:t});
@@ -2867,6 +2943,8 @@
       const el=$('button','btn btn-sm',name);el.type='button';el.onclick=fn;return el;
     };
     const nav=$('div','vf-step-nav'),status=$('output','tabular-nums');
+    nav.setAttribute('role','group');
+    nav.setAttribute('aria-label',tr('步驟','步骤','Step'));
     status.setAttribute('aria-live','polite');
     const jump=n=>{i=Math.max(0,Math.min(count-1,n));instance.update()};
     const back=button(tr('上一步','上一步','Back'),()=>jump(i-1));
@@ -3824,20 +3902,31 @@
     const recenter=$('button','vf-reset vf-center',tr('置中','居中','Center'));
     recenter.type='button';recenter.onclick=()=>{dx=dy=.5;update()};
     function range(label,lo,hi,step,set){
-      const wrap=$('label','vf-slider'),val=$('output'),input=$('input');
+      const input=$('input');
       input.type='range';input.min=lo;input.max=hi;input.step=step;
-      input.dataset.vizProbe='range';input.setAttribute('aria-label',label);
-      input.oninput=()=>{set(input.valueAsNumber);update()};
-      wrap.append($('span','',label),val,input);controls.append(wrap);
-      return (n,s,usable=true)=>{
+      const {wrap,show}=precisionSlider(label,input);
+      input.oninput=()=>{set(input.valueAsNumber,+input.max);update()};
+      controls.append(wrap);
+      return (n,s,usable=true,max=hi,increment=step)=>{
+        input.max=max;input.step=increment;
         wrap.hidden=!usable;input.disabled=!usable;input.value=n;
-        val.textContent=s;input.setAttribute('aria-valuetext',s);
+        show(s);
       };
     }
     const zRange=maxZoom>1?range(tr('縮放','缩放','Zoom'),1,maxZoom,.01,v=>zoom=v):null;
     const sliders=$('div','vf-pan');
-    const xr=range(tr('水平位置','水平位置','Horizontal position'),0,100,.1,v=>dx=v/100);
-    const yr=range(tr('垂直位置','垂直位置','Vertical position'),0,100,.1,v=>dy=v/100);
+    // The pan editor and its numeric readout both use original coordinates.
+    function pan(label,axis,set){
+      let span;
+      const move=range(label,0,1,.01,(v,max)=>set(v===max?1:clamp(v/span,0,1)));
+      return (value,extent,usable)=>{
+        span=extent;
+        const digits=usable?clamp(2-Math.floor(Math.log10(span)),2,12):2;
+        move(value,axis+' = '+num(value,digits),usable,+span.toFixed(digits),10**-digits);
+      };
+    }
+    const xr=pan(tr('水平位置','水平位置','Horizontal position'),'x',v=>dx=v);
+    const yr=pan(tr('垂直位置','垂直位置','Vertical position'),'y',v=>dy=v);
     sliders.append(...[...controls.querySelectorAll('.vf-slider')].slice(-2),recenter);
     controls.append(sliders);
     const canvases=$('div','vf-compare'),source=$('figure'),result=$('figure');
@@ -3896,8 +3985,8 @@
       layout={x,y,w,h};
       [...group.children].forEach((btn,i)=>btn.setAttribute('aria-pressed',i===index));
       if(zRange)zRange(zoom,num(zoom)+'×');
-      xr(dx*100,'x = '+num(x,2),moveX);
-      yr(dy*100,'y = '+num(y,2),moveY);
+      xr(x,W-w,moveX);
+      yr(y,H-h,moveY);
       sliders.hidden=!(moveX||moveY);
       recenter.disabled=(!moveX||dx===.5)&&(!moveY||dy===.5);
       left.classList.toggle('can-pan',moveX||moveY);
@@ -5441,13 +5530,13 @@
     const area=$('div','vf-projections vf-scroll');
     if(range){
       const [lo,hi,step=1]=range,label=cfg.axis??(ramp?tr('坡角','坡角','Incline'):tr('仰角','仰角','Elevation'));
-      const wrap=$('label','vf-slider'),input=$('input','form-range'),readout=$('output');
+      const input=$('input','form-range');
       Object.assign(input,{type:'range',min:lo,max:hi,step,value:angles[0]});
-      input.dataset.vizProbe='range';input.setAttribute('aria-label',label);
-      wrap.append($('span','',label),readout,input);controls.append(wrap);
+      const {wrap,show}=precisionSlider(label,input);
+      controls.append(wrap);
       input.oninput=()=>{
         angles[0]=input.valueAsNumber;spans[0]=heights[0]/Math.tan(angles[0]*Math.PI/180);
-        readout.value=num(angles[0],6)+'°';input.setAttribute('aria-valuetext',readout.value);
+        show(num(angles[0],6)+'°');
         if(area.clientWidth)draw(area.clientWidth);
       };
       input.oninput();

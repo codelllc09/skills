@@ -35,6 +35,8 @@ def page_png(page, width, scale, errors):
     chrome = page.add_style_tag(content="[data-viz-theme-bar],[data-viz-note-layer],[data-viz-note-panel],[data-viz-annot-overlay],.viz-note-composer,.viz-annot-bar{display:none!important}")
     page.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
     try:
+        # Snapshot styles can resize chart hosts. Let ResizeObserver redraw before measuring.
+        page.evaluate("() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))")
         return _capture_png(page, width, scale, errors)
     finally:
         page.evaluate("document.documentElement.removeAttribute('data-viz-snapshot')")

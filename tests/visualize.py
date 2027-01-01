@@ -726,6 +726,18 @@ class Charts(unittest.TestCase):
         self.assertEqual(p.get_by_role("tabpanel").inner_text(),"OK")
         self.assertFalse(any(x.get("failure") for x in result))
 
+    def test_probe_activates_picker_before_reading_review(self):
+        import render
+        from check_page import PROBE
+        picker = render.figure_source("pick", '{"columns":["A","B"],"rows":[["Trip","Rail","Bus"]]}')
+        fragment = ('<div class="viz-compare"><section data-variant="Start"><figure>Overview</figure></section>'
+                    '<section data-variant="Pick">' + picker + '</section></div>')
+        page = self.open_page(render.render(fragment, "Choices", "en"), "picker", 360)
+        probes = page.evaluate(PROBE)
+        self.assertFalse(any(p.get("failure") for p in probes), probes)
+        self.assertTrue(any(p.get("type")=="pick" and "Rail" in p["summary"] for p in probes), probes)
+        self.assertEqual(page.get_by_role("tabpanel").inner_text(), "Overview")
+
     def test_comparisons_are_scoped_and_legacy_navigation_still_works(self):
         fragment = """<div class="viz-compare"><div data-variant="A">A</div><div data-variant="B">B</div></div>"""
         legacy = fragment.replace("viz-compare","viz-carousel")
@@ -743,6 +755,11 @@ class Charts(unittest.TestCase):
         p.keyboard.press("ArrowRight")
         self.assertEqual(p.evaluate("window.selected"),0)
         self.assertEqual(p.locator("#days [aria-selected=true]").inner_text(),"Sun")
+        self.assertGreaterEqual(p.locator(".viz-carousel-next").bounding_box()["height"],44)
+        p.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
+        self.assertEqual(p.locator(".viz-compare [role=tab]:visible").all_inner_texts(),["A","B"])
+        self.assertFalse(p.locator(".viz-carousel-next").is_visible())
+        self.assertEqual(p.locator(".viz-carousel-count").inner_text(),"2 / 2")
 
     def test_live_range_and_reset(self):
         form = """<form class="panel">
@@ -1241,11 +1258,243 @@ class Charts(unittest.TestCase):
         page.evaluate("()=>{a.style='width:12px; white-space:nowrap; overflow:hidden'}")
         self.assertTrue(page.evaluate(self.metrics)["cut"])
 
-    def test_offline_dashboard_theme(self):
+    def dashboard(self, width=800, theme="light", csv=None):
         import render
         raw = (render.ROOT/"templates"/"dashboard.html").read_text(encoding="utf-8")
-        pg = self.open_page(render.render(raw, "Dashboard", "zh-CN"), "dashboard", width=800)
+        if csv:
+            head, sep, rest = raw.partition('<script id="viz-data" type="text/plain">')
+            raw = head + sep + csv + "</script>" + rest.split("</script>", 1)[1]
+        pg = self.open_page(render.render(raw, "Dashboard", "zh-CN"), "dashboard", width, theme)
         pg.wait_for_function("document.querySelectorAll('[_echarts_instance_]').length === 4")
+        return pg
+
+    def test_dashboard_snapshot_and_interactions(self):
+        import struct
+        from export_png import page_png
+        pg = self.dashboard()
+        self.assertEqual(pg.locator(".dash-metric-spark").count(), 4)
+        self.assertTrue(pg.evaluate("""() => {
+            const net = document.querySelector('#kpi-net').config.trendValues;
+            const rows = document.querySelector('#records').config.rows;
+            const last = rows.filter(r=>r.date===rows[0].date).reduce((s,r)=>s+r.net,0);
+            return net.length===30 && Math.abs(net.at(-1)-last)<1e-6;
+        }"""))
+        self.assertEqual(pg.locator("#records th.text-end").count(), 4)
+        self.assertLess(struct.unpack(">II", page_png(pg,800,1,[])[16:24])[1], 1300)
+        pg.locator('[data-preset="14"]').click()
+        pg.locator("#scope select[data-filter=channel]").select_option("门店")
+        pg.locator("#trend-breakdown").select_option("region")
+        pg.locator("#trend-metric button").first.press("ArrowRight")
+        self.assertEqual(pg.locator("#trend-metric [aria-selected=true]").inner_text(), "订单")
+        pg.wait_for_function("""() => {
+            const bars = echarts.getInstanceByDom(document.querySelector('#compare-chart')).getOption().series;
+            return bars.length===1 && bars[0].itemStyle.color===VizCharts.tokens().series[1];
+        }""")
+        key = pg.locator("#trend-key button").first
+        key.press("Space")
+        self.assertEqual(key.get_attribute("aria-pressed"), "false")
+        pg.locator("[data-viz-theme-toggle]").click()
+        pg.wait_for_function("""() => {
+            const opt = echarts.getInstanceByDom(document.querySelector('#trend-chart')).getOption();
+            return opt.legend[0].selected[opt.series[0].name]===false && opt.series[0].itemStyle.color===VizCharts.tokens().series[0];
+        }""")
+        self.assertEqual(key.get_attribute("aria-pressed"), "false")
+        pg.locator("#records th button").nth(4).click()
+        pg.locator('#records [data-table-page="1"]').press("Enter")
+        self.assertTrue(pg.locator('#records [data-table-page="1"]:focus').count())
+        pg.locator("#records tbody tr").first.press("Enter")
+        self.assertTrue(pg.locator("#row-detail.is-active").is_visible())
+        page_png(pg,800,1,[])
+        self.assertTrue(pg.locator("#dates").is_visible())
+        pg.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
+        self.assertFalse(pg.locator("#dates").is_visible())
+        self.assertEqual(pg.locator("#scope [data-choice]:visible").get_attribute("data-choice"), "门店")
+        self.assertEqual(pg.locator("#trend-metric button:visible").all_text_contents(), ["订单"])
+        self.assertIn("14 天", pg.locator("#range-caption").inner_text())
+        self.assertEqual(pg.locator("#records [aria-sort=ascending] span").inner_text().strip(), "↑")
+        self.assertEqual(pg.locator(".dash-table-pages").inner_text().strip(), "2 / 6")
+
+    def test_dashboard_live_range_and_keyboard(self):
+        from export_png import page_png
+        pg = self.dashboard(360)
+        def count():
+            return pg.locator("#records").evaluate("t=>t.config.rows.length")
+        initial = pg.locator("#trend-chart").bounding_box()["y"]
+        page_png(pg,360,1,[])
+        preset = pg.locator('[data-preset="14"]')
+        preset.press("Enter")
+        self.assertEqual(count(), 168)
+        self.assertEqual(preset.get_attribute("aria-pressed"), "true")
+        pg.keyboard.press("Tab")
+        self.assertEqual(pg.locator(":focus").get_attribute("data-preset"), "30")
+        pg.locator("#scope select[data-filter=channel]").select_option("门店")
+        self.assertAlmostEqual(pg.locator("#trend-chart").bounding_box()["y"], initial, delta=1)
+        self.assertEqual(count(), 56)
+        start, end = pg.locator("[data-start]"), pg.locator("[data-end]")
+        self.assertFalse(pg.locator("[data-apply]").count())
+        for bad in ("","2026-04-10","2026-05-01"):
+            end.fill(bad)
+            self.assertEqual(end.get_attribute("aria-invalid"), "true")
+            self.assertIn("2026-04-16", pg.locator(".range-status").inner_text())
+            self.assertEqual(count(), 56)
+        end.press("Escape")
+        self.assertEqual(end.input_value(), "2026-04-29")
+        self.assertFalse(pg.locator(".range-status").is_visible())
+        start.fill("2026-04-22")
+        self.assertEqual(count(), 32)
+        end.fill("2026-04-22")
+        self.assertEqual(count(), 4)
+        self.assertIn("1 天", pg.locator("#range-caption").inner_text())
+        self.assertAlmostEqual(pg.locator("#trend-chart").bounding_box()["y"], initial, delta=1)
+
+    def test_date_range_manual_apply_and_cancel(self):
+        pg = self.dashboard()
+        pg.locator("#dates").evaluate("e=>{e.removeAttribute('live');e.bounds=e.bounds}")
+        start = pg.locator("[data-start]")
+        start.fill("2026-04-29")
+        self.assertIn("尚未应用", pg.locator(".range-status").inner_text())
+        self.assertIn("60 天", pg.locator("#range-caption").inner_text())
+        start.press("Escape")
+        self.assertTrue(pg.locator(".dash-filter-reset").is_disabled())
+        self.assertEqual(start.input_value(), "2026-03-01")
+        start.fill("2026-04-29")
+        pg.locator("[data-apply]").click()
+        self.assertIn("1 天", pg.locator("#range-caption").inner_text())
+
+    def test_dashboard_pinned_filters_and_inline_detail(self):
+        pg = self.dashboard(360, "dark")
+        pg.locator('[data-preset="14"]').tap()
+        pg.evaluate("scrollTo(0,document.body.scrollHeight)")
+        summary = pg.locator(".dash-filter-summary")
+        summary.wait_for(state="visible")
+        self.assertIn("2026-04-16", summary.inner_text())
+        row = pg.locator("#records tr[data-row-key]").last
+        row.tap()
+        detail = pg.locator("#row-detail")
+        self.assertTrue(row.evaluate("e=>e.nextElementSibling.querySelector('#row-detail')!==null"))
+        self.assertTrue(detail.evaluate("e=>e.getBoundingClientRect().bottom<=innerHeight"))
+        row.press("Escape")
+        self.assertEqual(row.get_attribute("aria-expanded"), "false")
+        self.assertFalse(detail.count())
+        row.press("Space")
+        pg.locator('[data-table-page="1"]').tap()
+        self.assertFalse(detail.count())
+        self.assertTrue(pg.locator("#records tbody tr").first.evaluate("r=>r===document.activeElement"))
+        self.assertTrue(pg.locator("#records tbody tr").first.evaluate(
+            "r=>r.getBoundingClientRect().top>=46&&r.getBoundingClientRect().bottom<=innerHeight"))
+        y = pg.evaluate("scrollY")
+        summary.tap()
+        pg.locator("#scope select[data-filter=channel]").select_option("门店")
+        self.assertIn("门店", summary.inner_text())
+        self.assertEqual(pg.locator("#records").evaluate("e=>e.config.rows.length"), 56)
+        self.assertAlmostEqual(pg.evaluate("scrollY"), y, delta=2)
+        pg.keyboard.press("Escape")
+        self.assertTrue(summary.evaluate("e=>e===document.activeElement&&e.getAttribute('aria-expanded')==='false'"))
+        summary.press("Enter")
+        pg.locator(".dash-filter-reset").tap()
+        self.assertEqual(pg.locator("#records").evaluate("e=>e.config.rows.length"), 720)
+        self.assertTrue(pg.locator(".dash-filter-reset").is_disabled())
+        pg.mouse.click(25,600)
+        self.assertEqual(summary.get_attribute("aria-expanded"), "false")
+        pg.evaluate("scrollTo(0,0)")
+        summary.wait_for(state="hidden")
+        self.assertFalse(pg.locator("#filters .viz-controls").evaluate("e=>e.inert"))
+
+    def test_dashboard_last_series_stays_visible(self):
+        pg = self.dashboard()
+        pg.locator('[data-preset="14"]').click()
+        keys = pg.locator("#trend-key button")
+        keys.first.press("Enter")
+        self.assertTrue(keys.first.evaluate("e=>e===document.activeElement"))
+        self.assertTrue(keys.last.is_disabled())
+        keys.last.press("Space")
+        self.assertEqual(keys.last.get_attribute("aria-pressed"), "true")
+        keys.first.press("Enter")
+        self.assertTrue(keys.last.is_enabled())
+        pg.locator("#scope select[data-filter=channel]").select_option("门店")
+        self.assertTrue(pg.locator("#compare-key button").is_disabled())
+        pg.locator("#trend-breakdown").evaluate("""s=>{
+            for(const v of ["region","","channel"]){
+                s.value=v;s.dispatchEvent(new Event("change",{bubbles:true}))
+            }
+        }""")
+        self.assertEqual(keys.all_inner_texts(), ["门店"])
+
+    def test_dashboard_mobile_records(self):
+        pg = self.dashboard(320, "dark")
+        for group in ("#dates button", "#scope select", "#trend-metric button", "#records [data-table-page]"):
+            self.assertGreaterEqual(pg.locator(group).first.bounding_box()["height"], 44)
+        for snapshot in (False, True):
+            pg.evaluate("v=>document.documentElement.toggleAttribute('data-viz-snapshot',v)", snapshot)
+            self.assertTrue(pg.locator("#records").evaluate("""table=>{
+                const bounds = table.getBoundingClientRect();
+                return [...table.querySelectorAll('tbody tr')].every(row=>{
+                    const box = row.getBoundingClientRect();
+                    return row.cells.length===7 && [...row.cells].every(cell=>{
+                        const r=cell.getBoundingClientRect();
+                        return r.width>0 && r.left>=bounds.left && r.right<=bounds.right+1 && r.bottom<=box.bottom;
+                    });
+                });
+            }"""), snapshot)
+        self.assertEqual(pg.locator("#records tbody tr").first.locator("td").last.get_attribute("data-label"), "净营收(元)")
+
+    def test_dashboard_missing_days_and_delta(self):
+        pg = self.dashboard(csv="date,region,channel,orders,revenue,refunds\n"
+            "2026-01-01,A,B,1,12,1\n2026-01-02,A,B,0,0,0\n2026-01-04,A,B,2,27,1\n2026-01-05,A,B,1,10,0")
+        self.assertEqual(pg.locator("#kpi-aov").evaluate("e=>e.config.trendValues"), [12,None,None,13.5,10])
+        self.assertEqual(pg.locator("#kpi-net path").get_attribute("d").count("M"), 2)
+        self.assertEqual(pg.locator("#trend-chart").evaluate("el=>echarts.getInstanceByDom(el).getOption().series[0].data"),
+                         [12,0,None,27,10])
+        metric = pg.locator("#kpi-net")
+        metric.evaluate("e=>e.config={value:27,delta:1.25}")
+        self.assertEqual(metric.locator(".dash-metric-delta").inner_text(), "+125.0%")
+        metric.evaluate("e=>e.config={value:27,delta:0.5,deltaFormat:'number'}")
+        self.assertEqual(metric.locator(".dash-metric-delta").inner_text(), "+0.5")
+
+    def test_explorer_snapshot_keeps_selected_filter_label(self):
+        import render, subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            csv, fragment = Path(tmp)/"sales.csv", Path(tmp)/"view.html"
+            csv.write_text("date,site,sales\n2026-01-01,North,16\n2026-01-02,North,20\n2026-01-02,South,40\n",encoding="utf-8")
+            subprocess.run([sys.executable, "-B", render.ROOT/"scripts/make_explorer.py", csv, fragment,
+                            "--trend", "sales", "--filter", "site", "--lang", "en"], check=True, capture_output=True)
+            pg = self.open_page(render.render(fragment.read_text(encoding="utf-8"), "Daily", "en"), "explorer", 360)
+        select = pg.locator("dash-filters select")
+        select.select_option(label="North")
+        self.assertEqual(pg.locator("#viz-summary dd").inner_text(), "36")
+        self.assertEqual(pg.locator("dash-table tbody tr").count(), 2)
+        pg.locator(".dash-filter-reset").tap()
+        self.assertEqual(pg.locator("#viz-summary dd").inner_text(), "76")
+        select.select_option(label="North")
+        pg.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
+        self.assertFalse(select.is_visible())
+        label = pg.locator("dash-filters label")
+        self.assertTrue(label.is_visible())
+        self.assertIn("North", label.evaluate("e=>getComputedStyle(e,'::after').content"))
+        pg.locator("dash-filters").evaluate("e=>e.value={}")
+        self.assertFalse(label.is_visible())
+
+    def test_wide_records_fit_after_sort_export_and_resize(self):
+        import render
+        pg = self.open_page(render.render("""<dash-table id="t" wrap></dash-table>
+            <script>document.querySelector('#t').config={
+              columns:['Date','Dispatch location','Items sold','Sales (USD)','Returns (USD)']
+                .map((label,field)=>({label,field,nowrap:true})),
+              rows:[['2026-01-01','North District Depot',18,94,12],['2026-01-02','Station',9,81,0]]
+            }</script>""", "Records", "en"), "table", 320)
+        pg.locator("th button").nth(2).tap()
+        self.assertEqual(pg.locator("tbody td").first.inner_text(), "2026-01-02")
+        pg.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
+        self.assertEqual(pg.locator("th:visible").count(), 1)
+        self.assertTrue(pg.locator("dash-table").evaluate("e=>e.scrollWidth<=e.clientWidth+1"))
+        self.assertIn("Returns (USD)", pg.locator("td").last.evaluate("e=>getComputedStyle(e,'::before').content"))
+        pg.evaluate("document.documentElement.removeAttribute('data-viz-snapshot')")
+        pg.set_viewport_size({"width":1024,"height":720})
+        pg.wait_for_function("getComputedStyle(document.querySelector('tbody tr')).display==='table-row'")
+        self.assertEqual(pg.locator("th:visible").count(), 5)
+
+    def test_offline_dashboard_theme(self):
+        pg = self.dashboard()
         option = 'echarts.getInstanceByDom(document.querySelector("#share-chart")).getOption().series[0].itemStyle.borderColor'
         self.assertEqual(pg.evaluate(option), pg.evaluate("VizCharts.tokens().card"))
         old = pg.evaluate(option)
@@ -1900,6 +2149,121 @@ class Charts(unittest.TestCase):
         tied=self.render("requests",{"rows":[["A",1,5,"a"],["B",5,5,"b"]],"latest":True,"focus":5},320,"dark")
         self.assertEqual(tied.locator(".vp-async-stats dd").last.inner_text(),"b")
         self.assertEqual(tied.locator("[data-state=ignored]").count(),1)
+
+    def test_form_and_picker_touch_and_focus(self):
+        page = self.render("form", {"variants":["Basic","Details"],
+            "fields":{"mode":{"label":"Mode","options":["Manual","Auto"]}}}, theme="dark")
+        page.locator(".vf-form select").select_option(label="Auto")
+        page.locator(".vf-switch button").last.tap()
+        active = page.locator(".vf-toggles [aria-pressed=true]")
+        self.assertEqual(active.inner_text(), "Auto")
+        self.assertGreaterEqual(active.bounding_box()["height"], 44)
+        page.locator(".vf-toggles button").first.press("Space")
+        page.locator(".vf-switch button").first.tap()
+        self.assertEqual(page.locator(".vf-form select").input_value(), "0")
+        pick = self.render("pick", {"columns":["A","B"],"rows":[["Trip","Rail","Bus"],["Meal","Rice","Soup"]]})
+        options = pick.locator(".vf-pick-item")
+        options.first.tap()
+        self.assertEqual(options.first.get_attribute("aria-pressed"), "true")
+        self.assertTrue(pick.locator("[data-pick-confirm]").is_disabled())
+        options.last.press("Enter")
+        pick.locator("[data-pick-confirm]").tap()
+        self.assertIn("Soup", pick.locator(".vf-pick-live").inner_text())
+        pick.locator("[data-pick-reset]").tap()
+        self.assertTrue(options.first.evaluate("e=>e===document.activeElement"))
+
+    def test_precision_slider_nudges_entry_and_limits(self):
+        pg = self.render("scene", '{controls:{n:["Weight",0,1,.8,.1," kg"]},draw(s,ui){ui.table(["kg"],[[s.n]])}}')
+        less, more = pg.locator(".vf-nudge").first, pg.locator(".vf-nudge").last
+        value, editor = pg.locator(".vf-reading"), pg.locator(".vf-entry")
+        for el in (less,more,value):
+            rect = el.bounding_box()
+            self.assertGreaterEqual(min(rect["width"],rect["height"]),44)
+        more.tap()
+        self.assertEqual(value.inner_text(), "0.9 kg")
+        more.press("Enter")
+        self.assertTrue(more.is_disabled())
+        self.assertTrue(more.evaluate("e=>e===document.activeElement"))
+        less.tap()
+        value.tap()
+        for invalid in ("1.1","0.23",""):
+            editor.fill(invalid)
+            editor.press("Enter")
+            self.assertEqual(editor.get_attribute("aria-invalid"), "true")
+            self.assertIn("0.1",pg.locator(".vf-range-status").inner_text())
+            self.assertEqual(pg.locator("tbody td").inner_text(), "0.9")
+        editor.press("Escape")
+        self.assertTrue(value.evaluate("e=>e===document.activeElement"))
+        value.press("Enter")
+        editor.fill("0")
+        editor.press("Enter")
+        self.assertTrue(less.is_disabled())
+        self.assertEqual(pg.locator("tbody td").inner_text(), "0")
+        value.tap()
+        editor.fill("0.4")
+        editor.press("Tab")
+        self.assertEqual(pg.locator("input[type=range]").input_value(), "0.4")
+        self.assertFalse(pg.evaluate(self.metrics)["clipped"])
+
+    def test_coordinate_controls_fit_and_read_original_units(self):
+        plane = self.render("plane", {"x":[-4,4],"y":[-4,4],"points":[[-3,2],[1,1]]})
+        plane.locator(".vf-coordinate-inputs summary").tap()
+        for width in (320,360,480,600,800):
+            plane.set_viewport_size({"width":width,"height":720})
+            self.assertTrue(plane.locator(".vf-slider").evaluate_all(
+                "els=>els.length===4&&els.every(el=>el.scrollWidth<=el.clientWidth+1)"), width)
+        crop = self.render("viewport", {"size":[600,420],"boxes":[["Box",150,100,300,200]],
+                                        "ratios":["3:2"],"maxZoom":3})
+        reading = crop.locator(".vf-pan .vf-reading:visible")
+        self.assertEqual(reading.inner_text(), "y = 10")
+        reading.tap()
+        self.assertEqual(crop.locator(".vf-entry").input_value(), "10")
+        crop.locator(".vf-entry").fill("12.5")
+        crop.keyboard.press("Enter")
+        self.assertEqual(reading.inner_text(), "y = 12.5")
+        self.assertAlmostEqual(float(crop.locator("[data-frame]").get_attribute("y")), 12.5)
+        crop.locator(".vf-center").tap()
+        self.assertEqual(reading.inner_text(), "y = 10")
+
+    def test_precision_slider_overnight_clock(self):
+        pg = self.render("timeline", {"domain":["23:00","01:00"],"focus":"23:45","step":15,
+                                      "rows":[["Shift",["23:30","00:30"]]]})
+        pg.locator(".vf-nudge").last.tap()
+        reading = pg.locator(".vf-reading")
+        self.assertEqual(reading.inner_text(), "00:00")
+        reading.tap()
+        pg.locator(".vf-entry").fill("00:07")
+        pg.keyboard.press("Enter")
+        self.assertEqual(pg.locator(".vf-range-status").inner_text(), "23:00 – 01:00 · 15 min")
+        pg.keyboard.press("Escape")
+        for typed,expected in [("0030","00:30"),("23:15","23:15")]:
+            reading.tap()
+            pg.locator(".vf-entry").fill(typed)
+            pg.keyboard.press("Enter")
+            self.assertEqual(reading.inner_text(), expected)
+            self.assertEqual(pg.locator("input[type=range]").get_attribute("aria-valuetext"), expected)
+        midnight = self.render("timeline", {"domain":["23:00","00:00"],"step":15,
+                                            "rows":[["Shift",["23:30","00:00"]]]})
+        midnight.locator(".vf-reading").tap()
+        midnight.locator(".vf-entry").fill("00:00")
+        midnight.keyboard.press("Enter")
+        self.assertEqual(midnight.locator("input[type=range]").input_value(), "1440")
+
+    def test_slider_snapshot_keeps_current_reading(self):
+        page = self.render("scene", '{controls:{n:["Copies",1,10,5,1]},draw(s,ui){ui.table(["Count"],[[s.n]])}}')
+        slider = page.locator(".vf-slider input")
+        self.assertGreaterEqual(slider.bounding_box()["height"], 44)
+        slider.press("ArrowRight")
+        page.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
+        self.assertFalse(slider.is_visible())
+        self.assertEqual(page.locator(".vf-slider output").inner_text(), "6")
+        self.assertIn("Copies", page.locator(".vf-slider").inner_text())
+        self.assertEqual(page.locator("tbody td").inner_text(), "6")
+        steps = self.render("steps", {"array":[1,3,6], "steps":[{"keep":"right"},{"keep":"at"}]})
+        steps.locator(".vf-step-nav button").nth(1).tap()
+        steps.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
+        self.assertEqual(steps.locator(".vf-step-nav output").inner_text(), "2 / 2")
+        self.assertEqual(steps.locator(".vf-step-nav button:visible").count(), 0)
 
     def test_queue_transitions_and_empty(self):
         page=self.render("queue",{"items":[0,"B","C"],"actions":["Call","Collect","Back"]})

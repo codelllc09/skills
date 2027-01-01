@@ -1,17 +1,17 @@
 /* Opt-in defaults for native interactive fragments. Keep overrides cheap. */
 body { max-width:1100px; margin-inline:auto; overflow-wrap:anywhere; }
-:where(.row) { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+:where(.row) { display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px; }
 :where(.row > *) { min-width:0; max-width:100%; }
 :where(.row > :is(label,.panel,fieldset)) { flex:1 1 14rem; }
 :where(.panel,fieldset) {
-  min-width:0; padding:clamp(12px,2vw,20px); border:1px solid var(--border);
+  min-width:0; padding:clamp(10px,1.8vw,16px); border:1px solid var(--border);
   border-radius:var(--radius); background:var(--background);
 }
 :where(fieldset) { margin-inline:0; }
 :where(legend) { font-weight:600; padding-inline:5px; }
-:where(header,section,form,nav,.row) + :where(.row,.panel,section,footer,form,fieldset,p) { margin-block-start:16px; }
+:where(header,section,form,nav,.row) + :where(.row,.panel,section,footer,form,fieldset,p) { margin-block-start:12px; }
 :where(label) { color:var(--foreground); font-weight:500; }
-:where(label:has(input[type=range])) { display:grid; grid-template-columns:1fr auto; gap:4px 10px; align-items:center; }
+:where(label:has(input[type=range])) { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 10px; align-items:center; }
 :where(label > input[type=range]) { grid-column:1 / -1; grid-row:2; }
 :where(output,[data-for]) { color:var(--primary); font-weight:650; font-variant-numeric:tabular-nums; }
 :where(button,input,select,textarea) {
@@ -19,9 +19,11 @@ body { max-width:1100px; margin-inline:auto; overflow-wrap:anywhere; }
 }
 :where(button,select,textarea,input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file])) {
   min-height:38px; padding:7px 11px; border:1px solid var(--border-strong);
-  border-radius:6px; background:var(--background);
+  border-radius:var(--radius-sm); background:var(--background);
 }
 :where(input[type=range]) { width:100%; margin:0; min-height:30px; }
+[data-viz-snapshot] :where(label:has(> output:not(:empty)):has(> input[type=range])) { display:flex; align-items:baseline; gap:7px; flex:0 1 auto; }
+[data-viz-snapshot] :where(label:has(> output:not(:empty)) > input[type=range]) { display:none; }
 /* A button may also be a chart mark with explicit geometry. Give ordinary
    buttons a usable size without stretching marks past the assigned bounds. */
 :where(button) { min-height:0; padding-block:max(6px, calc(19px - .5lh)); font-weight:550; background:var(--card); cursor:pointer; }

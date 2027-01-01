@@ -919,7 +919,7 @@ def runtime_features(source: str, charts: bool) -> set[str]:
         features.add("icons")
     if re.search(r"\bTweak\b|\bdata-tweak\b", source):
         features.add("tweak")
-    if re.search(r"\bdash-(?:date-range|filters|block|metric|table)\b|\bDash(?:DateRange|Filters|Block|Metric|Table)\b", source):
+    if re.search(r"\bdash-(?:date-range|filters|filter-bar|block|metric|table)\b|\bDash(?:DateRange|Filters|FilterBar|Block|Metric|Table)\b", source):
         features.add("dash")
     dynamic = re.search(r"\bViz\s*\[", source)
     widgets = {

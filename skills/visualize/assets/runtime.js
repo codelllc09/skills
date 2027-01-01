@@ -596,77 +596,123 @@
   const addDays = (s, n) => isoOf(parseISO(s) + n * DAY);
   const rangeDays = (start, end) => Math.max(1, Math.round((parseISO(end) - parseISO(start)) / DAY) + 1);
   class DashDateRange extends HTMLElement {
-    connectedCallback() { this._connect?.(); }
-    disconnectedCallback() { this._disconnect?.(); }
+    connectedCallback() {
+      if (!this._wired) {
+        this._wired = true;
+        this.addEventListener("click", e => {
+          const btn = e.target.closest("button");
+          if (!btn || !this._bounds) return;
+          if (btn.hasAttribute("data-preset")) this._commit(this._range(btn.dataset.preset));
+          if (btn.hasAttribute("data-apply")) this._read(true);
+        });
+        this.addEventListener("input", e => {
+          if (e.target.matches("input")) this._read(this.hasAttribute("live"));
+        });
+        this.addEventListener("change", e => {
+          if (!e.target.matches("input")) return;
+          e.stopImmediatePropagation();
+          this._read(this.hasAttribute("live"));
+        });
+        this.addEventListener("keydown", e => {
+          if (!e.target.matches("input")) return;
+          if (e.key === "Enter") { e.preventDefault(); this._read(true); }
+          if (e.key === "Escape" && this.hasAttribute("data-pending")) {
+            e.preventDefault(); e.stopPropagation(); this._sync();
+          }
+        });
+      }
+      this._render();
+    }
     get bounds() { return this._bounds || null; }
     set bounds(v) {
-      this._bounds = v && parseISO(v.start) && parseISO(v.end) ? { start: v.start, end: v.end } : null;
+      this._bounds = v && parseISO(v.start) != null && parseISO(v.end) != null && v.start <= v.end
+        ? { start: v.start, end: v.end } : null;
+      if (!this._bounds || !this._value || this._value.start < v.start || this._value.end > v.end) this._value = null;
       if (this.isConnected) this._render();
     }
     get value() { return this._value ?? this._defaultRange(); }
     set value(v) {
-      this._value = v && parseISO(v.start) && parseISO(v.end) ? { start: v.start, end: v.end } : null;
-      if (this.isConnected) this._render();
+      this._value = v && parseISO(v.start) != null && parseISO(v.end) != null ? { start: v.start, end: v.end } : null;
+      if (this.isConnected) this._sync();
+    }
+    _range(days) {
+      const {start,end} = this._bounds;
+      const from = days === "all" ? start : addDays(end, 1 - Number(days));
+      return {start: from < start ? start : from, end};
     }
     _defaultRange() {
       if (!this._bounds) return null;
       const raw = (this.getAttribute("default-range") || "14d").trim().toLowerCase();
-      if (raw === "all" || raw === "max") return { ...this._bounds };
+      if (raw === "all" || raw === "max") return this._range("all");
       const m = /^(\d+)\s*d$/.exec(raw);
-      const n = m ? Math.max(1, Number(m[1])) : 14;
-      const start = addDays(this._bounds.end, -(n - 1));
-      return { start: parseISO(start) < parseISO(this._bounds.start) ? this._bounds.start : start, end: this._bounds.end };
+      return this._range(m ? Math.max(1, Number(m[1])) : 14);
     }
-    _connect() {
-      if (this._wired) return;
-      this._wired = true;
-      if (this._value === undefined) this._value = this._defaultRange();
-      this.addEventListener("click", e => {
-        const preset = e.target.closest?.("[data-preset]");
-        if (!preset || !this._bounds) return;
-        const raw = preset.dataset.preset;
-        if (raw === "all") this._value = { ...this._bounds };
-        else {
-          const n = Number(raw);
-          const start = addDays(this._bounds.end, -(n - 1));
-          this._value = { start: parseISO(start) < parseISO(this._bounds.start) ? this._bounds.start : start, end: this._bounds.end };
-        }
-        this._render();
-        this.dispatchEvent(new CustomEvent("change", { detail: { value: this._value }, bubbles: true }));
-      });
-      this.addEventListener("click", e => {
-        const apply = e.target.closest?.("[data-apply]");
-        if (!apply || !this._bounds) return;
-        const startEl = this.querySelector("[data-start]");
-        const endEl = this.querySelector("[data-end]");
-        let start = parseISO(startEl?.value), end = parseISO(endEl?.value);
-        if (start == null || end == null) return;
-        if (start > end) [start, end] = [end, start];
-        const bs = parseISO(this._bounds.start), be = parseISO(this._bounds.end);
-        this._value = { start: isoOf(clamp(start, bs, be)), end: isoOf(clamp(end, bs, be)) };
-        this._render();
-        this.dispatchEvent(new CustomEvent("change", { detail: { value: this._value }, bubbles: true }));
-      });
-      this._render();
+    _commit(next) {
+      const current = this.value;
+      this._value = next;
+      this._sync();
+      if (current?.start === next.start && current?.end === next.end) return;
+      this.dispatchEvent(new CustomEvent("change", { detail: { value: next }, bubbles: true }));
+    }
+    _read(commit) {
+      const start = this._start.value, end = this._end.value;
+      let error = "";
+      if (!start || !end) error = langText("請填完整日期","请填完整日期","Complete both dates");
+      else if (start > end) error = langText("結束日早於開始日","结束日早于开始日","End precedes start");
+      else if (start < this._bounds.start || end > this._bounds.end)
+        error = langText("日期超出範圍","日期超出范围","Date outside range");
+      if (commit && !error) {
+        this._commit({start,end});
+        return;
+      }
+      const active = this.value;
+      const pending = !!error || start !== active.start || end !== active.end;
+      this.toggleAttribute("data-pending", pending);
+      for (const field of [this._start,this._end]) {
+        field.setAttribute("aria-invalid", String(!!error && (!field.validity.valid || !field.value || start > end)));
+      }
+      this._status.textContent = pending
+        ? (error || langText("尚未套用","尚未应用","Not applied")) +
+          langText("，仍顯示 ","，仍显示 ",". Still showing ") + active.start + " – " + active.end : "";
+    }
+    _sync() {
+      if (!this._bounds || !this._start) return;
+      const {start,end} = this.value;
+      this._start.value = start;
+      this._end.value = end;
+      this._start.removeAttribute("aria-invalid");
+      this._end.removeAttribute("aria-invalid");
+      this.removeAttribute("data-pending");
+      this._status.textContent = "";
+      const full = start === this._bounds.start && end === this._bounds.end;
+      for (const btn of this.querySelectorAll("[data-preset]")) {
+        const p = btn.dataset.preset;
+        const active = p === "all" ? full : !full && rangeDays(start,end) === Number(p) && end === this._bounds.end;
+        btn.setAttribute("aria-pressed", String(active));
+        btn.classList.toggle("btn-primary", active);
+      }
+      this.dispatchEvent(new Event("range-sync"));
     }
     _render() {
-      if (!this.isConnected) return;
       if (!this._bounds) { this.replaceChildren(); return; }
-      if (this._value == null) this._value = this._defaultRange();
-      const value = this._value;
-      const presets = ["7", "14", "30", "all"];
       this.innerHTML =
-        `<div class="range-presets" role="group" aria-label="Date range presets">` +
-        presets.map(p => {
-          const label = p === "all" ? langText("全部","全部","All") : p+langText(" 天"," 天"," days");
-          const full = value && value.start===this._bounds.start && value.end===this._bounds.end;
-          const active = p==="all" ? full : !full && value && rangeDays(value.start, value.end) === Number(p) && value.end === this._bounds.end;
-          return `<button type="button" class="btn btn-sm${active ? " btn-primary" : ""}" data-preset="${p}" aria-pressed="${active}">${label}</button>`;
-        }).join("") +
-        `</div>` +
-        `<label>${langText("開始","开始","Start")}<input class="form-control" type="date" data-start min="${esc(this._bounds.start)}" max="${esc(this._bounds.end)}" value="${esc(value?.start || this._bounds.start)}"></label>` +
-        `<label>${langText("結束","结束","End")}<input class="form-control" type="date" data-end min="${esc(this._bounds.start)}" max="${esc(this._bounds.end)}" value="${esc(value?.end || this._bounds.end)}"></label>` +
-        `<button type="button" class="btn btn-sm" data-apply>${langText("套用","应用","Apply")}</button>`;
+        `<div class="range-presets" role="group" aria-label="${langText("日期範圍","日期范围","Date range")}">` +
+        ["7","14","30","all"].map(p => {
+          const label = p === "all" ? langText("全部","全部","All") : p + langText(" 天"," 天"," days");
+          return `<button type="button" class="btn btn-sm" data-preset="${p}">${label}</button>`;
+        }).join("") + "</div>" +
+        `<label>${langText("開始","开始","Start")}<input class="form-control" type="date" data-start></label>` +
+        `<label>${langText("結束","结束","End")}<input class="form-control" type="date" data-end></label>` +
+        (this.hasAttribute("live") ? "" : `<button type="button" class="btn btn-sm" data-apply>${langText("套用","应用","Apply")}</button>`) +
+        '<span class="range-status" role="status"></span>';
+      this._start = this.querySelector("[data-start]");
+      this._end = this.querySelector("[data-end]");
+      this._status = this.querySelector(".range-status");
+      for (const field of [this._start,this._end]) {
+        field.min = this._bounds.start;
+        field.max = this._bounds.end;
+      }
+      this._sync();
     }
   }
 
@@ -684,6 +730,7 @@
         if (select.value === "") delete next[id];
         else next[id] = select.value;
         this._value = next;
+        this._labelSelection(select);
         e.stopImmediatePropagation();
         this.dispatchEvent(new CustomEvent("change", { detail: { value: next }, bubbles: true }));
       });
@@ -693,6 +740,11 @@
     set items(v) { this._items = Array.isArray(v) ? v : []; this._render(); }
     get value() { return this._value || {}; }
     set value(v) { this._value = v && typeof v === "object" ? { ...v } : {}; this._render(); }
+    _labelSelection(select) {
+      const label = select.parentElement;
+      if (select.value) label.dataset.choice = select.selectedOptions[0].text;
+      else delete label.dataset.choice;
+    }
     _render() {
       if (!this.isConnected) return;
       this.replaceChildren();
@@ -715,12 +767,100 @@
         }
         select.value = this._value?.[item.id] ?? "";
         label.append(select);
+        this._labelSelection(select);
         this.append(label);
       }
     }
   }
   if (!customElements.get("dash-date-range")) customElements.define("dash-date-range", DashDateRange);
   if (!customElements.get("dash-filters")) customElements.define("dash-filters", DashFilters);
+
+  // The pinned summary opens the same controls in place, without duplicating their state.
+  let filterBarID = 0;
+  class DashFilterBar extends HTMLElement {
+    connectedCallback() {
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", () => { if (this.isConnected) this._connect(); }, {once:true});
+      } else this._connect();
+    }
+    disconnectedCallback() { this._observer?.disconnect(); this._events?.abort(); }
+    _connect() {
+      const panel = this.querySelector(":scope > .viz-controls");
+      if (!panel || this._events && !this._events.signal.aborted) return;
+      this._events = new AbortController();
+      const {signal} = this._events;
+      const dates = panel.querySelector("dash-date-range");
+      const filters = panel.querySelector("dash-filters");
+      if (!dates && !filters) return;
+      panel.id ||= "dash-filter-controls-" + (++filterBarID);
+      const summary = document.createElement("button"), reset = document.createElement("button");
+      summary.type = reset.type = "button";
+      summary.className = "dash-filter-summary";
+      summary.setAttribute("aria-controls", panel.id);
+      summary.setAttribute("aria-expanded", "false");
+      summary.hidden = true;
+      const values = document.createElement("span"), action = document.createElement("strong");
+      summary.append(values, action);
+      reset.className = "btn btn-sm dash-filter-reset";
+      reset.textContent = langText("重設","重置","Reset");
+      reset.setAttribute("aria-label", langText("重設所有篩選","重置所有筛选","Reset all filters"));
+      this.prepend(summary);
+      panel.append(reset);
+      const refresh = () => {
+        const current = dates?.value, initial = dates?._defaultRange();
+        const labels = [...panel.querySelectorAll("[data-choice]")].map(el => el.dataset.choice);
+        const changed = labels.length || dates?.hasAttribute("data-pending") ||
+          current?.start !== initial?.start || current?.end !== initial?.end;
+        reset.setAttribute("aria-disabled", String(!changed));
+        if (current) {
+          const {start,end} = current;
+          labels.unshift(start === end ? start : start + " – " + (start.slice(0,4) === end.slice(0,4) ? end.slice(5) : end));
+        }
+        values.textContent = labels.join(" · ") || langText("全部資料","全部数据","All records");
+        summary.title = values.textContent;
+      };
+      const expand = open => {
+        if (open) this.style.setProperty("--filter-height", this.offsetHeight + "px");
+        this.toggleAttribute("data-open", open);
+        summary.setAttribute("aria-expanded", String(open));
+        action.textContent = open ? langText("收起","收起","Close") : langText("篩選","筛选","Filters");
+        panel.inert = !summary.hidden && !open;
+      };
+      reset.onclick = () => {
+        if (reset.getAttribute("aria-disabled") === "true") return;
+        if (dates) dates.value = null;
+        if (filters) filters.value = {};
+        this.dispatchEvent(new CustomEvent("change", {bubbles:true}));
+      };
+      summary.onclick = () => expand(!this.hasAttribute("data-open"));
+      dates?.addEventListener("range-sync", refresh, {signal});
+      this.addEventListener("change", refresh, {signal});
+      this.addEventListener("input", refresh, {signal});
+      this.addEventListener("keydown", e => {
+        if (e.key === "Escape" && this.hasAttribute("data-open")) {
+          e.preventDefault(); expand(false); summary.focus({preventScroll:true});
+        }
+      }, {signal});
+      const outside = e => { if (this.hasAttribute("data-open") && !this.contains(e.target)) expand(false); };
+      document.addEventListener("pointerdown", outside, {signal});
+      document.addEventListener("focusin", outside, {signal});
+      this._observer = new IntersectionObserver(([entry]) => {
+        // Hidden tabs and PNG capture can temporarily remove the whole bar from layout.
+        if (!entry.boundingClientRect.height || document.documentElement.hasAttribute("data-viz-snapshot")) return;
+        const dock = !entry.isIntersecting && entry.boundingClientRect.bottom <= 0;
+        if (dock === !summary.hidden) return;
+        const focused = this.contains(document.activeElement);
+        summary.hidden = !dock;
+        expand(false);
+        if (focused && dock) summary.focus({preventScroll:true});
+      });
+      this._observer.observe(this);
+      signal.addEventListener("abort", () => { expand(false); panel.inert = false; summary.remove(); reset.remove(); });
+      expand(false);
+      refresh();
+    }
+  }
+  if (!customElements.get("dash-filter-bar")) customElements.define("dash-filter-bar", DashFilterBar);
 
   /* @viz-feature:dash:end */
 
@@ -857,7 +997,7 @@
         const chip = document.createElement("span");
         chip.className = `dash-metric-delta ${tone}`;
         const text = isNum
-          ? `${sign > 0 ? "▲" : sign < 0 ? "▼" : ""} ${sign > 0 ? "+" : ""}${(Math.abs(delta) <= 1 ? delta * 100 : delta).toFixed(1)}${c.deltaFormat === "number" ? "" : "%"}`
+          ? `${sign > 0 ? "+" : ""}${c.deltaFormat === "number" ? delta.toFixed(1) : (delta * 100).toFixed(1) + "%"}`
           : String(delta);
         chip.textContent = text;
         meta.append(chip);
@@ -869,19 +1009,19 @@
         }
         this.append(meta);
       }
-      const valid = Array.isArray(trendValues) ? trendValues.map(Number) : [];
-      if (valid.filter(Number.isFinite).length > 1) {
-        const min = Math.min(...valid.filter(Number.isFinite));
-        const max = Math.max(...valid.filter(Number.isFinite));
+      const valid = Array.isArray(trendValues) ? trendValues.map(v => v == null ? NaN : Number(v)) : [];
+      const values = valid.filter(Number.isFinite);
+      if (values.length > 1) {
+        const min = Math.min(...values);
+        const max = Math.max(...values);
         const span = max - min || 1;
         const W = 160, H = 32;
         const pt = (x, i) => `${(i / Math.max(1, valid.length - 1) * W).toFixed(1)} ${(H - 3 - ((x - min) / span) * (H - 6)).toFixed(1)}`;
-        let d = "", base = null, count = 0;
+        let d = "", base = null;
         valid.forEach((x, i) => {
           if (!Number.isFinite(x)) { base = null; return; }
           d += `${base === null ? "M" : "L"}${pt(x, i)} `;
           if (base === null) base = i;
-          count++;
         });
         const lastIdx = valid.findLastIndex(Number.isFinite);
         const lastX = Number.isFinite(valid[lastIdx]) ? pt(valid[lastIdx], lastIdx).split(" ") : null;
@@ -904,6 +1044,12 @@
       this._render();
     }
     connectedCallback() {
+      if (this.hasAttribute("wrap")) {
+        this._observer = new ResizeObserver(() => {
+          if (this.clientWidth !== this._width) this._fit();
+        });
+        this._observer.observe(this);
+      }
       if (!this._wired) {
         this._wired = true;
         this.addEventListener("click", e => {
@@ -912,13 +1058,49 @@
           const total = this._pageCount || 1;
           this._page = clamp((this._page || 0) + Number(btn.dataset.tablePage), 0, total - 1);
           this._render();
+          const next = this.querySelector(`[data-table-page="${btn.dataset.tablePage}"]:enabled`) ||
+            this.querySelector("[data-table-page]:enabled");
+          // A long page otherwise opens at its last record on narrow screens.
+          const first = this.querySelector("tbody tr");
+          const top = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+          if (first && first.getBoundingClientRect().top < top) this.scrollIntoView({block:"start"});
+          const offscreen = next && next.getBoundingClientRect().bottom > innerHeight;
+          (offscreen ? this.querySelector("tbody tr[tabindex]") || this.querySelector("th button") : next)?.focus({preventScroll:true});
         });
       }
       this._render();
     }
+    disconnectedCallback() { this._observer?.disconnect(); }
+    _fit() {
+      const table = this.querySelector("table");
+      this._width = this.clientWidth;
+      if (!table || !this._width) return;
+      table.classList.remove("dash-table-wrap");
+      if (table.offsetWidth > this._width + 1) table.classList.add("dash-table-wrap");
+    }
+    _toggleDetail(r, row) {
+      const previous = this.querySelector("tr[aria-expanded=true]");
+      previous?.setAttribute("aria-expanded", "false");
+      previous?.removeAttribute("aria-selected");
+      this.querySelector(".dash-table-detail")?.remove();
+      r.focus({preventScroll:true});
+      if (previous === r) return false;
+      const detail = document.createElement("tr");
+      detail.className = "dash-table-detail";
+      const cell = detail.insertCell();
+      cell.colSpan = r.cells.length;
+      cell.setAttribute("aria-live","polite");
+      r.after(detail);
+      cell.append(this.config.rowDetail(row));
+      r.setAttribute("aria-expanded", "true");
+      r.setAttribute("aria-selected", "true");
+      detail.scrollIntoView({block:"nearest",inline:"nearest"});
+      return true;
+    }
     _render() {
       if (!this.isConnected) return;
-      const { columns = [], rows = [], rowKey, pageSize: rawPageSize = 10, emptyText = "—" } = this.config;
+      const { columns = [], rows = [], rowKey, rowDetail, pageSize: rawPageSize = 10, emptyText = "—" } = this.config;
+      if (rowDetail) this._selectedKey = null;
       const pageSize = Number(rawPageSize) > 0 ? Number(rawPageSize) : 0;
       this._sort = this._sort || { field: null, dir: 1 };
       const sorted = [...rows];
@@ -945,7 +1127,14 @@
         const th = document.createElement("th");
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.textContent = (col.label ?? col.field) + (this._sort.field === col.field ? (this._sort.dir > 0 ? " ↑" : " ↓") : " ↕");
+        const sample = visible.find(row => row[col.field] != null);
+        if (col.align === "end" || (col.align === undefined && typeof sample?.[col.field] === "number")) th.classList.add("text-end");
+        if (col.align === "center") th.classList.add("text-center");
+        btn.textContent = col.label ?? col.field;
+        const arrow = document.createElement("span");
+        arrow.setAttribute("aria-hidden", "true");
+        arrow.textContent = this._sort.field === col.field ? (this._sort.dir > 0 ? " ↑" : " ↓") : " ↕";
+        btn.append(arrow);
         th.setAttribute("aria-sort", this._sort.field === col.field ? (this._sort.dir > 0 ? "ascending" : "descending") : "none");
         const pos=tr.children.length;
         btn.addEventListener("click", () => {
@@ -966,17 +1155,27 @@
         if (key != null) {
           r.dataset.rowKey = key;
           r.tabIndex=0;
-          r.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();r.click()}};
+          if (rowDetail) r.setAttribute("aria-expanded","false");
+          r.onkeydown = e => {
+            if (e.key === "Enter" || e.key === " " || (e.key === "Escape" && r.getAttribute("aria-expanded") === "true")) {
+              e.preventDefault(); r.click();
+            }
+          };
           if (key === this._selectedKey) r.setAttribute("aria-selected", "true");
           r.addEventListener("click", () => {
-            this._selectedKey = key;
-            this._render();
-            this.querySelector("tr[aria-selected=true]")?.focus({preventScroll:true});
+            if (rowDetail) {
+              if (!this._toggleDetail(r,row)) return;
+            } else {
+              this._selectedKey = key;
+              this._render();
+              this.querySelector("tr[aria-selected=true]")?.focus({preventScroll:true});
+            }
             this.dispatchEvent(new CustomEvent("row-select", { detail: { row, key: row[rowKey] }, bubbles: true }));
           });
         }
         for (const col of columns) {
           const td = document.createElement("td");
+          td.dataset.label = col.label ?? col.field;
           const v = row[col.field];
           td.textContent = v == null ? emptyText : (col.format ? col.format(v, row) : (typeof v === "number" ? fmtNum(v, col.decimals ?? 2) : String(v)));
           if (col.align === "end" || (col.align === undefined && typeof v === "number")) td.classList.add("text-end");
@@ -1013,6 +1212,7 @@
         footer.append(info, pages);
         this.append(footer);
       }
+      if (this.hasAttribute("wrap")) this._fit();
     }
   }
 

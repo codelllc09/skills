@@ -6,127 +6,229 @@
      模板已含 KPI+sparkline、前期虚线+峰值标注、并排/堆叠柱、占比环、退款瀑布、分页明细+行详情。 -->
 <div id="sales-dashboard" class="viz-dashboard">
   <style>
-    .viz-dashboard { max-width: 1180px; margin: 0 auto; }
-    .viz-dashboard .dash-head {
-      display: flex; align-items: flex-end; justify-content: space-between;
-      gap: 12px; flex-wrap: wrap; margin-bottom: 16px;
+    .viz-dashboard { max-width:1180px; margin:auto; font-variant-numeric:tabular-nums; }
+    .viz-dashboard .dash-head { display:flex; align-items:baseline; gap:4px 16px; flex-wrap:wrap; margin-bottom:10px; }
+    .viz-dashboard h1 { margin:0; font-size:clamp(21px,3vw,26px); font-weight:650; overflow-wrap:anywhere; }
+    .viz-dashboard #range-caption { font-size:13px; }
+    .viz-dashboard #range-caption span { white-space:nowrap; }
+    @media screen {
+      body:has(> .viz-dashboard) > .viz-theme-bar { float:inline-end; margin:0 max(0px,50% - 590px) 0 12px; }
+      :root:not([data-viz-snapshot]) .viz-dashboard .dash-head { align-items:center; min-height:34px; }
     }
-    .viz-dashboard .dash-head h1 { margin: 0; font-size: 22px; }
-    .viz-dashboard .dash-head .viz-controls { margin: 0; }
-    .viz-dashboard .kpi-block { padding: 14px 16px; gap: 6px; }
-    .viz-dashboard .chart { width: 100%; }
-    .viz-dashboard .chart-toolbar {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 8px; flex-wrap: wrap;
+    @media screen and (pointer:coarse) {
+      :root:not([data-viz-snapshot]) .viz-dashboard .dash-head { min-height:44px; }
     }
-    .viz-dashboard .chart-toolbar .form-select { width: auto; }
-    .viz-dashboard .share-legend { display: grid; gap: 6px; margin-top: 4px; }
+    @media screen and (min-width:741px) {
+      :root:not([data-viz-snapshot]) .viz-dashboard #range-caption { flex:1 0 min(100%,460px); }
+    }
+    @media(max-width:740px) {
+      :root:not([data-viz-snapshot]) .viz-dashboard #range-caption span { display:none; }
+    }
+    @media screen and (max-width:620px) {
+      :root:not([data-viz-snapshot]) .viz-dashboard .dash-head { display:block; }
+      :root:not([data-viz-snapshot]) .viz-dashboard h1 { display:flex; align-items:center; min-height:inherit; }
+      :root:not([data-viz-snapshot]) .viz-dashboard #range-caption { clear:both; padding-top:4px; }
+    }
+    .viz-dashboard .viz-controls { align-items:end; gap:8px; }
+    .viz-dashboard dash-filter-bar { margin-bottom:12px; }
+    .viz-dashboard #scope { flex:1 1 154px; }
+    .viz-dashboard #scope label { flex:1 1 74px; }
+    .viz-dashboard .kpis { padding:12px 0; margin-bottom:12px; background:var(--card); border-radius:var(--radius); gap:0; }
+    .viz-dashboard .kpi-block { padding:0 clamp(10px,1.8vw,20px); border:0; border-radius:0; background:none; }
+    .viz-dashboard .kpi-block + .kpi-block { border-inline-start:1px solid var(--border); }
+    .viz-dashboard dash-metric { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:4px 8px; }
+    :root:not([data-viz-snapshot]) .viz-dashboard dash-metric { grid-template-rows:auto auto minmax(var(--spark-height),auto); }
+    .viz-dashboard .dash-metric-label, .viz-dashboard .dash-metric-row { grid-column:1/-1; }
+    .viz-dashboard .dash-metric-spark { grid-column:1/-1; padding-block:2px; }
+    .viz-dashboard .dash-metric-meta + .dash-metric-spark { grid-column:2; }
+    .viz-dashboard .dash-metric-meta { font-size:12px; }
+    .viz-dashboard .dash-metric-foot { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+    .viz-dashboard .chart-toolbar { display:flex; align-items:center; gap:6px 10px; flex-wrap:wrap; }
+    .viz-dashboard h2 { margin:0 auto 0 0; font-size:16px; font-weight:650; }
+    .viz-dashboard .chart-toolbar :is(dash-tabs button,.form-select) { padding-inline:8px; font-size:13px; }
+    .viz-dashboard .chart-toolbar label { display:flex; align-items:center; gap:6px; font-size:13px; white-space:nowrap; }
+    .viz-dashboard .chart-toolbar select { width:auto; }
+    .viz-dashboard .chart-key { display:flex; flex-wrap:wrap; gap:2px 14px; font-size:13px; }
+    .viz-dashboard .chart-key:empty { display:none; }
+    .viz-dashboard .chart-key button { display:flex; align-items:center; gap:6px; min-height:25px; min-width:0; border:0; padding:0; background:none; cursor:pointer; font:inherit; color:var(--foreground); overflow-wrap:anywhere; }
+    .viz-dashboard .chart-key button[aria-pressed=false] { text-decoration:line-through; color:var(--muted-foreground); }
+    .viz-dashboard .chart-key button[aria-pressed=false] .swatch { background:var(--muted-foreground); }
+    .viz-dashboard .chart-key button[aria-disabled=true] { cursor:default; }
+    .viz-dashboard .trend-header { display:flex; align-items:center; gap:4px 10px; flex-wrap:wrap; }
+    .viz-dashboard .trend-header h2 { flex:none; margin-right:auto; }
+    .viz-dashboard .trend-header .chart-key { gap:2px 10px; }
+    .viz-dashboard .trend-header:has(.chart-key button:nth-child(3)) { flex-basis:100%; }
+    .viz-dashboard .trend-tools { display:flex; align-items:center; flex-wrap:wrap; gap:5px 8px; margin-left:auto; }
+    .viz-dashboard .swatch { width:9px; height:9px; border-radius:2px; flex:none; background:var(--sw); align-self:center; }
+    .viz-dashboard .swatch.circle { border-radius:50%; }
+    .viz-dashboard .swatch.diamond { transform:rotate(45deg) scale(.82); border-radius:0; }
+    .viz-dashboard .swatch.triangle { clip-path:polygon(50% 0,100% 100%,0 100%); border-radius:0; }
+    .viz-dashboard .chart { width:100%; min-width:0; contain:size; }
+    .viz-dashboard #trend-chart { flex:1; min-height:244px; }
+    .viz-dashboard #compare-chart { height:204px; }
+    .viz-dashboard #refund-chart { flex:1; min-height:220px; }
+    .viz-dashboard .share-body { display:grid; align-items:center; gap:8px; flex:1; }
+    .viz-dashboard .share-plot { display:grid; align-items:center; min-width:0; }
+    .viz-dashboard .share-plot > * { grid-area:1/1; }
+    .viz-dashboard #share-chart { height:158px; }
+    .viz-dashboard .share-center { text-align:center; pointer-events:none; z-index:1; }
+    .viz-dashboard #share-total { display:block; font-size:15px; }
+    .viz-dashboard .share-legend { display:grid; gap:5px; }
     .viz-dashboard .share-legend-row {
-      display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto;
-      gap: 8px; align-items: center; font-size: 12px; color: var(--muted-foreground);
+      display:grid; grid-template-columns:8px minmax(0,1fr) auto 3.5em;
+      gap:7px; align-items:baseline; font-size:13px; overflow-wrap:anywhere;
     }
-    .viz-dashboard .share-legend-row .swatch {
-      width: 8px; height: 8px; border-radius: 50%; background: var(--sw, var(--viz-series-1));
+    .viz-dashboard .share-legend-row :last-child { text-align:end; color:var(--muted-foreground); }
+    .viz-dashboard #refund-rate { font-size:13px; color:var(--muted-foreground); }
+    @media(min-width:741px) {
+      .viz-dashboard .chart-toolbar:has(#refund-rate) { min-height:32px; }
+      @media(pointer:coarse) { .viz-dashboard .chart-toolbar:has(#refund-rate) { min-height:44px; } }
+      [data-viz-snapshot] .viz-dashboard .chart-toolbar:has(#refund-rate) { min-height:0; }
     }
-    .viz-dashboard .share-legend-row strong { color: var(--foreground); font-weight: 500; }
-    .viz-dashboard .share-legend-row .num { color: var(--foreground); font-variant-numeric: tabular-nums; }
-    .viz-dashboard .detail-line {
-      min-height: 36px; display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap;
-      padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--border);
-      border-radius: var(--radius); background: color-mix(in oklab, var(--muted) 30%, transparent);
+    .viz-dashboard .detail-line { display:flex; align-items:baseline; gap:4px 14px; flex-wrap:wrap; font-size:13px; overflow-wrap:anywhere; }
+    .viz-dashboard .detail-line.is-active { color:var(--primary); gap:4px 20px; }
+    .viz-dashboard .detail-line strong { font-weight:600; }
+    .viz-dashboard > footer { margin-top:8px; text-align:end; }
+    @media(max-width:740px) {
+      .viz-dashboard .kpis { grid-template-columns:repeat(6,minmax(0,1fr)); row-gap:12px; }
+      .viz-dashboard .kpi-block:nth-child(3) { border:0; }
+      .viz-dashboard .reports > dash-block { grid-column:1/-1; }
+      .viz-dashboard .share-body { grid-template-columns:minmax(140px, 2fr) minmax(0, 3fr); }
+      .viz-dashboard .share-legend-row { grid-template-columns:8px minmax(0,1fr) auto; row-gap:0; }
+      .viz-dashboard .share-legend-row :nth-child(3) { grid-row:2; grid-column:2/-1; font-size:12px; }
+      .viz-dashboard #dates { width:100%; }
+      .viz-dashboard #dates label { flex:1 1 114px; }
+      .viz-dashboard #dates input { width:100%; min-width:0; }
+      .viz-dashboard .range-presets { justify-content:space-between; }
+      .viz-dashboard .range-presets button { flex:1; }
     }
-    .viz-dashboard .detail-line.is-active { color: var(--foreground); border-color: var(--border-strong); }
-    .viz-dashboard .detail-line strong { font-weight: 600; font-variant-numeric: tabular-nums; }
-    @media (max-width: 640px) {
-      .viz-dashboard .dash-head h1 { font-size: 19px; }
-      .viz-dashboard .dash-head { align-items: stretch; }
-      .viz-dashboard .dash-head .viz-controls { width: 100%; }
-      .viz-dashboard dash-date-range {
-        display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-        gap: 6px; align-items: end; width: 100%;
-      }
-      .viz-dashboard dash-date-range .range-presets { grid-column: 1 / -1; }
-      .viz-dashboard dash-date-range label { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 11px; }
-      .viz-dashboard dash-date-range label input { width: 100%; min-width: 0; }
-      .viz-dashboard dash-date-range [data-apply] { align-self: end; }
-      .viz-dashboard dash-filters { width: 100%; }
+    @media(max-width:560px) {
+      .viz-dashboard #dates { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
+      .viz-dashboard #dates input { padding-inline:5px; }
+      .viz-dashboard #dates :is(.range-presets,.range-status) { grid-column:1/-1; }
+      .viz-dashboard .share-body { grid-template-columns:minmax(120px, 1fr) minmax(0, 1fr); }
+      .viz-dashboard #share-chart { height:136px; }
+      .viz-dashboard #share-total { font-size:13px; }
+      .viz-dashboard #trend-chart { min-height:210px; }
+      .viz-dashboard #compare-chart { height:182px; }
+      .viz-dashboard #refund-chart { min-height:190px; }
+      .viz-dashboard .chart-toolbar { gap:5px; }
+      .viz-dashboard .chart-toolbar label { margin-inline-start:auto; }
+      /* Keep all seven fields readable in a narrow screenshot. */
+      #records :is(table,thead,tbody) { display:block; }
+      #records thead tr { display:flex; flex-wrap:wrap; gap:0 12px; }
+      #records thead th { border:0; padding:0; }
+      #records tbody tr { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); height:auto; gap:4px 0; padding:7px 0; border-top:1px solid var(--border); }
+      #records tbody .dash-table-detail { border:0; padding-top:0; background:var(--accent); }
+      #records tbody td { grid-column:span 4; padding:0 3px; border:none; overflow-wrap:anywhere; font-size:13px; }
+      #records tbody td:nth-child(2), #records tbody td:nth-child(3) { grid-column:span 3; }
+      #records tbody td:nth-child(4) { grid-column:span 2; }
+      #records tbody td:nth-child(4)::after { content:" 单"; }
+      #records tbody td:nth-child(n+5) { text-align:start; font-weight:600; }
+      #records tbody td:nth-child(n+5)::before { content:attr(data-label); display:block; font-weight:400; color:var(--muted-foreground); font-size:12px; }
+      #records tbody td[colspan] { grid-column:1/-1; }
+      [data-viz-snapshot] #records th[aria-sort=none] { display:none; }
     }
-    @media (max-width: 460px) {
-      .viz-dashboard #records th:nth-child(4),
-      .viz-dashboard #records td:nth-child(4),
-      .viz-dashboard #records th:nth-child(7),
-      .viz-dashboard #records td:nth-child(7) { display: none; }
-      .viz-dashboard #records table { width: 100%; font-size: 11px; }
-      .viz-dashboard #records th, .viz-dashboard #records td { padding-left: 3px; padding-right: 3px; white-space: nowrap; }
+    @media(max-width:540px) {
+      .viz-dashboard .trend-header, .viz-dashboard .trend-tools { flex-basis:100%; }
+      .viz-dashboard .trend-header { min-height:25px; }
+      .viz-dashboard .chart-toolbar :is(dash-tabs button,.form-select) { padding-inline:6px; }
     }
+    @media(max-width:540px) and (pointer:coarse) {
+      :root:not([data-viz-snapshot]) .viz-dashboard .trend-header { min-height:44px; }
+    }
+    @media(pointer:coarse) {
+      .viz-dashboard .chart-toolbar select, .viz-dashboard .chart-key button { min-width:44px; min-height:44px; }
+    }
+    [data-viz-snapshot] .viz-dashboard :is(#dates,.detail-line:not(.is-active),dash-tabs [aria-selected=false]) { display:none; }
+    [data-viz-snapshot] .viz-dashboard dash-filter-bar:not(:has([data-choice])) { display:none; }
+    [data-viz-snapshot] .viz-dashboard .chart-toolbar label { display:none; }
+    [data-viz-snapshot] .viz-dashboard .chart-key button { min-height:0; min-width:0; }
+    [data-viz-snapshot] .viz-dashboard .chart-toolbar [aria-selected=true] {
+      min-height:0; min-width:0; padding:0; color:var(--muted-foreground); background:none; font-weight:500;
+    }
+    [data-viz-snapshot] .viz-dashboard .chart-toolbar[data-split]::after { content:attr(data-split); font-size:13px; color:var(--muted-foreground); }
+    [data-viz-snapshot] .viz-dashboard :is(.trend-header,.trend-tools) { flex-basis:auto; }
   </style>
 
   <div class="dash-head">
-    <div>
-      <h1>销售仪表板</h1>
-      <div class="text-small text-muted" id="range-caption" aria-live="polite"></div>
-    </div>
+    <h1>销售仪表板</h1>
+    <div class="text-muted" id="range-caption" aria-live="polite"></div>
+  </div>
+  <dash-filter-bar id="filters">
     <div class="viz-controls">
-      <dash-date-range id="dates" default-range="all"></dash-date-range>
+      <dash-date-range id="dates" default-range="all" live></dash-date-range>
       <dash-filters id="scope"></dash-filters>
     </div>
-  </div>
-
-  <dash-layout>
+  </dash-filter-bar>
+  <dash-layout class="kpis">
     <dash-block span="3" class="kpi-block"><dash-metric id="kpi-revenue"></dash-metric></dash-block>
     <dash-block span="3" class="kpi-block"><dash-metric id="kpi-orders"></dash-metric></dash-block>
     <dash-block span="3" class="kpi-block"><dash-metric id="kpi-aov"></dash-metric></dash-block>
     <dash-block span="3" class="kpi-block"><dash-metric id="kpi-net"></dash-metric></dash-block>
+  </dash-layout>
 
-    <dash-block span="8" heading="每日趋势">
+  <dash-layout class="reports">
+    <dash-block span="8">
       <div class="chart-toolbar">
-        <dash-tabs id="trend-metric" aria-label="趋势度量"></dash-tabs>
-        <label class="text-small text-muted" style="display:flex;align-items:center;gap:6px">
-          拆分
-          <select class="form-select" id="trend-breakdown" aria-label="趋势拆分">
-            <option value="">不拆分</option>
-            <option value="region">区域</option>
-            <option value="channel">渠道</option>
-          </select>
-        </label>
-      </div>
-      <div id="trend-chart" class="chart" style="height:320px" role="img" aria-label="每日趋势"></div>
-    </dash-block>
-
-    <dash-block span="4" heading="营收占比">
-      <dash-tabs id="share-dim" aria-label="占比维度"></dash-tabs>
-      <div style="position:relative">
-        <div style="position:absolute;inset:0;display:grid;place-content:center;text-align:center;pointer-events:none">
-          <span class="text-small text-muted">总营收</span>
-          <strong id="share-total" class="tabular-nums" style="font-size:17px"></strong>
+        <div class="trend-header">
+          <h2>每日趋势</h2>
+          <div id="trend-key" class="chart-key"></div>
         </div>
-        <div id="share-chart" class="chart" style="height:220px" role="img" aria-label="营收占比"></div>
+        <div class="trend-tools">
+          <dash-tabs id="trend-metric" aria-label="趋势度量"></dash-tabs>
+          <label class="text-muted">
+            <select class="form-select" id="trend-breakdown" aria-label="趋势拆分">
+              <option value="">不拆分</option>
+              <option value="region">按区域</option>
+              <option value="channel">按渠道</option>
+            </select>
+          </label>
+        </div>
       </div>
-      <div id="share-legend" class="share-legend"></div>
+      <div id="trend-chart" class="chart" role="img" aria-label="每日趋势"></div>
     </dash-block>
 
-    <dash-block span="7" heading="区域 × 渠道营收">
+    <dash-block span="4">
       <div class="chart-toolbar">
-        <span class="text-small text-muted">单位：元</span>
+        <h2>营收占比</h2>
+        <dash-tabs id="share-dim" aria-label="占比维度"></dash-tabs>
+      </div>
+      <div class="share-body">
+        <div class="share-plot">
+          <div class="share-center">
+            <span class="text-small text-muted">总营收</span>
+            <strong id="share-total"></strong>
+          </div>
+          <div id="share-chart" class="chart" role="img" aria-label="营收占比"></div>
+        </div>
+        <div id="share-legend" class="share-legend"></div>
+      </div>
+    </dash-block>
+
+    <dash-block span="7">
+      <div class="chart-toolbar">
+        <h2>区域 × 渠道营收</h2>
         <dash-tabs id="compare-mode" aria-label="营收比较方式"></dash-tabs>
       </div>
-      <div id="compare-chart" class="chart" style="height:300px" role="img" aria-label="区域与渠道营收比较"></div>
+      <div id="compare-key" class="chart-key"></div>
+      <div id="compare-chart" class="chart" role="img" aria-label="区域与渠道营收比较"></div>
     </dash-block>
 
-    <dash-block span="5" heading="退款影响">
+    <dash-block span="5">
+      <div class="chart-toolbar"><h2>退款影响</h2><span id="refund-rate"></span></div>
+      <div id="refund-chart" class="chart" role="img" aria-label="退款影响瀑布图"></div>
+    </dash-block>
+
+    <dash-block span="12">
       <div class="chart-toolbar">
-        <span class="text-small text-muted">总营收 → 退款 → 净营收</span>
-        <span class="text-small text-muted" id="refund-rate"></span>
+        <h2>销售明细</h2>
+        <span class="text-muted detail-line">点行查看客单价和退款率</span>
       </div>
-      <div id="refund-chart" class="chart" style="height:300px" role="img" aria-label="退款影响瀑布图"></div>
-    </dash-block>
-
-    <dash-block span="12" heading="销售明细">
-      <div id="row-detail" class="text-small text-muted detail-line" aria-live="polite">点击明细行查看该行详情</div>
       <dash-table id="records"></dash-table>
     </dash-block>
   </dash-layout>
-  <footer class="text-small text-muted" style="margin-top:12px;text-align:right">Charts: Apache ECharts 6.1.0</footer>
+  <footer class="text-small text-muted">Apache ECharts 6.1.0</footer>
 </div>
 
 <!-- 替换为你的 CSV；表头需为 date,region,channel,orders,revenue,refunds -->
@@ -877,6 +979,7 @@ date,region,channel,orders,revenue,refunds
 
   const fmtC = (n) => VizCharts.fmt.currency(n, 0);
   const fmtC2 = (n) => VizCharts.fmt.currency(n, 2);
+  const money = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmtN = (n) => VizCharts.fmt.number(n, 0);
   const fmtPct = (n) => VizCharts.fmt.percent(n, 1);
   const sum = (arr, k) => arr.reduce((s, r) => s + r[k], 0);
@@ -908,8 +1011,54 @@ date,region,channel,orders,revenue,refunds
   compareMode.value = "group";
   const breakdownEl = document.getElementById("trend-breakdown");
 
-  let chartTrend, chartShare, chartCompare, chartRefund;
-  const charts = {};
+  // Give the same channel the same colour across charts, even after filtering.
+  const groupColor = (groups, name, palette) => palette[groups.indexOf(name) % palette.length];
+  // Native buttons wrap long legends and keep every visible series identifiable in PNGs.
+  async function mountSeries(id, options, showKey = true) {
+    const key = document.getElementById(id + "-key");
+    const revision = key.revision = (key.revision || 0) + 1;
+    const series = showKey ? options.series : [];
+    // Reuse selections when the palette or metric changes, reset for a different set of groups.
+    const same = key.children.length === series.length && series.every((s, i) => key.children[i].textContent === s.name);
+    const selected = same ? Object.fromEntries([...key.children].map(b => [b.textContent, b.getAttribute("aria-pressed") === "true"])) : {};
+    const chart = await VizCharts.mount(document.getElementById(id + "-chart"), {
+      ...options, legend: { show: false, selected },
+    });
+    if (revision !== key.revision) return;
+    const sync = () => {
+      const active = [...key.querySelectorAll("[aria-pressed=true]")];
+      for (const button of key.children) {
+        const last = active.length === 1 && active[0] === button;
+        button.setAttribute("aria-disabled", String(last));
+        button.title = last ? "至少保留一个系列" : button.getAttribute("aria-pressed") === "true" ? "隐藏此系列" : "显示此系列";
+      }
+    };
+    const buttons = series.map((item, i) => {
+      const button = same ? key.children[i] : document.createElement("button");
+      button.type = "button";
+      button.disabled = series.length === 1;
+      const swatch = document.createElement("span");
+      swatch.className = "swatch " + (item.symbol || "rect");
+      swatch.style.setProperty("--sw", item.itemStyle.color);
+      button.replaceChildren(swatch, item.name);
+      button.setAttribute("aria-pressed", String(selected[item.name] !== false));
+      button.onclick = () => {
+        if (button.getAttribute("aria-disabled") === "true") return;
+        chart.instance.dispatchAction({ type: "legendToggleSelect", name: item.name });
+        button.setAttribute("aria-pressed", String(chart.instance.getOption().legend[0].selected[item.name] !== false));
+        sync();
+      };
+      return button;
+    });
+    if (!same) key.replaceChildren(...buttons);
+    sync();
+  }
+  const valueAxis = formatter => ({
+    type: "value", splitNumber: 4,
+    axisLabel: { formatter, fontSize: 12, hideOverlap: true },
+    splitLine: { lineStyle: { opacity: .48 } },
+  });
+  const grid = top => ({ left: 2, right: 10, top, bottom: 4, containLabel: true });
 
   function currentRange() {
     const v = datesEl.value;
@@ -929,97 +1078,89 @@ date,region,channel,orders,revenue,refunds
       (!f.channel || r.channel === f.channel));
   }
 
-  function renderKpis() {
+  function metrics(list) {
+    const revenue = sum(list, "revenue"), orders = sum(list, "orders"), refunds = sum(list, "refunds");
+    return { revenue, orders, aov: orders ? revenue / orders : null, net: revenue - refunds, refunds };
+  }
+  function dailyMetrics(list) {
+    const grouped = new Map();
+    for (const r of list) {
+      if (!grouped.has(r.date)) grouped.set(r.date, []);
+      grouped.get(r.date).push(r);
+    }
+    return new Map([...grouped].map(([date, group]) => [date, metrics(group)]));
+  }
+  function selection() {
     const { start, end, len, prevStart, prevEnd, hasPrev } = currentRange();
     const cur = filterRows(start, end);
     const prev = hasPrev ? filterRows(prevStart, prevEnd) : [];
-    const metrics = (list) => {
-      const revenue = sum(list, "revenue");
-      const orders = sum(list, "orders");
-      const refunds = sum(list, "refunds");
-      return { revenue, orders, aov: orders ? revenue / orders : 0, net: revenue - refunds, refunds };
-    };
-    const a = metrics(cur), b = metrics(prev);
-    const delta = (x, y) => (hasPrev && y ? x / y - 1 : null);
-    const deltaLabel = hasPrev ? `较前${len}天` : "无等长前期";
-    const spark = (startDate, endDate, key) => {
-      const out = [];
-      for (let d = startDate; d <= endDate; d = addDays(d, 1)) {
-        const dayRows = rows.filter(r =>
-          r.date === d &&
-          (!scope.value.region || r.region === scope.value.region) &&
-          (!scope.value.channel || r.channel === scope.value.channel));
-        if (key === "aov") {
-          const o = sum(dayRows, "orders");
-          out.push(o ? sum(dayRows, "revenue") / o : null);
-        } else {
-          out.push(sum(dayRows, key));
-        }
-      }
-      return out;
-    };
-    const sparkRangeStart = addDays(end, -Math.min(29, daysBetween(start, end)) + 1);
-    const setMetric = (id, cfg) => { document.getElementById(id).config = cfg; };
-    setMetric("kpi-revenue", {
-      label: "总营收", value: a.revenue, unit: "元", maxDecimals: 2,
-      delta: delta(a.revenue, b.revenue), deltaLabel, betterWhen: "up",
-      trendValues: spark(sparkRangeStart, end, "revenue"),
-    });
-    setMetric("kpi-orders", {
-      label: "总订单", value: a.orders, unit: "单", maxDecimals: 0,
-      delta: delta(a.orders, b.orders), deltaLabel, betterWhen: "up",
-      trendValues: spark(sparkRangeStart, end, "orders"),
-    });
-    setMetric("kpi-aov", {
-      label: "平均客单价", value: a.aov, unit: "元", maxDecimals: 2,
-      delta: delta(a.aov, b.aov), deltaLabel, betterWhen: "up",
-      trendValues: spark(sparkRangeStart, end, "aov"),
-    });
-    setMetric("kpi-net", {
-      label: "净营收", value: a.net, unit: "元", maxDecimals: 2,
-      delta: delta(a.net, b.net), deltaLabel, betterWhen: "up",
-      trendValues: spark(sparkRangeStart, end, "net"),
-    });
-    document.getElementById("range-caption").textContent =
-      `${start} 至 ${end} · 共 ${len} 天 · ` +
-      (hasPrev ? `对比前 ${len} 天（${prevStart} 至 ${prevEnd}）` : "无等长前期可比");
-    return { cur, a, b };
-  }
-
-  async function renderTrend() {
-    const { start, end, prevStart, prevEnd, len, hasPrev: rangeHasPrev } = currentRange();
-    const metric = trendMetric.value;
-    const keyName = metric === "revenue" ? "营收" : metric === "orders" ? "订单" : "客单价";
-    const curRows = filterRows(start, end);
-    const prevRows = filterRows(prevStart, prevEnd);
-    const breakdown = breakdownEl.value;
     const days = [];
     for (let d = start; d <= end; d = addDays(d, 1)) days.push(d);
-    const valOf = (list) => {
-      const rev = sum(list, "revenue"), ord = sum(list, "orders");
-      if (metric === "revenue") return rev;
-      if (metric === "orders") return ord;
-      return ord ? rev / ord : null;
-    };
+    return { start, end, len, prevStart, prevEnd, hasPrev, cur, prev, days, daily: dailyMetrics(cur) };
+  }
+  function renderKpis({ start, end, len, prevStart, prevEnd, hasPrev, cur, prev, days, daily }) {
+    const a = metrics(cur), b = metrics(prev);
+    const delta = (x, y) => (hasPrev && x != null && y ? x / y - 1 : null);
+    const deltaLabel = hasPrev ? `较前${len}天` : "无等长前期";
+    const spark = key => days.slice(-30).map(d => daily.get(d)?.[key] ?? null);
+    const setMetric = (id, cfg) => { document.getElementById(id).config = cfg; };
+    setMetric("kpi-revenue", {
+      label: "总营收（元）", value: a.revenue, maxDecimals: 2,
+      delta: delta(a.revenue, b.revenue), deltaLabel, betterWhen: "up",
+      trendValues: spark("revenue"),
+    });
+    setMetric("kpi-orders", {
+      label: "总订单（单）", value: a.orders, maxDecimals: 0,
+      delta: delta(a.orders, b.orders), deltaLabel, betterWhen: "up",
+      trendValues: spark("orders"),
+    });
+    setMetric("kpi-aov", {
+      label: "平均客单价（元）", value: a.aov, maxDecimals: 2,
+      delta: delta(a.aov, b.aov), deltaLabel, betterWhen: "up",
+      trendValues: spark("aov"),
+    });
+    setMetric("kpi-net", {
+      label: "净营收（元）", value: a.net, maxDecimals: 2,
+      delta: delta(a.net, b.net), deltaLabel, betterWhen: "up",
+      trendValues: spark("net"),
+    });
+    const caption = document.getElementById("range-caption");
+    const period = document.createElement("span");
+    period.textContent = hasPrev ? `（${prevStart} 至 ${prevEnd}）` : "";
+    caption.replaceChildren(`${start} 至 ${end} · ${len} 天 · ` + (hasPrev ? `较前 ${len} 天` : "无等长前期"), period);
+    caption.title = caption.textContent;
+    return a;
+  }
+
+  async function renderTrend({ start, end, len, prevStart, cur, prev, days, daily }) {
+    const metric = trendMetric.value;
+    const keyName = metric === "revenue" ? "营收" : metric === "orders" ? "订单" : "客单价";
+    const breakdown = breakdownEl.value;
+    const toolbar = breakdownEl.closest(".chart-toolbar");
+    if (breakdown) toolbar.dataset.split = breakdownEl.selectedOptions[0].text + (metric === "aov" ? "拆分" : "堆叠");
+    else delete toolbar.dataset.split;
+    const values = byDay => days.map(d => byDay.get(d)?.[metric] ?? null);
     const theme = VizCharts.tokens(), palette = theme.series;
     const series = [];
     if (!breakdown) {
-      const curData = days.map(d => valOf(curRows.filter(r => r.date === d)));
-      const prevDays = [];
-      for (let i = 0; i < len; i++) prevDays.push(addDays(prevStart, i));
-      const hasPrev = rangeHasPrev && prevRows.length > 0;
-      const prevData = hasPrev ? prevDays.map(d => valOf(prevRows.filter(r => r.date === d))) : [];
+      const curData = values(daily);
+      const peak = curData.reduce((i, value, k) => value != null && (i < 0 || value > curData[i]) ? k : i, -1);
+      const align = peak < len * .15 ? "left" : peak >= (len-1) * .85 ? "right" : "center";
       series.push({
-        name: "本期", type: "line", smooth: 0.25, showSymbol: false, symbolSize: 6,
+        name: "本期", type: "line", showSymbol: len <= 14, symbol: "circle", symbolSize: 6,
         lineStyle: { width: 2.4, color: palette[0] }, itemStyle: { color: palette[0] },
-        areaStyle: { opacity: 0.1, color: palette[0] }, data: curData,
-        markPoint: { symbol: "circle", symbolSize: 8, itemStyle: { color: palette[0], borderColor: theme.card, borderWidth: 2 }, label: { show: true, position: "top", formatter: p => metric === "orders" ? fmtN(p.value) : fmtC(p.value), color: theme.ink, fontSize: 11 }, data: [{ type: "max" }] },
+        areaStyle: { opacity: 0.055, color: palette[0] }, data: curData,
+        markPoint: { symbol: "circle", symbolSize: 9, itemStyle: { color: palette[0], borderColor: theme.background, borderWidth: 2 },
+          label: { show: true, position: "top", align, formatter: p => metric === "orders" ? fmtN(p.value) : fmtC(p.value), color: theme.ink, fontWeight:600, fontSize: 13 },
+          data: peak < 0 ? [] : [{ type: "max" }] },
       });
-      if (hasPrev) {
+      if (prev.length) {
+        const previous = dailyMetrics(prev);
+        const prevData = days.map((_, i) => previous.get(addDays(prevStart, i))?.[metric] ?? null);
         series.push({
-          name: "前期", type: "line", smooth: 0.25, showSymbol: false,
-          lineStyle: { width: 1.4, type: "dashed", color: palette[5] || "#9aa4b2", opacity: 0.8 },
-          itemStyle: { color: palette[5] || "#9aa4b2" }, data: prevData, z: 1,
+          name: "前期", type: "line", showSymbol: len <= 14, symbol:"diamond", symbolSize:7,
+          lineStyle: { width: 2, type: "dashed", color: palette[1] },
+          itemStyle: { color: palette[1] }, data: prevData, z: 1,
         });
       }
     } else {
@@ -1027,26 +1168,26 @@ date,region,channel,orders,revenue,refunds
       const canStack = metric !== "aov";
       groups.forEach((g, idx) => {
         if (scope.value[breakdown] && scope.value[breakdown] !== g) return;
-        const data = days.map(d => valOf(curRows.filter(r => r.date === d && r[breakdown] === g)));
+        const data = values(dailyMetrics(cur.filter(r => r[breakdown] === g)));
         series.push({
-          name: g, type: "line", stack: canStack ? "total" : undefined, smooth: 0.25, showSymbol: false,
-          lineStyle: { width: 1.8, color: palette[idx % palette.length] },
+          name: g, type: "line", stack: canStack ? "total" : undefined, showSymbol: len <= 14,
+          symbol: ["circle","diamond","rect","triangle"][idx % 4], symbolSize: 6,
+          lineStyle: { width: 2.3, color: palette[idx % palette.length] },
           itemStyle: { color: palette[idx % palette.length] },
-          areaStyle: canStack ? { opacity: 0.16, color: palette[idx % palette.length] } : undefined, data,
+          areaStyle: canStack ? { opacity: 0.1, color: palette[idx % palette.length] } : undefined, data,
         });
       });
     }
     const opt = {
-      grid: { left: 8, right: 16, top: 44, bottom: 4, containLabel: true },
+      grid: { ...grid(breakdown ? 12 : 30), right: 22 },
       tooltip: { renderMode:"richText", trigger: "axis", valueFormatter: v => v == null ? "—" : (metric === "orders" ? fmtN(v) + " 单" : fmtC2(v)) },
-      legend: { top: 0, left: 0, data: series.map(s => s.name) },
       xAxis: { type: "category", boundaryGap: false, data: days.map(d => d.slice(5)), axisLabel: { formatter: v => v.replace("-", "/"), hideOverlap: true } },
-      yAxis: { type: "value", axisLabel: { formatter: v => metric === "orders" ? fmtN(v) : VizCharts.fmt.compact(v), fontSize: 11 } },
+      yAxis: valueAxis(metric === "orders" ? fmtN : VizCharts.fmt.compact),
       series,
     };
     const trendEl = document.getElementById("trend-chart");
     trendEl.setAttribute("aria-label", `每日${keyName}趋势，${start} 至 ${end}${breakdown ? `，按${breakdown === "region" ? "区域" : "渠道"}拆分` : ""}`);
-    chartTrend = await VizCharts.mount(trendEl, opt);
+    await mountSeries("trend", opt, breakdown || series.length > 1);
   }
 
   async function renderShare(curRows) {
@@ -1059,15 +1200,17 @@ date,region,channel,orders,revenue,refunds
       color: palette[idx % palette.length],
     })).filter(i => i.value > 0);
     const total = items.reduce((s, i) => s + i.value, 0);
-    document.getElementById("share-total").textContent = fmtC(total);
-    chartShare = await VizCharts.mount(document.getElementById("share-chart"), {
+    const center = document.getElementById("share-total");
+    center.textContent = fmtC(total).length > 8 ? "¥" + VizCharts.fmt.compact(total) : fmtC(total);
+    center.title = fmtC2(total);
+    await VizCharts.mount(document.getElementById("share-chart"), {
       legend: { show: false },
       tooltip: { renderMode:"richText", trigger: "item", valueFormatter: v => fmtC2(v) },
       series: [{
-        type: "pie", radius: ["58%", "82%"], center: ["50%", "50%"],
+        type: "pie", radius: ["68%", "92%"], center: ["50%", "50%"],
         avoidLabelOverlap: true, itemStyle: { borderColor: theme.card, borderWidth: 2 },
         label: { show: false }, labelLine: { show: false },
-        data: items.map((i, idx) => ({ name: i.name, value: i.value, itemStyle: { color: i.color } })),
+        data: items.map(i => ({ name: i.name, value: i.value, itemStyle: { color: i.color } })),
       }],
     });
     document.getElementById("share-legend").innerHTML = items
@@ -1084,28 +1227,29 @@ date,region,channel,orders,revenue,refunds
     const series = chs.map((ch, idx) => ({
       name: ch, type: "bar",
       stack: mode === "stack" ? "total" : undefined,
-      barMaxWidth: 34, itemStyle: { borderRadius: mode === "stack" ? (idx === chs.length - 1 ? [5, 5, 0, 0] : 0) : [5, 5, 0, 0] },
+      barMaxWidth: 34, itemStyle: { color: groupColor(channels, ch, palette),
+        borderRadius: mode !== "stack" || idx === chs.length - 1 ? [3, 3, 0, 0] : 0 },
       emphasis: { focus: "series" },
       data: cats.map(rg => sum(curRows.filter(r => r.region === rg && r.channel === ch), "revenue")),
     }));
-    chartCompare = await VizCharts.mount(document.getElementById("compare-chart"), {
-      color: palette,
-      grid: { left: 8, right: 12, top: 42, bottom: 4, containLabel: true },
+    await mountSeries("compare", {
+      grid: grid(10),
       tooltip: { renderMode:"richText", trigger: "axis", axisPointer: { type: "shadow" }, valueFormatter: v => fmtC2(v) },
-      legend: { top: 0, left: 0 },
-      xAxis: { type: "category", data: cats, axisTick: { show: false } },
-      yAxis: { type: "value", axisLabel: { formatter: v => VizCharts.fmt.compact(v), fontSize: 11 } },
+      xAxis: { type: "category", data: cats, axisTick: { show: false },
+        axisLabel: { interval:cats.length <= 5 ? 0 : "auto", width:Math.floor(215 / Math.min(cats.length,5)), overflow:"break", lineHeight:16 } },
+      yAxis: valueAxis(VizCharts.fmt.compact),
       series,
     });
   }
 
-  async function renderRefund(curRows, a) {
+  async function renderRefund(a) {
     const theme = VizCharts.tokens(), palette = theme.series;
     const rev = a.revenue, refund = a.refunds, net = a.net;
-    document.getElementById("refund-rate").textContent = `退款率 ${fmtPct(rev ? refund / rev : 0)}`;
+    document.getElementById("refund-rate").textContent = `退款率 ${rev ? fmtPct(refund / rev) : "—"}`;
     const labels = ["总营收", "退款", "净营收"];
-    chartRefund = await VizCharts.mount(document.getElementById("refund-chart"), {
-      grid: { left: 8, right: 12, top: 42, bottom: 4, containLabel: true },
+    await VizCharts.mount(document.getElementById("refund-chart"), {
+      grid: { ...grid(34), bottom: 7 },
+      legend: {show:false},
       tooltip: {
         renderMode:"richText",
         trigger: "axis", axisPointer: { type: "shadow" },
@@ -1117,7 +1261,7 @@ date,region,channel,orders,revenue,refunds
         },
       },
       xAxis: { type: "category", data: labels, axisTick: { show: false } },
-      yAxis: { type: "value", axisLabel: { formatter: v => VizCharts.fmt.compact(v), fontSize: 11 } },
+      yAxis: valueAxis(VizCharts.fmt.compact),
       series: [
         {
           type: "bar", stack: "wf", silent: true, itemStyle: { color: "transparent" },
@@ -1134,7 +1278,8 @@ date,region,channel,orders,revenue,refunds
         },
         {
           type: "bar", stack: "wf", barMaxWidth: 54, labelLayout: { hideOverlap: true },
-          label: { show: true, position: "top", color: theme.ink, fontSize: 11, formatter: p => p.dataIndex === 1 ? "−" + fmtC(p.value) : (p.value ? fmtC(p.value) : "") },
+          label: { show: true, position: "top", color: theme.ink, fontSize: 12, fontWeight:600,
+            formatter: p => (p.dataIndex === 1 ? "−" : "") + "¥" + VizCharts.fmt.compact(p.value) },
           data: [
             { value: rev, itemStyle: { color: palette[0], borderRadius: [5, 5, 0, 0] } },
             { value: refund, itemStyle: { color: theme.red, borderRadius: [5, 5, 0, 0] } },
@@ -1153,52 +1298,43 @@ date,region,channel,orders,revenue,refunds
         { field: "region", label: "区域" },
         { field: "channel", label: "渠道" },
         { field: "orders", label: "订单", decimals: 0 },
-        { field: "revenue", label: "营收(元)", decimals: 2 },
-        { field: "refunds", label: "退款(元)", decimals: 2 },
-        { field: "net", label: "净营收(元)", decimals: 2 },
+        { field: "revenue", label: "营收(元)", format: money.format },
+        { field: "refunds", label: "退款(元)", format: money.format },
+        { field: "net", label: "净营收(元)", format: money.format },
       ],
       rows: curRows
         .map(r => ({ ...r, net: r.revenue - r.refunds }))
         .sort((a, b) => b.date.localeCompare(a.date) || rowOrder.get(a.id) - rowOrder.get(b.id)),
       rowKey: "id", pageSize: 10,
+      rowDetail(r) {
+        const el = document.createElement("div");
+        el.id = "row-detail";
+        el.className = "detail-line is-active";
+        const aov = r.orders ? fmtC2(r.revenue / r.orders) : "—";
+        const rate = r.revenue ? fmtPct(r.refunds / r.revenue) : "—";
+        el.innerHTML = `<span>客单价 <strong>${aov}</strong></span><span>退款率 <strong>${rate}</strong></span>`;
+        return el;
+      },
     };
-    resetRowDetail();
   }
 
-  function resetRowDetail() {
-    const el = document.getElementById("row-detail");
-    el.classList.remove("is-active");
-    el.textContent = "点击明细行查看该行详情";
-  }
-
+  let view;
   async function renderCharts() {
-    const { cur, a } = renderKpis();
-    await Promise.all([renderTrend(), renderShare(cur), renderCompare(cur), renderRefund(cur, a)]);
-    return cur;
+    const totals = renderKpis(view);
+    await Promise.all([renderTrend(view), renderShare(view.cur), renderCompare(view.cur), renderRefund(totals)]);
   }
 
   async function renderAll() {
-    const cur = await renderCharts();
-    renderTable(cur);
+    view = selection();
+    renderTable(view.cur);
+    await renderCharts();
   }
 
-  document.getElementById("records").addEventListener("row-select", (e) => {
-    const r = e.detail.row;
-    const el = document.getElementById("row-detail");
-    el.classList.add("is-active");
-    el.innerHTML =
-      `<span><strong>${htmlText(r.date)}</strong> · ${htmlText(r.region)} · ${htmlText(r.channel)}</span>` +
-      `<span>订单 <strong>${fmtN(r.orders)}</strong> 单</span>` +
-      `<span>营收 <strong>${fmtC2(r.revenue)}</strong></span>` +
-      `<span>退款 <strong>${fmtC2(r.refunds)}</strong></span>` +
-      `<span>净营收 <strong>${fmtC2(r.revenue - r.refunds)}</strong></span>`;
-  });
-  datesEl.addEventListener("change", renderAll);
-  scope.addEventListener("change", renderAll);
-  trendMetric.addEventListener("change", renderTrend);
-  shareDim.addEventListener("change", () => renderShare(filterRows(currentRange().start, currentRange().end)));
-  compareMode.addEventListener("change", () => renderCompare(filterRows(currentRange().start, currentRange().end)));
-  breakdownEl.addEventListener("change", renderTrend);
+  document.getElementById("filters").addEventListener("change", renderAll);
+  trendMetric.addEventListener("change", () => renderTrend(view));
+  shareDim.addEventListener("change", () => renderShare(view.cur));
+  compareMode.addEventListener("change", () => renderCompare(view.cur));
+  breakdownEl.addEventListener("change", () => renderTrend(view));
   document.addEventListener("viz-theme-change", renderCharts);
   await renderAll();
 </script>

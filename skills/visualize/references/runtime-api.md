@@ -84,7 +84,7 @@
 ```html
 <dash-date-range id="dates" default-range="30d"></dash-date-range>
 ```
-`dates.bounds = { start, end }`（ISO 日期）；`dates.value` → `{start,end}` 或 `null`。`default-range` 支持 `7d` / `14d` / `30d` / `all`（滚动窗口以 `bounds.end` 为终点，默认 `14d`）。用户改范围派发 `change`，`detail.value` 为新范围（手动日期点「应用」才提交）。代码设 `value` 静默，改完自己重绘。
+`dates.bounds = { start, end }`（ISO 日期），`dates.value` 返回 `{start,end}` 或 `null`。`default-range` 支持 `7d` / `14d`（默认）/ `30d` / `all`，截止日为 `bounds.end`。手动输入按 Enter 或「应用」提交，加 `live` 后有效日期立即提交。无效时保留原结果，Esc 恢复。提交派发 `change`，新范围见 `detail.value`。代码设值静默。
 
 ### `<dash-filters>`
 
@@ -95,6 +95,8 @@ scope.value; // { region?: "华东" }，未选 = 不限制
 scope.addEventListener("change", e => draw(scope.value));
 ```
 `change` 事件 `detail.value` 为当前选择对象；`scope.value = {}` 重置（静默）。
+
+长页面用 `<dash-filter-bar>` 包住一组 `.viz-controls`，包含日期或分类筛选。滚出视口后显示可展开的摘要。监听外层 `change`，从子控件读值，重置只重绘一次。见[仪表板](dashboards.md)。
 
 ### 原位切换
 
@@ -141,7 +143,7 @@ document.getElementById("orders").config = {
   trendValues: [31, 36, 42], trendLabel: "近 4 周",
 };
 ```
-渲染标签 + 数值/单位 + 涨跌 chip（数字 `delta` 按比例显示百分比，`±` 与 good/bad 色按 `betterWhen`）+ 内联 sparkline；`trendValues` 支持 `null` 缺口。`delta` 也可传字符串（如 `"−1.2 pp"`）；`deltaFormat: "number"` 时数字不乘 100。
+数字 `delta` 按比例显示，`1.25` 显示为 `+125.0%`。`deltaFormat: "number"` 保留原数值。正负号表示方向，`betterWhen` 决定颜色。也可传字符串（如 `"−1.2 pp"`）。趋势线在 `null` 处断开。
 
 ### `<dash-table>`
 
@@ -158,6 +160,7 @@ document.getElementById("records").config = {
 - 默认每页 10 行（`pageSize: 0` 关闭分页），带总数/页码/上一页下一页；列头可点击排序，数字列默认右对齐（`align: "end" | "center"`，`nowrap`）。
 - `format(value, row)` 自定义单元格显示；缺值用 `emptyText`（默认 `—`）。
 - 设置 `rowKey` 后点击行派发 `row-select`（`detail: { row, key }`），选中行带 `aria-selected="true"`。
+- `rowDetail(row)` 返回文本或 DOM 节点，在选中行下方展开。再点或 Esc 收起，排序、翻页、换数据时自动收起。
 
 
 ## 验证命令

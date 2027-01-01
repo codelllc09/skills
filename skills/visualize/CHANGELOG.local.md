@@ -87,3 +87,5 @@
 | 2027-01-02 | v60 | templates/app-starter.html、assets、scripts/render.py、SKILL.md、references/runtime-api.md、tests | 自動辨認時間欄、逐期變化及並列最大增量。單獨使用折線圖時省去其他圖種的樣式，未用圖示時省去 Lucide 載入器。 |
 | 2027-01-02 | v61 | templates/app-starter.html、assets、scripts、references/runtime-api.md、tests | 介面保留中性色，資料改用六種高區辨配色與折線標記。移除固定插畫，放大刻度、收緊版面，PNG 保留當前讀值並隱藏操作項。修正 CSS 壓縮遺失後代選擇器空格。 |
 | 2027-01-02 | v62 | assets/figures.css、assets/runtime.css、tests | PNG 收緊表格行距，隱藏空白查詢欄與操作按鈕，保留篩選條件、筆數與頁碼。 |
+| 2027-01-02 | v63 | assets、templates、scripts、references、tests | 收緊儀表板、探索頁和互動元件。寬表自動分行，PNG 保留篩選和讀值。修正淨營收趨勢、缺日、漲跌幅、圖例狀態與隱藏分頁的驗收。 |
+| 2027-01-02 | v64 | SKILL.md、assets、templates、scripts、references、tests | 加入即時日期、可展開的篩選摘要、重設與行內明細。穩定圖表位置和鍵盤焦點，保留最後一條系列。滑桿支援逐格調整和直接輸入，時間與座標沿用顯示單位。 |

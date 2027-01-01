@@ -1,27 +1,33 @@
 <section id="viz-explorer" data-viz-lang="/*LANG*/" class="vf">
-  <h1></h1>
-  <dash-filters></dash-filters>
+  <header>
+    <h1></h1>
+    <dash-filter-bar><div class="viz-controls"><dash-filters></dash-filters></div></dash-filter-bar>
+  </header>
   <div id="viz-summary"></div>
   <div id="viz-daily"></div>
-  <div><h2></h2><dash-table></dash-table></div>
+  <div><h2></h2><dash-table wrap></dash-table></div>
 </section>
 <style>
-  #viz-explorer dash-filters:empty { display:none; }
+  #viz-explorer header { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; }
+  #viz-explorer header h1 { margin-inline-end:auto; }
+  #viz-explorer dash-filter-bar { --filter-width:880px; max-width:100%; }
+  #viz-explorer dash-filter-bar:has(dash-filters:empty), [data-viz-snapshot] #viz-explorer dash-filter-bar:not(:has([data-choice])) { display:none; }
+  #viz-explorer dash-filters { flex:1 1 auto; max-width:100%; gap:6px 12px; }
+  #viz-explorer dash-filters label { min-width:0; flex-direction:row; align-items:center; gap:8px; }
+  #viz-explorer dash-filters select { width:auto; min-width:min(90px,50%); }
   #viz-explorer .vf-values { margin:0; }
-  #viz-explorer h2 { font-size:15px; margin:0 0 8px; font-weight:600; }
-  #viz-explorer .vf-line-info { gap:10px 20px; }
+  #viz-summary .vf-values { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr)); gap:8px; padding:10px 14px; background:var(--card); border-radius:var(--radius); }
+  #viz-summary dd { font-weight:650; }
+  #viz-explorer h2 { font-size:16px; margin:0 0 4px; font-weight:650; }
+  #viz-explorer .vf-line-info { gap:8px 18px; padding:8px 0; background:none; border-block:1px solid var(--border); border-radius:0; }
   #viz-explorer .vf-line-info .vf-values { flex:0 1 auto; }
-  #viz-explorer dash-table { max-width:100%; white-space:nowrap; }
-  #viz-explorer dash-table th button { min-height:28px; }
-  #viz-explorer dash-table th, #viz-explorer dash-table td { padding-block:6px; }
-  #viz-explorer .dash-table-footer { position:sticky; left:0; }
-  #viz-explorer dash-filters select { max-width:100%; }
-  #viz-explorer dash-filters label { min-width:0; max-width:100%; }
+  #viz-explorer dash-table { max-width:100%; }
   @media(max-width:540px){
-    #viz-explorer { gap:14px; }
-    #viz-explorer dash-table th,#viz-explorer dash-table td { padding-inline-end:9px; font-size:12px; }
-    #viz-explorer dash-filters { gap:10px; }
-    #viz-explorer dash-filters label { flex:1 1 100px; }
+    #viz-explorer dash-filter-bar:has(label + label) { width:100%; }
+    #viz-explorer .viz-controls { align-items:end; }
+    #viz-explorer dash-filters { flex:1 1 115px; }
+    #viz-explorer dash-filters label { flex:1 1 95px; flex-direction:column; align-items:stretch; gap:2px; }
+    #viz-explorer dash-filters select { width:100%; }
   }
 </style>
 <script id="viz-explorer-data" type="application/json">/*DATA*/null</script>
@@ -66,6 +72,6 @@
       onSelect:i=>selected=i},chart);
     grid.config={columns:cols,pageSize:8,emptyText:'—',rows:rows.map(r=>Object.fromEntries(r.map((v,k)=>['c'+k,v])))};
   }
-  scope.addEventListener('change',refresh);
+  find('dash-filter-bar').addEventListener('change',refresh);
   refresh();
 </script>

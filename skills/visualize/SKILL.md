@@ -40,11 +40,11 @@ S="<skill-dir>"
 
 ## 图解与交互
 
-**同图调参** 用 `scene`。控件自动生成，切换时保留其他参数。
+**同图调参** 用 `scene`。滑杆可拖动、逐格加减或点读值输入。控件靠近结果，更新时保留焦点和其他参数。
 
 ```bash
 "$S/.venv/bin/python" "$S/scripts/render.py" view.html --kind scene --verify <<'FIG'
-{controls:{mode:["间距",["原值","加倍"],0],n:["原值",40,80,50,10," cm"]},
+{controls:{mode:["间距",["原值","加倍"],0],n:["基础间距",40,80,50,10," cm"]},
  draw({mode,n},ui){
    const d=ui.paper(200,74), gap=mode?2*n:n
    d.circle(20,20,7)

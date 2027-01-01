@@ -13,21 +13,25 @@ python3 "$S/scripts/render.py" view.fragment.html view.html --verify
 
 只有需要完整銷售分析且表頭含 date、region、channel、orders、revenue、refunds 時，才用 `make_dashboard.py orders.csv view.fragment.html`。該範本有前期比較、渠道分析和退款瀑布，預設簡體、CNY，拒絕空白數值。用 render.py 合成時自動內嵌 ECharts。其他語言、幣種或簡單需求用 make_explorer。
 
+銷售儀表板的迷你趨勢線顯示所選期間最後 30 天，缺日斷線。PNG 保留日期、篩選條件、圖例及當頁明細，窄螢幕分行顯示七欄。
+探索頁用 `<dash-table wrap>`，欄寬超出容器才分行。
 
 ## 布局部件
 
 - `<dash-layout>`：12 列网格（窄屏 6 列）。
 - `<dash-block id="sales" heading="月度销售" span="6">`：块容器，`span` 为该块占的 12 列比例（默认 12）；`variant="prose"` 做文字块；带头部的块把操作放 `slot="header-actions"` 内容里，由你自己放进块头。
-- `<dash-metric id="orders">`：KPI 数值 + 涨跌 chip + 趋势 sparkline。设置 `.config = { label, value, unit, delta, deltaLabel, betterWhen, trendValues }`；缺失周期用 `null`；每个对比从同一过滤后历史计算。
-- `<dash-table id="records">`：可排序分页表。`.config = { columns: [{field,label,format?,decimals?,align?}], rows, rowKey, pageSize }`（默认每页 10 行，`pageSize: 0` 关闭分页）；点击列头排序；点行（`rowKey`）派发 `row-select` 事件 `detail.row`，选中行带 `aria-selected`；过滤后整体替换 `rows`，若当前选中行不在新结果里由你清空详情。
+- `<dash-metric id="orders">`：KPI 数值、涨跌幅和趋势线。设置 `.config = { label, value, unit, delta, deltaLabel, betterWhen, trendValues }`；缺失周期用 `null`；每个对比从同一过滤后历史计算。
+- `<dash-table id="records">` 可排序分页，默认每页 10 行。`.config = { columns, rows, rowKey, pageSize, rowDetail }`。用 `rowDetail(row)` 返回文本或 DOM 节点，详情紧接所选行，翻页自动收起。跨图联动监听 `row-select`。
 
 ```html
 <dash-layout id="grid">
   <dash-block span="12" heading="">
-    <div class="viz-controls">
-      <dash-date-range id="dates" default-range="30d"></dash-date-range>
-      <dash-filters id="scope"></dash-filters>
-    </div>
+    <dash-filter-bar id="filters">
+      <div class="viz-controls">
+        <dash-date-range id="dates" default-range="30d" live></dash-date-range>
+        <dash-filters id="scope"></dash-filters>
+      </div>
+    </dash-filter-bar>
   </dash-block>
   <dash-block id="kpi" span="4" heading="周订单">
     <dash-metric id="orders"></dash-metric>
@@ -35,12 +39,12 @@ python3 "$S/scripts/render.py" view.fragment.html view.html --verify
   <dash-block id="trend" span="8" heading="趋势">
     <div id="chart" style="height:280px" role="img" aria-label="周订单趋势"></div>
   </dash-block>
-  <dash-block id="detail" span="12" heading="记录"></dash-block>
+  <dash-block id="detail" span="12" heading="记录"><dash-table id="records"></dash-table></dash-block>
 </dash-layout>
 <script type="module">
   // 1. 读 dates.value / scope.value 过滤原始行
   // 2. 更新 #orders.config、图表 setOption、#records.config
-  // 3. 监听 scope/date 的 change 与 records 的 row-select
+  // 3. 监听 #filters 的 change（含重置）与 #records 的 row-select
 </script>
 ```
 
