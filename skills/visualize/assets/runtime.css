@@ -589,6 +589,7 @@ viz-flame-chart .viz-widget-detail { flex-direction:column; color:var(--foregrou
 viz-flame-chart .table-responsive { max-height:390px; min-width:0; }
 viz-flame-chart table { font-size:13px; }
 viz-flame-chart table th { white-space:nowrap; }
+[data-viz-snapshot] viz-flame-chart .table :is(th,td) { padding-block:2px; line-height:1.35; }
 @media(max-width:540px) {
   viz-flame-chart .table :is(th,td) { padding:6px 4px; font-size:12px; }
   viz-flame-chart input.form-control { flex:1 1 84px; min-width:0; }

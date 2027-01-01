@@ -1455,6 +1455,30 @@ class Charts(unittest.TestCase):
         pg.get_by_role("button", name="Clear").click()
         self.assertEqual(pg.locator("tbody tr").count(), 4)
 
+    def test_lookup_snapshot_keeps_readings_without_touch_spacing(self):
+        import render, struct
+        from export_png import page_png
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "orders.csv"
+            f.write_text("id,area,orders\n" + "".join(f"{i},R{i%4},{i+10}\n" for i in range(24)), encoding="utf-8")
+            raw = render.csv_view(f, None, "Orders", False, "en", filters=["area"])
+        pg = self.open_page(render.render(raw, "Orders", "en"), "lookup", width=800)
+        cell = pg.locator("tbody td").first
+        font = cell.evaluate("el=>getComputedStyle(el).fontSize")
+        search = pg.get_by_role("searchbox")
+        self.assertGreaterEqual(search.bounding_box()["height"], 44)
+        image = page_png(pg, 800, 1, [])
+        self.assertLess(struct.unpack(">II", image[16:24])[1], 730)
+        self.assertGreaterEqual(search.bounding_box()["height"], 44)
+        pg.locator("select").select_option("R2")
+        search.fill("22")
+        pg.evaluate("document.documentElement.setAttribute('data-viz-snapshot','')")
+        self.assertTrue(search.is_visible())
+        self.assertTrue(pg.locator("select").is_visible())
+        self.assertEqual(pg.locator("tbody td").all_text_contents(), ["22", "R2", "32"])
+        self.assertEqual(cell.evaluate("el=>getComputedStyle(el).fontSize"), font)
+        self.assertFalse(pg.get_by_role("button", name="Clear").is_visible())
+
     def test_named_filters_intersect(self):
         import render
         with tempfile.TemporaryDirectory() as tmp:

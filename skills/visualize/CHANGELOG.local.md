@@ -86,3 +86,4 @@
 | 2027-01-02 | v59 | scripts/render.py、templates/app-starter.html、assets、SKILL.md | 長表用 `--series` 和可重複的 `--metric` 一次產生片段、靜態檢查及離線頁。切換指標和篩選時保留系列色，重算峰值與期初差值。 |
 | 2027-01-02 | v60 | templates/app-starter.html、assets、scripts/render.py、SKILL.md、references/runtime-api.md、tests | 自動辨認時間欄、逐期變化及並列最大增量。單獨使用折線圖時省去其他圖種的樣式，未用圖示時省去 Lucide 載入器。 |
 | 2027-01-02 | v61 | templates/app-starter.html、assets、scripts、references/runtime-api.md、tests | 介面保留中性色，資料改用六種高區辨配色與折線標記。移除固定插畫，放大刻度、收緊版面，PNG 保留當前讀值並隱藏操作項。修正 CSS 壓縮遺失後代選擇器空格。 |
+| 2027-01-02 | v62 | assets/figures.css、assets/runtime.css、tests | PNG 收緊表格行距，隱藏空白查詢欄與操作按鈕，保留篩選條件、筆數與頁碼。 |

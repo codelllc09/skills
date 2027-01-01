@@ -501,6 +501,13 @@
 .vf-match-count { font-size:13px; font-variant-numeric:tabular-nums; line-height:44px; margin-inline-start:auto; color:var(--muted-foreground); }
 .vf-table.vf-records :is(th,td) { text-align:start; vertical-align:top; white-space:pre-line; }
 .vf-records tr :is(td,th):first-child { font-weight:600; }
+/* Keep the current search, filters, sort and page. Empty controls need no space in an image. */
+[data-viz-snapshot] :is(.vf-table,.vf-coverage) :is(th,td) { padding-block:2px; line-height:1.35; }
+[data-viz-snapshot] .vf-table button { min-height:0; }
+[data-viz-snapshot] .vf-find { margin-block:0 4px; align-items:center; }
+[data-viz-snapshot] .vf-match-count { line-height:1.4; }
+[data-viz-snapshot] .vf-find:has(> button:disabled) label,
+[data-viz-snapshot] :is(.vf-find,.vf-table-pages) button { display:none; }
 /* Keep filters and page controls within reach for long result sets. */
 @media screen {
   .vf-find + .vf-table-box:has(+ .vf-table-pages:not([hidden])) { max-height:clamp(270px,55vh,650px); border-bottom:1px solid var(--border); margin-bottom:6px; }
