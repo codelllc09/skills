@@ -1,0 +1,192 @@
+<style>
+  #app-line { max-width: 1000px; margin: auto; font-variant-numeric: tabular-nums; }
+  #app-line header { position: relative; isolation: isolate; }
+  #app-line h1 { margin: 4px 0 8px; font-size: clamp(24px, 4vw, 36px); letter-spacing: -.02em; text-wrap: balance; }
+  #app-line .range { color: var(--viz-series-3); font-size: 13px; font-weight: 650; letter-spacing: .05em; }
+  #app-line .range::before { content: ""; display: inline-block; width: 24px; border-top: 3px solid; margin: 0 9px .25em 0; }
+  #app-line .art { position: absolute; right: 0; bottom: 0; width: 30%; z-index: -1; }
+  #app-line #summary { margin: 0; line-height: 1.6; text-wrap: pretty; }
+  #app-line .panel { margin-top: 20px; padding: clamp(10px,2vw,22px); box-shadow: var(--shadow-sm); }
+  #app-line .bar, #groups { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  #app-line .bar { justify-content: space-between; }
+  #metric { background: var(--card); border-radius: 10px; padding: 4px; }
+  #metric button { border-radius: 7px; font-weight: 600; overflow-wrap: anywhere; }
+  #metric button[aria-selected=true] { color: var(--primary-foreground); background: var(--primary); }
+  #groups { gap: 4px 10px; }
+  #groups button { display: flex; align-items: center; gap: 7px; padding: 8px 4px; font-size: 14px; border: 0; text-align: start; }
+  #groups button::before { content: ""; box-sizing: border-box; width: 12px; height: 12px; flex: none; border: 2px solid var(--tone); border-radius: 4px; }
+  #groups [aria-pressed=true]::before { background: var(--tone); }
+  #groups [aria-pressed=false] { color: var(--muted-foreground); text-decoration: line-through; }
+  #groups [aria-disabled=true] { cursor: default; }
+  #app-line #peak { margin: 16px 0 0; color: var(--tone); font-weight: 600; font-size: 14px; }
+  #chart .vf { max-width: none; }
+  #chart .vf-line-info { order: 1; padding: 14px; background: var(--card); border-radius: var(--radius); }
+  #chart .vf-values { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(124px,100%),1fr)); gap: 12px; }
+  #chart dd { font-weight: 650; font-size: clamp(16px,2.4vw,21px); }
+  #app-line #note { color: var(--muted-foreground); font-size: 12px; }
+  #chart .vf-point-label { font-weight: 650; fill: var(--tone); }
+  #app-line details { margin-top: 14px; font-size: 14px; }
+  #app-line summary { cursor: pointer; color: var(--muted-foreground); padding: 6px 0; }
+  #app-line table { margin-top: 8px; white-space: nowrap; }
+  #app-line th, #app-line td { text-align: end; }
+  #app-line th:first-child { text-align: start; }
+  #app-line #note:empty { display: none; }
+  @media (min-width: 760px) { #app-line header { padding-right: 31%; } }
+  @media (max-width: 759px) { #app-line .art { display: none; } }
+  @media (max-width: 480px) { #groups { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); width: 100%; } }
+  @media (pointer: coarse) { #groups button, #metric button { min-height: 44px; } }
+</style>
+<section id="app-line">
+  <header>
+    <svg class="art" viewBox="0 0 380 114" aria-hidden="true">
+      <circle cx="292" cy="30" r="22" fill="var(--viz-series-2)" opacity=".24"/>
+      <path d="M0 110 123 29l55 37 62-54 72 52 68-32v82H0Z" fill="var(--viz-series-1)" opacity=".10"/>
+      <path d="M0 110 95 57l57 26 71-40 72 31 85-18v58H0Z" fill="var(--viz-series-3)" opacity=".18"/>
+      <path d="M14 114 144 90l75-14 39 10 122-38v66Z" fill="var(--viz-series-1)" opacity=".2"/>
+    </svg>
+    <div class="range" id="period"></div>
+    <h1></h1>
+    <p id="summary" aria-live="polite"></p>
+  </header>
+  <section class="panel">
+    <div class="bar">
+      <dash-tabs id="metric"></dash-tabs>
+      <div id="groups" role="group"></div>
+    </div>
+    <p id="peak" aria-live="polite"></p>
+    <div id="chart"></div>
+    <details>
+      <summary></summary>
+      <div class="table-responsive"><table id="data-table" class="table table-sm"></table></div>
+    </details>
+    <p id="note"></p>
+  </section>
+</section>
+<script type="module">
+/* @series:start */
+// For a hand-edited --app --csv fragment, map the columns here. --series replaces this block.
+const FIELDS = {
+  title: "銷售趨勢", x: "month", series: "region",
+  metrics: [{field: "sales", label: "營收", unit: "元"}, {field: "orders", label: "訂單", unit: "筆"}],
+};
+const source = (() => {
+  const rows = new Map(), names = new Set();
+  for (const r of csvRows) {
+    const x = r[FIELDS.x], name = r[FIELDS.series];
+    if (!x || !name) throw Error("Missing axis or group");
+    if (!rows.has(x)) rows.set(x, new Map());
+    if (rows.get(x).has(name)) throw Error("Duplicate axis and group");
+    rows.get(x).set(name, r);
+    names.add(name);
+  }
+  const labels = [...rows.keys()].sort(new Intl.Collator(undefined, {numeric:true}).compare);
+  return {title: FIELDS.title, axis: FIELDS.x, labels, names: [...names],
+    metrics: FIELDS.metrics.map(m => ({...m, data: [...names].map(name => labels.map(x => {
+      const v = rows.get(x).get(name)?.[m.field]?.trim();
+      return v ? Number(v) : null;
+    }))}))};
+})();
+/* @series:end */
+const {labels, names, metrics} = source;
+const {id} = UI;
+const lang = document.documentElement.lang;
+const tr = (tw, cn, en) => !lang.startsWith("zh") ? en : /TW|Hant/.test(lang) ? tw : cn;
+const first = labels[0], last = labels.at(-1);
+const monthly = labels.every(x => /^\d{4}-\d\d$/.test(x));
+const daily = labels.every(x => /^\d{4}-\d\d-\d\d$/.test(x));
+const period = monthly ? tr("月份","月份","Month") : daily ? tr("日期","日期","Date") : source.axis;
+const visible = new Set(names);
+const tabs = id("metric"), groups = id("groups"), chart = id("chart");
+let activeChart;
+document.title = id("app-line").querySelector("h1").textContent = source.title;
+id("period").textContent = first + " — " + last;
+id("note").textContent = source.note || "";
+tabs.setAttribute("aria-label", tr("指標","指标","Metric"));
+tabs.items = metrics.map(m => ({value:m.field, label:m.label}));
+groups.setAttribute("aria-label", tr("系列","系列","Series"));
+names.forEach((name, i) => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = name;
+  b.style.setProperty("--tone", Viz.tone(i));
+  b.setAttribute("aria-pressed", "true");
+  b.onclick = () => {
+    if (visible.has(name) && visible.size === 1) return;
+    if (visible.has(name)) visible.delete(name); else visible.add(name);
+    b.setAttribute("aria-pressed", String(visible.has(name)));
+    refresh();
+  };
+  groups.append(b);
+});
+
+function finding(series, label, unit) {
+  const complete = series.filter(s => Number.isFinite(s.data[0]) && Number.isFinite(s.data.at(-1)));
+  if (!complete.length) return label + tr("缺少首尾可比較的數值。","缺少首尾可比较的数值。"," lacks comparable endpoints.");
+  const changes = complete.map(s => +(s.data.at(-1) - s.data[0]).toPrecision(14));
+  const up = changes.filter(v => v > 0).length, n = complete.length;
+  const all = n === series.length;
+  const rising = all && labels.length > 2 && complete.every(s =>
+    s.data.every((v,i,a) => Number.isFinite(v) && (!i || v > a[i-1])));
+  const consecutive = source.positions?.every((x,i,a) => !i || x === a[i-1]+1);
+  const interval = monthly && consecutive ? "逐月" : daily && consecutive ? "逐日" : "逐期";
+  const subject = (n === 1 ? complete[0].name + "的" : n + tr(" 組"," 组"," ")) + label;
+  const higher = tr("高於期初","高于期初","");
+  const trend = all && up === n
+    ? subject + (n > 1 ? "均" : "") + (rising ? interval + "上升" : higher)
+    : n + tr(" 組可比較資料中有 "," 组可比较数据中有 "," ") + up + tr(" 組"," 组"," ") + label + higher;
+  const english = label + " ended higher in " + up + " of " + n + " comparable series";
+  const largest = Math.max(...changes);
+  if (largest <= 0) {
+    if (all && n === 1) {
+      const direction = largest < 0 ? tr("低於期初","低于期初"," ended lower") : tr("與期初相同","与期初相同"," was unchanged");
+      return lang.startsWith("zh") ? subject + direction + "。" : label + direction + ".";
+    }
+    return lang.startsWith("zh") ? trend + "。" : english + ".";
+  }
+  const leaders = complete.filter((_,i) => changes[i] === largest).map(s => s.name);
+  const diff = Viz.num(largest, 6) + (/^[%％]$/.test(unit.trim()) ? tr(" 個百分點"," 个百分点"," pp") : unit);
+  const gain = n === 1 ? "增加 " + diff : leaders.join("、") + "增加最多（" + diff + "）";
+  return lang.startsWith("zh") ? trend + "，" + gain + "。"
+    : english + ", led by " + leaders.join(", ") + " (+" + diff + ").";
+}
+
+function refresh() {
+  const metric = metrics.find(m => m.field === tabs.value);
+  const {label, unit} = metric;
+  const compactUnit = unit.trim().length <= 3 ? unit : "";
+  const series = names.flatMap((name,i) => visible.has(name)
+    ? [{name, data:metric.data[i], color:Viz.tone(i), dash:i===1}] : []);
+  for (const b of groups.children) b.setAttribute("aria-disabled", String(series.length===1 && visible.has(b.textContent)));
+  let peak;
+  for (const s of series) s.data.forEach((v,i) => {
+    if (Number.isFinite(v) && (!peak || v > peak.value)) peak = {s, i, value:v};
+  });
+  const noData = tr("沒有可顯示的數值","没有可显示的数值","No readings");
+  id("summary").textContent = source.takeaway || (peak ? finding(series, label, unit) : noData);
+  id("peak").textContent = !peak ? noData : [tr("最高點","最高点","Peak"), peak.s.name, labels[peak.i], Viz.num(peak.value, 6) + unit].join(" · ");
+  id("app-line").style.setProperty("--tone", peak?.s.color || "var(--foreground)");
+  activeChart?.dispose();
+  chart.replaceChildren();
+  const index = peak?.i ?? labels.length-1;
+  activeChart = Viz.line({
+    labels, positions:source.positions, series, unit:compactUnit, index, digits:6, showValues:false,
+    axis:period, compare:"first",
+    mark:peak && [peak.i, peak.value, Viz.num(peak.value, 6) + compactUnit], markColor:peak?.s.color,
+  }, chart);
+  const table = id("data-table");
+  table.replaceChildren();
+  id("app-line").querySelector("summary").textContent = tr("資料表","数据表","Data table") + " · " + label + (unit ? " ("+unit+")" : "");
+  const line = (row, values, header) => {
+    values.forEach((v,i) => {
+      const el = document.createElement(header || !i ? "th" : "td");
+      el.textContent = v;
+      row.append(el);
+    });
+  };
+  line(table.createTHead().insertRow(), [period, ...series.map(s => s.name)], true);
+  const body = table.createTBody();
+  labels.forEach((x,i) => line(body.insertRow(), [x, ...series.map(s => Viz.num(s.data[i],6))]));
+}
+tabs.addEventListener("change", refresh);
+refresh();
+</script>

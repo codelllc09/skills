@@ -1,6 +1,6 @@
 # 图表：ECharts 6 实现
 
-选型与构图见 `charts.md`。ECharts 6.1.0 随成品离线内嵌，包含许可声明。原生族：bar boxplot candlestick chord custom effectScatter funnel gauge graph heatmap line lines map parallel pie radar sankey scatter sunburst themeRiver tree treemap——没有 histogram / waterfall / sparkline，按下面配方做。
+选型与构图见 `charts.md`。ECharts 6.1.0 随成品离线内嵌，包含许可声明（约增加 1.1 MB）。原生族：bar boxplot candlestick chord custom effectScatter funnel gauge graph heatmap line lines map parallel pie radar sankey scatter sunburst themeRiver tree treemap——没有 histogram / waterfall / sparkline，按下面配方做。
 
 ## 统一接线（推荐用 VizCharts）
 

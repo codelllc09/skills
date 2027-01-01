@@ -3,6 +3,7 @@
 
 Usage: render.py <fragment.html|-> [destination.html] [--kind KIND | --app] [--title T] [--verify]
        render.py output.html (--line | --bar | --dot | --box | --trend | --matrix | --points | --lookup | --rates) <input.csv|-> [--columns NAME ...] [--verify]
+       render.py output.html --series input.csv --columns X GROUP --metric FIELD LABEL UNIT [--metric ...]
        render.py existing.html (--verify | --png) [--test FUNCTION] [--one-page]
 Use --png to verify and attach a PNG of the initial view alongside the HTML, replacing any same-name preview.
 Only the single-path verification form accepts a complete document. It never rewrites it.
@@ -40,6 +41,7 @@ KINDS = tuple(k for group in FIGURE_MODULES.values() for k in group) + ("compare
          "graph", "flow", "scatter", "regions", "steps", "calendar", "waterfall", "flame", "stack", "form", "pick")
 KIND_CHARTS = ("plot", "echarts")
 LIBRARIES = ("d3", "plot", "echarts")  # dependency order
+FIGURE_PURE_HELPERS = frozenset({"esc", "tone", "num", "signed"})
 MAX_FRAGMENT_BYTES = 1_000_000
 MAX_MEDIA_BYTES = 32_000_000
 MEDIA_TYPES = {
@@ -179,7 +181,8 @@ def read_fragment(path: Path) -> str:
         raise SystemExit("fragment exceeds 1 MB")
     source = path.read_text(encoding="utf-8")
     if DOC_RE.search(source):
-        raise SystemExit("fragment must not contain doctype/html/head/body")
+        raise SystemExit("fragment must not contain doctype/html/head/body; "
+                         "--check expects the source .fragment.html, use --verify to check a rendered HTML page")
     return source
 
 
@@ -318,19 +321,39 @@ def embedded_csv(path: Path, columns: list[str] | None = None) -> str:
     return embedded_data("csvRows", csv_records(path, columns)[1])
 
 
+def infer_language(text: str) -> str:
+    if re.search("[與圖趨線數據價較選擇時開關顯檔階動標註詢區體樣點單種務總級節備錄戶組見範寬調資]", text):
+        return "zh-Hant"
+    return "zh-CN" if re.search(r"[\u4e00-\u9fff]", text) else "en"
+
+
 def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lang: str | None,
              *, long_fields=None, matrix=False, points_only=False, indexed=False, unit="", source="",
              gap=None, above=None, below=None, rates=False, where=None, agg=None, summary="", filters=None,
-             chart=None, mark=None, label=None, by=None, sort=None, every=None, minus=None) -> str:
+             chart=None, mark=None, label=None, by=None, sort=None, every=None, minus=None, metrics=None,
+             report=None) -> str:
     """Map CSV fields directly to existing views. No implicit fill, aggregation or rebasing."""
     import math
     def tr(hant, hans, en):
         return en if lang == "en" else hans if lang in ("zh-CN", "zh-Hans") else hant
 
-    if every is not None and (every not in ("day","month") or not (trend or chart == "line")):
-        raise ValueError("--every day|month requires --line or --trend")
+    if every is not None and (every not in ("day","month") or not (trend or chart in ("line","series"))):
+        raise ValueError("--every day|month requires --line, --series or --trend")
     if long_fields and (columns or len(long_fields)!=3 or len(set(long_fields))!=3):
         raise ValueError("--long needs three distinct fields, without --columns")
+    if metrics and chart != "series":
+        raise ValueError("--metric requires --series")
+    if chart == "series":
+        if not columns or len(columns) != 2 or not metrics or long_fields:
+            raise ValueError("--series needs --columns X GROUP and one or more --metric FIELD LABEL UNIT")
+        fields = [*columns, *(field for field, _, _ in metrics)]
+        labels = {name.strip() for _, name, _ in metrics}
+        if len(set(fields)) != len(fields) or len(labels) != len(metrics) or "" in labels:
+            raise ValueError("--series needs distinct columns and unique, nonempty metric labels")
+        if unit or mark not in (None, "max"):
+            raise ValueError("--series marks the maximum automatically. Set units with --metric FIELD LABEL UNIT")
+        long_fields = fields
+        lang = lang or infer_language(title + "".join(labels))
     if (indexed or any(z is not None for z in (gap, above, below))) and not trend:
         raise ValueError("--index, --gap, --above and --below require --trend")
     if gap is not None and (not math.isfinite(gap) or gap<=0):
@@ -341,11 +364,11 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
         threshold = above if above is not None else below
         if not math.isfinite(threshold):
             raise ValueError("threshold must be finite")
-    if long_fields and not (trend or matrix or chart == "line"):
+    if long_fields and not (trend or matrix or chart in ("line","series")):
         raise ValueError("--long requires --line, --trend or --matrix")
     if unit and not (trend or matrix or chart):
         raise ValueError("--unit requires --line, --bar, --dot, --box, --trend or --matrix")
-    if mark and chart not in ("line", "dot", "bar"):
+    if mark and chart not in ("line", "dot", "bar", "series"):
         raise ValueError("use --mark with --line, --bar or --dot")
     if chart == "bar" and mark not in (None, "min", "max"):
         raise ValueError("--bar highlights min or max, including ties")
@@ -389,6 +412,13 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
             notes.append(tr('來源','来源','Source')+" · "+source)
         if any(notes):
             spec['note'] = " · ".join(filter(None,notes))
+        if metrics:
+            template = (ROOT / "templates" / "app-starter.html").read_text(encoding="utf-8")
+            before, rest = template.split("/* @series:start */", 1)
+            _, after = rest.split("/* @series:end */", 1)
+            # Keep the language across edits. The template includes strings for all three locales.
+            before = before.replace('<section id="app-line">', f'<section id="app-line" data-viz-lang="{lang}">')
+            return APP_MARK + "\n" + before + embedded_data("source", spec) + after
         return prefix + embedded_data("source", spec) + js + '\n</script>\n'
 
     if not (chart or trend or matrix or points_only or rates):
@@ -534,22 +564,25 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
     axis, *names = fields
     if long_fields:
         # The grid may be sparse. Bound it before materializing the Cartesian product.
-        a, b, val = fields
+        a, b, *value_fields = fields
         cells, row_keys, col_keys = {}, {}, {}
         for r in rows:
             i,j = r[a].strip(), r[b].strip()
             if not i or not j:
-                raise ValueError("--long expects nonempty axis and series labels")
-            if agg:
-                entries=cells.setdefault((i,j),[])
-                text=r[val].strip()
-                if text:
-                    entries.append(1 if agg=="count" else number(text))
-            else:
-                if (i,j) in cells:
-                    raise ValueError("--long: duplicate position and series. Pick --agg explicitly")
-                cells[i,j] = r[val].strip()
-            row_keys[i] = col_keys[j] = None
+                raise ValueError("expected nonempty axis and series labels")
+            row_keys[i] = None
+            for val in value_fields:
+                key = (j, val) if metrics else j
+                col_keys[key] = None
+                text = r[val].strip()
+                if agg:
+                    entries = cells.setdefault((i, key), [])
+                    if text:
+                        entries.append(1 if agg=="count" else number(text))
+                else:
+                    if (i, key) in cells:
+                        raise ValueError("duplicate position and series. Pick --agg explicitly")
+                    cells[i, key] = text
         if agg:
             cells={k:str(v) if v is not None else "" for k,v in aggregate(cells).items()}
         raw, names = list(row_keys), list(col_keys)
@@ -565,7 +598,7 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
         raw = [r[axis].strip() for r in rows]
         def cell(i,k):
             return rows[i][names[k]].strip()
-    if not names or ((trend or chart == "line") and len(raw)<2):
+    if not names or ((trend or chart in ("line","series")) and len(raw)<2):
         raise ValueError("provide a position column and numeric values, with at least two positions for trends")
     if not all(raw) or len(set(raw)) != len(raw):
         raise ValueError("use unique, nonempty positions")
@@ -644,6 +677,29 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
             options["x"] = list(span)
             labels = [f"{i//12:04d}-{i%12+1:02d}" for i in span]
     options["labels"] = labels
+    coords = options.get("x")
+    if "dates" in options:
+        coords = [date.fromisoformat(v).toordinal() for v in options["dates"]]
+    if metrics:
+        groups = list(dict.fromkeys(group for group, _ in names))
+        if len(groups) > 6:
+            raise ValueError("--series supports up to six groups. Filter with --where")
+        spec = {"title": title, "axis": axis, "labels": labels, "names": groups, "metrics": []}
+        if coords is not None:
+            spec["positions"] = coords
+        offsets = {name: k for k, name in enumerate(names)}
+        for field, label, suffix in metrics:
+            data = [[None if i is None else reading(i, offsets[group, field]) for i in order]
+                    for group in groups]
+            peak = max(((v, g, i) for g, line in enumerate(data) for i, v in enumerate(line)
+                        if v is not None), key=lambda p: p[0], default=None)
+            if peak is None:
+                raise ValueError(f"--series: {field} has no readings")
+            if report is not None:
+                value, g, i = peak
+                report.append(f"{label} max: {groups[g]} · {labels[i]} · {value}{suffix}")
+            spec["metrics"].append({"field":field, "label":label, "unit":suffix, "data":data})
+        return emit(spec, "")
     for k,name in enumerate(names):
         points = [None if i is None else reading(i,k) for i in order]
         if not any(v is not None for v in points):
@@ -674,10 +730,7 @@ def csv_view(path: Path, columns: list[str] | None, title: str, trend: bool, lan
         if len(names)>6:
             raise ValueError("--line supports up to six series, choose a smaller subset")
         # Reuse trend parsing, including proportional time intervals and missing cells.
-        coords = options.get("x")
-        if "dates" in options:
-            coords = [date.fromisoformat(v).toordinal() for v in options["dates"]]
-        spec = {"kind":"line", "title":title, "x":axis, "y":val if long_fields else names[0] if len(names)==1 else "",
+        spec = {"kind":"line", "title":title, "x":axis, "y":fields[2] if long_fields else names[0] if len(names)==1 else "",
                 "unit":unit, "mark":mark, "positions":coords, "labels":options["labels"],
                 "series":[[p["name"],p["data"]] for p in options["panels"]],
                 "note":" · ".join(note[(2 if long_fields else 1):])}
@@ -833,8 +886,385 @@ def chart_libraries(source: str) -> tuple[set[str], bool]:
     return libs, bool(calls & {"quick", "plot", "echarts"})
 
 
+FEATURE_MARK = re.compile(r"^\s*/\* @viz-feature:([a-z0-9-]+):(start|end) \*/\s*$")
+RUNTIME_KIT_KEYS = ("frame", "$", "tr", "esc", "tone", "num", "finite", "observe", "svg", "text", "measure",
+                    "scaleMarks", "values", "signed", "noData", "shorter", "dataTable", "plot", "keyFor",
+                    "groups", "fitTicks", "scene", "clockMinute", "hm")
+FIG_TAIL_MARK = "  // Optional modules are inlined by render.py."
+FIG_TOP_DECL = re.compile(r"^  (?:(?:async )?function\s+([A-Za-z_$][\w$]*)|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=)", re.M)
+
+
+def select_features(text: str, enabled: set[str]) -> str:
+    """Keep core code and only the marked runtime feature blocks in enabled."""
+    out: list[str] = []
+    skip: str | None = None
+    for line in text.splitlines(keepends=True):
+        match = FEATURE_MARK.match(line.rstrip("\r\n"))
+        if match:
+            name, edge = match.groups()
+            if edge == "start":
+                if name not in enabled:
+                    skip = name
+            elif skip == name:
+                skip = None
+            continue
+        if skip is None:
+            out.append(line)
+    return "".join(out)
+
+
+def runtime_features(source: str, charts: bool) -> set[str]:
+    features: set[str] = set()
+    if re.search(r"\blucide\b|\bvizRefreshIcons\b", source, re.I):
+        features.add("icons")
+    if re.search(r"\bTweak\b|\bdata-tweak\b", source):
+        features.add("tweak")
+    if re.search(r"\bdash-(?:date-range|filters|block|metric|table)\b|\bDash(?:DateRange|Filters|Block|Metric|Table)\b", source):
+        features.add("dash")
+    dynamic = re.search(r"\bViz\s*\[", source)
+    widgets = {
+        "calendar": r"\bviz-calendar\b|\bVizCalendar\b|\bViz\s*\.\s*calendar\s*\(",
+        "waterfall": r"\bviz-waterfall\b|\bVizWaterfall\b|\bViz\s*\.\s*waterfall\s*\(",
+        "flame": r"\bviz-flame-chart\b|\bVizFlameChart\b|\bViz\s*\.\s*flame\s*\(",
+        "stack": r"\bviz-stack-trace\b|\bVizStackTrace\b|\bViz\s*\.\s*stack\s*\(",
+    }
+    for name, pattern in widgets.items():
+        if dynamic or re.search(pattern, source):
+            features.add(name)
+    if features & set(widgets):
+        features.add("widgets")
+    if charts or re.search(r"\bVizCharts\b|\becharts\s*\.", source):
+        features.add("vizcharts")
+    return features
+
+
+def minify_js(text: str) -> str:
+    """Conservative JS trimmer: drop comments/indent/blank lines, keep line breaks and strings."""
+    out: list[str] = []
+    block = False
+    for raw in text.splitlines():
+        result: list[str] = []
+        quote: str | None = None
+        i = 0
+        while i < len(raw):
+            if block:
+                j = raw.find("*/", i)
+                if j < 0:
+                    i = len(raw)
+                    break
+                i = j + 2
+                block = False
+                if result and result[-1] not in " \t([{=,:;!&|?+-*%<>~^" and i < len(raw) and raw[i] not in " \t)]},;:.":
+                    result.append(" ")
+                continue
+            c = raw[i]
+            if quote:
+                result.append(c)
+                if c == "\\" and i + 1 < len(raw):
+                    result.append(raw[i + 1])
+                    i += 2
+                    continue
+                if c == quote:
+                    quote = None
+                i += 1
+                continue
+            if c in "'\"`":
+                quote = c
+                result.append(c)
+                i += 1
+                continue
+            if raw.startswith("//", i):
+                break
+            if raw.startswith("/*", i):
+                j = raw.find("*/", i + 2)
+                if j < 0:
+                    block = True
+                    i = len(raw)
+                    break
+                i = j + 2
+                if result and result[-1] not in " \t([{=,:;!&|?+-*%<>~^":
+                    result.append(" ")
+                continue
+            result.append(c)
+            i += 1
+        line = "".join(result).strip()
+        if line:
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def minify_css(text: str) -> str:
+    """Drop CSS comments and redundant layout whitespace without touching strings."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    quote: str | None = None
+    space = False
+    while i < n:
+        c = text[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            space = True
+            continue
+        if c in "'\"":
+            if space and out and out[-1] not in "{,;:(":
+                out.append(" ")
+            space = False
+            quote = c
+            out.append(c)
+            i += 1
+            continue
+        if c.isspace():
+            space = True
+            i += 1
+            continue
+        if space:
+            if out and out[-1] not in "{,;:" and c not in "},;:":
+                out.append(" ")
+            space = False
+        out.append(c)
+        i += 1
+    return "".join(out).strip()
+
+
+def _js_tokens(code: str) -> list[tuple[str, str]]:
+    """Tokenize enough JS to collect real identifier references (not strings, keys or properties)."""
+    out: list[tuple[str, str]] = []
+    n = len(code)
+    regex_start = {"(", ",", "=", ":", "[", "!", "&", "|", "?", "{", ";", "+", "-", "*", "%", "~", "^", "<", ">",
+                   "return", "case", "typeof", "instanceof", "in", "of", "=>", "new", "delete", "void", "await", "yield"}
+
+    def prev_value():
+        return out[-1][1] if out else None
+
+    def scan(i: int, stop: str | None = None) -> int:
+        depth = 0
+        while i < n:
+            c = code[i]
+            if stop == "}" and c == "}" and depth == 0:
+                return i + 1
+            if c.isspace():
+                i += 1
+                continue
+            if code.startswith("//", i):
+                j = code.find("\n", i)
+                i = n if j < 0 else j + 1
+                continue
+            if code.startswith("/*", i):
+                j = code.find("*/", i + 2)
+                i = n if j < 0 else j + 2
+                continue
+            if c in "'\"":
+                q = c
+                i += 1
+                while i < n:
+                    if code[i] == "\\":
+                        i += 2
+                        continue
+                    if code[i] == q:
+                        i += 1
+                        break
+                    i += 1
+                out.append(("str", ""))
+                continue
+            if c == "`":
+                i += 1
+                while i < n:
+                    if code[i] == "\\":
+                        i += 2
+                        continue
+                    if code[i] == "`":
+                        i += 1
+                        break
+                    if code.startswith("${", i):
+                        i = scan(i + 2, "}")
+                        continue
+                    i += 1
+                out.append(("str", ""))
+                continue
+            if c == "/":
+                pv = prev_value()
+                if pv is None or pv in regex_start:
+                    i += 1
+                    in_class = False
+                    while i < n:
+                        if code[i] == "\\":
+                            i += 2
+                            continue
+                        if code[i] == "[":
+                            in_class = True
+                        elif code[i] == "]":
+                            in_class = False
+                        elif code[i] == "/" and not in_class:
+                            i += 1
+                            break
+                        elif code[i] == "\n":
+                            break
+                        i += 1
+                    while i < n and code[i].isalpha():
+                        i += 1
+                    out.append(("regex", ""))
+                    continue
+                out.append(("punc", "/"))
+                i += 1
+                continue
+            if c.isalpha() or c in "_$":
+                j = i + 1
+                while j < n and (code[j].isalnum() or code[j] in "_$"):
+                    j += 1
+                out.append(("id", code[i:j]))
+                i = j
+                continue
+            if c.isdigit() or (c == "." and i + 1 < n and code[i + 1].isdigit()):
+                j = i + 1
+                while j < n and (code[j].isalnum() or code[j] in "._"):
+                    j += 1
+                out.append(("num", code[i:j]))
+                i = j
+                continue
+            if stop == "}" and c == "{":
+                depth += 1
+            elif stop == "}" and c == "}" and depth > 0:
+                depth -= 1
+            out.append(("punc", c))
+            i += 1
+        return i
+
+    scan(0)
+    return out
+
+
+def _block_locals(block: str, name: str) -> set[str]:
+    local: set[str] = set()
+    for match in re.finditer(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)", block):
+        local.add(match.group(1))
+    for match in re.finditer(r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\(", block):
+        local.add(match.group(1))
+    for match in re.finditer(r"\bfunction\s*(?:[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)", block):
+        params = match.group(1)
+        params = re.sub(r"\{[^{}]*\}|\[[^\[\]]*\]", "", params)
+        for part in params.split(","):
+            key = part.split("=")[0].strip()
+            if re.match(r"^[A-Za-z_$][\w$]*$", key):
+                local.add(key)
+    for match in re.finditer(r"\(([^()]*)\)\s*=>", block):
+        params = re.sub(r"\{[^{}]*\}|\[[^\[\]]*\]", "", match.group(1))
+        for part in params.split(","):
+            key = part.split("=")[0].strip()
+            if re.match(r"^[A-Za-z_$][\w$]*$", key):
+                local.add(key)
+    for match in re.finditer(r"\b([A-Za-z_$][\w$]*)\s*=>", block):
+        local.add(match.group(1))
+    local.discard(name)
+    return local
+
+
+def _block_refs(block: str, name: str, known: set[str]) -> set[str]:
+    tokens = _js_tokens(block)
+    local = _block_locals(block, name)
+    called: set[str] = set()
+    for idx, (kind, val) in enumerate(tokens):
+        if kind != "id" or val not in known:
+            continue
+        nxt = tokens[idx + 1] if idx + 1 < len(tokens) else None
+        prev = tokens[idx - 1] if idx else None
+        if nxt and nxt[0] == "punc" and nxt[1] == "(":
+            if not (prev and prev[0] == "punc" and prev[1] == ".") and not (prev and prev[0] == "id" and prev[1] in ("function", "class")):
+                called.add(val)
+    refs: set[str] = set()
+    for idx, (kind, val) in enumerate(tokens):
+        if kind != "id" or val not in known or val == name:
+            continue
+        prev = tokens[idx - 1] if idx else None
+        nxt = tokens[idx + 1] if idx + 1 < len(tokens) else None
+        if prev and prev[0] == "punc" and prev[1] == ".":
+            continue
+        if (nxt and nxt[0] == "punc" and nxt[1] == ":" and prev and prev[0] == "punc"
+                and prev[1] in "{,;"):
+            continue
+        if val in local and val not in called:
+            continue
+        refs.add(val)
+    return refs
+
+
+def _figure_bundle(figures_text: str, used: set[str], dynamic: bool, modules: dict[str, str]) -> str | None:
+    """Return a tree-shaken figures.js for explicit Viz.<kind> calls; None keeps the full bundle."""
+    if dynamic or not used:
+        return None
+    starts = [(m.start(), m.group(1) or m.group(2)) for m in FIG_TOP_DECL.finditer(figures_text)]
+    if not starts:
+        return None
+    tail = figures_text.find(FIG_TAIL_MARK)
+    if tail < 0:
+        return None
+    bounds = [pos for pos, _ in starts] + [tail]
+    blocks = {name: figures_text[a:b] for (a, name), b in zip(starts, bounds[1:])}
+    export_match = re.search(r"globalThis\.Viz=Object\.freeze\(\{([^}]*)\}\)", figures_text, re.S)
+    if not export_match:
+        return None
+    exports = [x.strip() for x in export_match.group(1).split(",") if x.strip() and x.strip() != "...extras"]
+    module_exports = {name: module for module, names in FIGURE_MODULES.items() for name in names}
+    known = set(exports) | set(module_exports)
+    if used - known:
+        return None
+    needed_modules = [m for m, names in FIGURE_MODULES.items() if used.intersection(names)]
+    roots = set(used) & set(exports)
+    module_deps: set[str] = set()
+    for name in needed_modules:
+        match = re.search(r"const\s*\{([^}]*)\}\s*=\s*kit", modules[name], re.S)
+        if not match:
+            return None
+        for part in match.group(1).split(","):
+            key = part.split(":")[0].strip()
+            if key:
+                module_deps.add(key)
+    roots.update(module_deps)
+    included: set[str] = set()
+    pending = [r for r in roots if r in blocks]
+    missing = roots - set(blocks)
+    if missing:
+        return None
+    while pending:
+        name = pending.pop()
+        if name in included:
+            continue
+        included.add(name)
+        for dep in _block_refs(blocks[name], name, set(blocks)):
+            if dep not in included:
+                pending.append(dep)
+    if not module_deps <= included:
+        return None
+    kit_names = [name for name in RUNTIME_KIT_KEYS if name in included]
+    specs = figures_text[:starts[0][0]]
+    specs += "".join(blocks[name] for _, name in starts if name in included)
+    module_code = ",\n".join(modules[name] for name in needed_modules)
+    exported = [name for name in exports if name in included]
+    kit_obj = ", ".join(kit_names)
+    specs += f"""  // Optional modules are inlined by render.py. No globals, fetches or script loader.
+  const modules = [{module_code}];
+  const kit = {{{kit_obj}}};
+  const extras = Object.assign({{}}, ...modules.map(make => make(kit)));
+  globalThis.Viz=Object.freeze({{...extras, {", ".join(exported)}}});
+}})();
+"""
+    return specs
+
+
 def render(source: str, title: str, lang: str | None = None) -> str:
     libs, charts = chart_libraries(source)
+    features = runtime_features(source, charts)
     # Use fixed paths, never a filename from a fragment. Keep licenses in the standalone file.
     scripts = []
     for name in LIBRARIES:
@@ -843,32 +1273,40 @@ def render(source: str, title: str, lang: str | None = None) -> str:
             if not path.is_file():
                 raise SystemExit(f"missing {name} browser build, reinstall the complete visualize skill")
             scripts.append(f'<script data-viz-lib="{name}">\n{path.read_text(encoding="utf-8")}\n</script>\n')
-    css = (ASSETS / "runtime.css").read_text(encoding="utf-8")
-    js = (ASSETS / "runtime.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
+    css = minify_css(select_features((ASSETS / "runtime.css").read_text(encoding="utf-8"), features))
+    js = minify_js(select_features((ASSETS / "runtime.js").read_text(encoding="utf-8"), features))
     if source.startswith(APP_MARK + "\n"):
-        css += "\n" + (ASSETS / "app.css").read_text(encoding="utf-8")
-        js += "\n" + (ASSETS / "app.js").read_text(encoding="utf-8")
+        css += "\n" + minify_css((ASSETS / "app.css").read_text(encoding="utf-8"))
+        js += "\n" + minify_js((ASSETS / "app.js").read_text(encoding="utf-8"))
     if charts:
-        css += "\n" + (ASSETS / "charts.css").read_text(encoding="utf-8")
-        js += "\n" + (ASSETS / "charts.js").read_text(encoding="utf-8")
+        css += "\n" + minify_css((ASSETS / "charts.css").read_text(encoding="utf-8"))
+        js += "\n" + minify_js((ASSETS / "charts.js").read_text(encoding="utf-8"))
     if re.search(r"\bViz\s*[.\[]", source):
-        css += "\n" + (ASSETS / "figures.css").read_text(encoding="utf-8")
         figures = (ASSETS / "figures.js").read_text(encoding="utf-8")
-        modules = []
         used = set(re.findall(r"\bViz\s*\.\s*(\w+)", source))
-        dynamic = re.search(r"\bViz\s*\[", source)
+        dynamic = bool(re.search(r"\bViz\s*\[", source))
+        modules: dict[str, str] = {}
         for name, exports in FIGURE_MODULES.items():
             if dynamic or used.intersection(exports):
-                modules.append((ASSETS / f"{name}.js").read_text(encoding="utf-8"))
-                css += "\n" + (ASSETS / f"{name}.css").read_text(encoding="utf-8")
-        js += "\n" + figures.replace("/* bundled modules */", ",\n".join(modules)).replace("</script", "<\\/script")
+                modules[name] = (ASSETS / f"{name}.js").read_text(encoding="utf-8")
+                css += "\n" + minify_css((ASSETS / f"{name}.css").read_text(encoding="utf-8"))
+        if dynamic or not used or not used.issubset(FIGURE_PURE_HELPERS) or modules:
+            figure_css = (ASSETS / "figures.css").read_text(encoding="utf-8")
+            if not dynamic and used - FIGURE_PURE_HELPERS == {"line"}:
+                figure_css = select_features(figure_css, set())
+            css += "\n" + minify_css(figure_css)
+        bundle = _figure_bundle(figures, used, dynamic, modules)
+        if bundle is None:
+            fig_js = figures.replace("/* bundled modules */", ",\n".join(modules.values()))
+        else:
+            fig_js = bundle
+        js += "\n" + minify_js(fig_js.replace("</script", "<\\/script"))
     if not lang:
         hint = re.search(r'data-viz-lang="(zh-Hant|zh-TW|zh-Hans|zh-CN|en)"', source)
         if hint:
             lang = hint.group(1)
     if not lang:
-        lang = ("zh-Hant" if re.search("[與圖趨線數據價較選擇時開關顯檔階動標註詢區體樣點單種務總級節備錄戶組見範寬調資]", source)
-                else "zh-CN" if re.search(r"[\u4e00-\u9fff]", source) else "en")
+        lang = infer_language(source)
     return f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -921,6 +1359,9 @@ def main() -> int:
     parser.add_argument("--csv", type=Path, help="embed a UTF-8 CSV as csvRows (strings) for --kind or --app")
     quick = parser.add_mutually_exclusive_group()
     quick.add_argument("--line", type=Path, help="Plot line chart, shared y-axis, time or ordered categories and numeric series")
+    quick.add_argument("--series", type=Path, help="interactive lines from long CSV: --columns X GROUP, metric tabs, group filters, peak and summary")
+    parser.add_argument("--metric", action="append", nargs=3, metavar=("FIELD", "LABEL", "UNIT"),
+                        help="--series numeric column, display label and unit ('' for none), repeatable")
     quick.add_argument("--bar", type=Path, help="Plot horizontal bars with values, one row per category")
     parser.add_argument("--minus", metavar="FIELD", help="--bar --columns GROUP VALUE: subtract FIELD on each row before aggregation. Both readings required")
     quick.add_argument("--dot", type=Path, help="Plot scatter: two numeric fields with optional groups")
@@ -941,7 +1382,7 @@ def main() -> int:
     parser.add_argument("--columns", nargs="+", help="only embed these CSV columns")
     parser.add_argument("--long", nargs=3, metavar=("ROW", "SERIES", "VALUE"), help="map three fields to a trend or heatmap")
     parser.add_argument("--index", action="store_true", help="compare trends from a common base of 100 and keep raw values")
-    parser.add_argument("--every", choices=("day","month"), help="--line or --trend: add missing dates (YYYY-MM-DD) or months (YYYY-MM) between the first and last readings as gaps")
+    parser.add_argument("--every", choices=("day","month"), help="--line, --series or --trend: add missing dates (YYYY-MM-DD) or months (YYYY-MM) between the first and last readings as gaps")
     parser.add_argument("--gap", type=float, help="break a trend across gaps longer than this many minutes, days, months or axis units")
     threshold = parser.add_mutually_exclusive_group()
     threshold.add_argument("--above", type=float, help="mark readings strictly above this limit and report the longest runs")
@@ -956,7 +1397,7 @@ def main() -> int:
     parser.add_argument("--kind", choices=KINDS + KIND_CHARTS, help="stdin contains a figure configuration instead of HTML")
     parser.add_argument("--serve", action="store_true", help="serve the rendered page locally and open a browser")
     parser.add_argument("--port", type=int, default=0, help="--serve port, 0 picks a free port")
-    parser.add_argument("--check", action="store_true", help="validate the fragment offline without rendering")
+    parser.add_argument("--check", action="store_true", help="validate the source fragment offline without rendering (for a rendered HTML page use --verify)")
     parser.add_argument("--verify", action="store_true", help="open the result in a fresh headless browser for layout and JS checks")
     parser.add_argument("--png", action="store_true", help="verify offline and save a 2x PNG of the initial page beside the HTML, replacing any same-name preview")
     parser.add_argument("--test", help="offline browser JS assertion function, implies --verify")
@@ -964,7 +1405,10 @@ def main() -> int:
     parser.add_argument("--shots", type=Path, help="save viewport images while verifying (implies --verify)")
     parser.add_argument("--lang", choices=("zh-Hant","zh-TW","zh-Hans","zh-CN","en"), help="document language")
     args = parser.parse_args()
-    chart = next((k for k in ("line", "bar", "dot", "box") if getattr(args, k)), None)
+    chart = next((k for k in ("line", "bar", "dot", "box", "series") if getattr(args, k)), None)
+    if args.metric and not args.series:
+        parser.error("--metric requires --series")
+    report = []
     quick_input = getattr(args, chart) if chart else args.trend or args.lookup or args.matrix or args.points or args.rates
     if args.app and (quick_input or args.kind):
         parser.error("--app expects an HTML fragment, not a CSV view or --kind")
@@ -972,8 +1416,8 @@ def main() -> int:
         parser.error("--by/--label require --dot, --mark requires --line, --bar or --dot, --sort requires --bar or --rates")
     if args.minus is not None and not args.bar:
         parser.error("--minus needs --bar")
-    if args.every and not (args.line or args.trend):
-        parser.error("--every needs --line or --trend")
+    if args.every and not (args.line or args.series or args.trend):
+        parser.error("--every needs --line, --series or --trend")
     if args.filters and not args.lookup:
         parser.error("--filter requires --lookup")
     if (args.where or args.agg) and not quick_input:
@@ -1042,7 +1486,8 @@ def main() -> int:
                                    unit=args.unit, source=args.source, points_only=bool(args.points),
                                    gap=args.gap, every=args.every, above=args.above, below=args.below, rates=bool(args.rates), where=args.where, agg=args.agg,
                                    summary=args.summary, filters=args.filters, chart=chart, by=args.by,
-                                   label=args.label, mark=args.mark, sort=args.sort, minus=args.minus)
+                                   label=args.label, mark=args.mark, sort=args.sort, minus=args.minus,
+                                   metrics=args.metric, report=report)
             elif args.kind:
                 if args.csv and args.csv.resolve() in (args.destination.resolve(), args.destination.with_suffix(".fragment.html").resolve()):
                     raise ValueError("--csv input must be different from the output")
@@ -1058,7 +1503,8 @@ def main() -> int:
         if args.fragment.is_symlink() or args.destination.is_symlink() or args.fragment == args.destination:
             parser.error("invalid fragment target")
         if DOC_RE.search(content):
-            parser.error("fragment must not contain doctype/html/head/body")
+            parser.error("fragment must not contain doctype/html/head/body; "
+                         "--check expects the source fragment, use --verify to check a rendered HTML page")
         source = content
     else:
         source = read_fragment(args.fragment)
@@ -1067,7 +1513,7 @@ def main() -> int:
         source = source.removeprefix(APP_MARK + "\n")
         if not source.strip():
             parser.error("--app needs a non-empty HTML fragment. Use output.html --verify to check an existing page")
-        if args.csv:
+        if args.csv and not quick_input:
             if args.csv.resolve() in (p.resolve() for p in (args.fragment, args.destination) if p):
                 parser.error("--csv input must be different from the fragment and output")
             try:
@@ -1114,7 +1560,18 @@ def main() -> int:
     if piped:
         args.fragment.write_text(source, encoding="utf-8")
     out.write_text(html_out, encoding="utf-8")
+    if args.series:
+        print(f"OK: {args.fragment.resolve()} (static --check, data embedded)")
+        for item in report:
+            print(" ".join(item.split())[:180])
     print(f"rendered: {out.resolve()}", flush=True)
+    page_bytes = len(html_out.encode("utf-8"))
+    page_libs = re.findall(r'<script data-viz-lib="([a-z0-9]+)">', html_out)
+    if "echarts" in page_libs:
+        print(f"warning: page is {page_bytes/1024/1024:.2f} MB because ECharts (~1.1 MB) is embedded; "
+              "prefer --kind line/bars/plot or Plot quick views unless ECharts features are needed", file=sys.stderr)
+    elif page_bytes >= 450_000:
+        print(f"note: page is {page_bytes/1024:.0f} KB; embedded libraries: {', '.join(page_libs) or 'none'}", file=sys.stderr)
     if args.verify:
         status = verify_page(out, args)
         if status:

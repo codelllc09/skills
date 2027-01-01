@@ -61,7 +61,10 @@ for (const file of changed) {
     } else if (name === "visualize") {
       if (docs) {
         select("visualize", "visualize ships ");
-        if (["SKILL.md", "references/runtime-api.md"].includes(part)) select("visualize", "visualize launcher ");
+        if (["SKILL.md", "references/runtime-api.md"].includes(part)) {
+          select("visualize", "visualize launcher ");
+          select("visualize", "visualize series ");
+        }
       } else add("visualize");
       if (["pyproject.toml", "uv.lock"].includes(part)) lock = true;
     } else if (name === "remote-ops") {

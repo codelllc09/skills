@@ -1491,6 +1491,10 @@
     const {title,labels,series,unit='',target,extra}=cfg;
     const {root,out}=frame(cfg,host), n=labels.length;
     if(!n||!series.length||series.some(s=>s.data.length!==n||s.data.some(v=>v!=null&&!finite(v))))throw Error('line: labels and data lengths must match');
+    const xs=cfg.positions??labels.map((_,i)=>i);
+    if(xs.length!==n||xs.some((x,i)=>!finite(x)||(i&&x<=xs[i-1])))throw Error('line: positions must increase with labels');
+    const at=new Map(xs.map((x,i)=>[x,i]));
+    const mark=Array.isArray(cfg.mark)?[xs[cfg.mark[0]],...cfg.mark.slice(1)]:null;
     let index=Math.max(0,Math.min(n-1,Number.isInteger(cfg.index)?cfg.index:n-1));
     const validISO=s=>{
       const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));
@@ -1605,13 +1609,26 @@
         }
       }
       let readout=info.querySelector('dl');
-      if(!readout)info.append(values(rows));
+      if(!readout)info.append(readout=values(rows));
       else readout.replaceChildren(...values(rows).children);
+      if(cfg.compare==='first'){
+        const suffix=/^[%％]$/.test(String(unit).trim())?tr(' 個百分點',' 个百分点',' pp'):unit;
+        const cells=readout.querySelectorAll('dd');
+        series.forEach((s,i)=>{
+          const base=s.data[0],v=current[i];
+          if(!finite(base)||!finite(v))return;
+          const delta=signed(+(v-base).toPrecision(14),cfg.digits??6);
+          const change=$('small','vf-delta',tr('較期初 ','较期初 ','vs start ')+delta+suffix);
+          change.title=labels[0]+' · '+num(base,cfg.digits??6)+unit;
+          cells[i].append(change);
+        });
+      }
       const p=plot(w,{
-        title, y:domain, x:n===1?[-1,1]:[0,n-1], xTicks:labels.map((_,i)=>i), xFormat:cfg.xFormat||(i=>labels[i]), unit, focus:cfg.static?undefined:index,target,
-        pointText:show,
-        over:(X,Y)=>flat.map(([a,b,v])=>'<line class="vf-constant" x1="'+(X(a)+3)+'" x2="'+(X(b)-3)+'" y1="'+Y(v)+'" y2="'+Y(v)+'" stroke="'+tone(1)+'" stroke-width="3"/>').join(''),
-        series:series.map((s,i)=>({points:s.data.map((v,i)=>{const p=[i,v];p.isolated=!finite(s.data[i-1])&&!finite(s.data[i+1]);return p}),
+        title, y:domain, x:n===1?[xs[0]-1,xs[0]+1]:[xs[0],xs[n-1]], xTicks:xs,
+        xFormat:x=>cfg.xFormat?cfg.xFormat(at.get(x)):labels[at.get(x)], unit, focus:cfg.static?undefined:xs[index],target,
+        pointText:show||!!mark,mark,markColor:cfg.markColor,
+        over:(X,Y)=>flat.map(([a,b,v])=>'<line class="vf-constant" x1="'+(X(xs[a])+3)+'" x2="'+(X(xs[b])-3)+'" y1="'+Y(v)+'" y2="'+Y(v)+'" stroke="'+tone(1)+'" stroke-width="3"/>').join(''),
+        series:series.map((s,i)=>({points:s.data.map((v,i)=>{const p=[xs[i],v];p.isolated=!finite(s.data[i-1])&&!finite(s.data[i+1]);return p}),
           labels:show?s.data.map(v=>finite(v)?num(v,cfg.digits??6):null):undefined,
           dots:s.dots??n<=32,dash:s.dash??(i===1),color:s.color,step:s.step}))
       });
@@ -1633,7 +1650,15 @@
     if(select)select.onchange=()=>choose(select.selectedIndex);
     const point=e=>{
       const p=chart.firstElementChild;
-      if(p?.xAt)choose(Math.max(0,Math.min(n-1,Math.round(p.xAt(e.clientX,e.clientY)))));
+      if(!p?.xAt)return;
+      const x=p.xAt(e.clientX,e.clientY);
+      if(!finite(x))return;
+      let a=0,b=n-1;
+      while(a<b){
+        const mid=(a+b)>>1;
+        if(x-xs[mid]<xs[mid+1]-x)b=mid;else a=mid+1;
+      }
+      choose(a);
     };
     if(!cfg.static){
       chart.onclick=point;
@@ -6280,5 +6305,5 @@
   const kit = {frame, $, tr, esc, tone, num, finite, observe, svg, text, measure, scaleMarks, values, signed, noData,
     shorter, dataTable, plot, keyFor, groups, fitTicks, scene, clockMinute, hm};
   const extras = Object.assign({}, ...modules.map(make => make(kit)));
-  globalThis.Viz=Object.freeze({...extras,compare,draws,stacked,border,rates,seating,slots,projection,angles,route,share,folds,field,blend,walk,plane,lineage,breakdown,layers,threshold,matchups,ring,viewport,pivot,sets,gantt,pick,clock,graph,timeline,histogram,paired,bridge,form,waterfall,flame,stack,calendar,regions,flow,scatter,bars,steps,scene,line,sequence,matrix,plot,svg,tone,esc,num,values});
+  globalThis.Viz=Object.freeze({...extras,compare,draws,stacked,border,rates,seating,slots,projection,angles,route,share,folds,field,blend,walk,plane,lineage,breakdown,layers,threshold,matchups,ring,viewport,pivot,sets,gantt,pick,clock,graph,timeline,histogram,paired,bridge,form,waterfall,flame,stack,calendar,regions,flow,scatter,bars,steps,scene,line,sequence,matrix,plot,svg,tone,esc,num,signed,values});
 })();

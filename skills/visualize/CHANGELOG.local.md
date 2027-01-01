@@ -77,3 +77,11 @@
 | 2026-12-31 | v50 | assets/runtime.*、references/runtime-api.md、tests | 批注交互改版：点击批注只进入模式不展开面板，底部精简模式列；输入改为点击处浮卡，清单面板按需展开，图钉可随时点击编辑；旧批注自动迁移表单控件锚点。 |
 | 2027-01-01 | v51 | scripts/render.py、scripts/check_page.py、SKILL.md、references/runtime-api.md、tests | 渲染時自動內嵌片段同目錄的圖片與影音並補 `media-src` CSP；`--png` 改原子覆寫同名預覽；界定說明性可視化範圍。 |
 | 2027-01-01 | v51a | scripts/check_page.py、scripts/render.py、SKILL.md | 預覽 PNG 權限跟隨 umask；`--png` 說明補同名預覽覆寫；SKILL 明確新建頁面走片段渲染，不手寫整頁或自行 base64。 |
+| 2027-01-02 | v52 | assets/runtime.js、assets/runtime.css、scripts/render.py、SKILL.md、references/charts-echarts.md、references/charts.md、tests/visualize.py | 瘦身：runtime 按頁面需求注入功能並保守壓縮（典型 app 頁 195→72 KB）；figures 按 `Viz.<kind>` 依賴裁剪（`Viz.line` 頁由 ~600 KB 降到 ~150 KB）；ECharts 頁加體積警告；SKILL 明確常規頁不讀 scripts/assets 源碼。 |
+| 2027-01-02 | v53 | templates/app-starter.html、SKILL.md、scripts/render.py、tests/visualize.py | 依實測反思減流程浪費：新增 80 行 `--app` 長表折線 starter；SKILL 明確優先內建圖表、不准為裝飾重寫 SVG、不要整份讀 dashboard/runtime-api/recipes；`--check` 對成品 HTML 給出改用 `--verify` 提示；`Viz.esc/num/tone/signed` 等純 helper 不再帶入 61 KB figures.css。 |
+| 2027-01-02 | v54 | SKILL.md、references/charts.md、references/charts-echarts.md、templates/app-starter.html | 文件釐清 Plot+D3 約 0.5 MB、峰值標註用 `Viz.line` 的 `index`／讀值列／摘要即可，不要改用 Plot 自繪；實測兩模型均回到無 vendor 的 `Viz.line`。 |
+| 2027-01-02 | v56 | SKILL.md、references/charts.md、references/charts-echarts.md、templates/app-starter.html、CHANGELOG.local.md | 依實測回退規則式說明與禁止讀源碼條文，改為直接指出源碼入口（figures.js／runtime.js／charts.js）與 starter；保留 runtime 裁剪、壓縮、helper CSS 及 `--check` 提示等程式層優化。 |
+| 2027-01-02 | v57 | templates/app-starter.html、references/runtime-api.md、references/runtime-api-advanced.md、SKILL.md、tests/visualize.py | 降低探索成本：starter 補齊峰值徽章、摘要與月份讀值卡；`runtime-api.md` 拆成 15 KB 核心與進階兩檔，SKILL 直接指出 CSV 長表趨勢頁複製 starter 改 FIELDS 即可；保留源碼入口與所有程式層優化。 |
+| 2027-01-02 | v58 | templates/app-starter.html、SKILL.md | starter 補上峰值徽章、月份讀值卡、資料表與簡潔標頭插畫，SKILL 給出 `cp app-starter.html report.fragment.html` 的最小流程；實測 DeepSeek 以 48 秒、$0.0081 完成（成本近歷史最低）。 |
+| 2027-01-02 | v59 | scripts/render.py、templates/app-starter.html、assets、SKILL.md | 長表用 `--series` 和可重複的 `--metric` 一次產生片段、靜態檢查及離線頁。切換指標和篩選時保留系列色，重算峰值與期初差值。 |
+| 2027-01-02 | v60 | templates/app-starter.html、assets、scripts/render.py、SKILL.md、references/runtime-api.md、tests | 自動辨認時間欄、逐期變化及並列最大增量。單獨使用折線圖時省去其他圖種的樣式，未用圖示時省去 Lucide 載入器。 |

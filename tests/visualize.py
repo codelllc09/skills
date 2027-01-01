@@ -381,6 +381,108 @@ class Launcher(unittest.TestCase):
             self.assertNotIn("cdn.jsdelivr.net/npm/echarts", page)
         self.assertEqual(render.chart_libraries('<!-- visualize-libs plot -->\n<p id="chart"></p>')[0], {"d3","plot"})
 
+    def test_runtime_and_figure_tree_shaking(self):
+        import render
+        simple = render.render("<p id=\"x\">hi</p>", "test", "en")
+        self.assertNotIn("VizCalendar", simple)
+        self.assertNotIn("globalThis.Tweak", simple)
+        self.assertNotIn("globalThis.VizCharts", simple)
+        self.assertIn("initAnnotations", simple)
+        self.assertLess(len(simple.encode()), 120_000)
+        calendar = render.render(render.figure_source("calendar", '{"events":[]}'), "test", "en")
+        self.assertIn("class VizCalendar", calendar)
+        self.assertNotIn("class VizFlameChart", calendar)
+        self.assertNotIn("scanIcons", calendar)
+        line = render.render(render.figure_source("line", '{title:"T",labels:["a"],series:[[1]]}'), "test", "en")
+        self.assertIn("function line(", line)
+        self.assertIn("function plot(", line)
+        self.assertNotIn("function graph(", line)
+        self.assertLess(len(line.encode()), 130_000)
+        self.assertIn(".vf-point-label", line)
+        self.assertIn(".vf-date-step", line)
+        self.assertNotIn(".vf-viewer", line)
+        mixed = render.render("<script>Viz.line(a); Viz.viewport(b)</script>", "Both")
+        self.assertIn(".vf-viewer", mixed)
+        dash = render.render(render.APP_MARK + "\n<dash-table id=\"t\"></dash-table>", "test", "en")
+        self.assertIn("class DashTable", dash)
+        self.assertNotIn("class VizCalendar", dash)
+
+    def test_app_starter_and_helper_bundle(self):
+        import render
+        template = (render.ROOT / "templates" / "app-starter.html").read_text(encoding="utf-8")
+        errors, _ = render.check_fragment(template)
+        self.assertEqual(errors, [])
+        page = render.render(render.APP_MARK + "\n" + template, "starter", "zh-CN")
+        self.assertIn("function line(", page)
+        self.assertIn("dash-tabs", page)
+        helper = render.render('<script>const safe=Viz.esc("x");</script>', "test", "en")
+        self.assertIn("globalThis.Viz=Object.freeze({...extras, esc})", helper)
+        self.assertNotIn(".vf {", helper)
+        self.assertNotIn("function line(", helper)
+        self.assertLess(len(helper.encode()), 100_000)
+        self.assertNotIn("lucide.min.js", page)
+        for src in ['<i data-lucide="search"></i>', '<script>window.vizRefreshIcons()</script>']:
+            self.assertIn("lucide.min.js", render.render(src, "Icons"))
+
+    def test_series_groups_metrics_and_missing_values(self):
+        import json, render
+        path = self.root / "samples.csv"
+        path.write_text("t,city,x,y,hidden\n2026-03,B,0,12,secret\n2026-01,A,6,,secret\n"
+                        "2026-01,B,,1,secret\n2026-03,A,4,7,secret\n", encoding="utf-8")
+        metrics = [["x","Share","%"],["y","Count",""]]
+        def view(cols=("t","city"), **options):
+            return render.csv_view(path, list(cols), "A</script>", False, "en", chart="series",
+                                   metrics=options.pop("metrics", metrics), **options)
+        def parse(fragment):
+            return json.loads(json.loads(fragment.split("const source=JSON.parse(")[1].split(");\n")[0]))
+
+        report = []
+        fragment = view(every="month", report=report, source="Local", summary="A < B")
+        self.assertTrue(fragment.startswith(render.APP_MARK + "\n"))
+        self.assertEqual(fragment.count("</script>"), 1)
+        self.assertNotIn("secret", fragment)
+        self.assertEqual(render.check_fragment(fragment), ([], []))
+        spec = parse(fragment)
+        self.assertEqual(spec["title"], "A</script>")
+        self.assertEqual(spec["note"], "Source · Local")
+        self.assertEqual(spec["takeaway"], "A < B")
+        self.assertEqual(spec["names"], ["B", "A"])
+        self.assertEqual(spec["labels"], ["2026-01", "2026-02", "2026-03"])
+        self.assertEqual(spec["metrics"][0]["data"], [[None,None,0], [6,None,4]])
+        self.assertEqual(spec["metrics"][1]["data"], [[1,None,12], [None,None,7]])
+        self.assertEqual(len(report), 2)
+        self.assertIn("A · 2026-01 · 6", report[0])
+        self.assertIn("B · 2026-03 · 12", report[1])
+        subset = parse(view(where=[("city","A")]))
+        self.assertEqual(subset["names"], ["A"])
+        self.assertEqual(subset["positions"][1]-subset["positions"][0], 2)
+        for bad in [dict(metrics=[]), dict(metrics=metrics*2), dict(metrics=[["city","City",""]]),
+                    dict(metrics=[["x","v","%"], ["y","v","kg"]]),
+                    dict(metrics=[["z","Z",""]]), dict(metrics=[["x"," ",""]]), dict(mark="min"),
+                    dict(unit="%"), dict(cols=("t",)), dict(cols=("city", "city"))]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                view(**bad)
+        path.write_text("t,city,x,y\n1,A,0,1\n1,A,-6,\n10,A,3,4\n2,B,,-9\n")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            view()
+        combined = parse(view(agg="sum"))
+        self.assertEqual(combined["labels"], ["1","2","10"])
+        self.assertEqual(combined["metrics"][0]["data"][0], [-6,None,3])
+        self.assertEqual(combined["metrics"][1]["data"][1], [None,-9,None])
+        for body in ["1,A,1,\n2,A,2,", "1,A,NaN,1\n2,A,2,3", "1,,0,2\n2,A,5,1",
+                     "1,A,1,2\n2,B,3,4\n3,C,5,6\n4,D,1,2\n5,E,3,4\n6,F,5,6\n7,G,8,9"]:
+            path.write_text("t,city,x,y\n" + body)
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                view()
+
+    def test_check_full_html_suggests_verify(self):
+        import render
+        page = self.root / "rendered.html"
+        page.write_text("<!doctype html><html><body><p>x</p></body></html>", encoding="utf-8")
+        with self.assertRaises(SystemExit) as error:
+            render.read_fragment(page)
+        self.assertIn("--verify", str(error.exception))
+
     def test_local_media_embedding(self):
         import base64
         import render
@@ -859,6 +961,74 @@ class Charts(unittest.TestCase):
         self.assertIn("Region", report)
         self.assertIn("> select", report)
         self.assertNotIn("All places", report)
+
+    def test_series_filters_peaks_and_readout(self):
+        import render
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder) / "test.csv"
+            data.write_text("t,city,x,y\n10,A,3,12\n1,A,0,2\n2,A,5,4\n"
+                            "1,B,10,1\n2,B,12,\n10,B,11,6\n", encoding="utf-8")
+            raw = render.csv_view(data, ["t","city"], "Cities", False, "en", chart="series",
+                                  metrics=[["x","Share","%"],["y","Flow"," L"]])
+        for width, theme in [(320,"light"), (960,"dark")]:
+            pg = self.open_page(render.render(raw, "Cities", "en"), "series", width, theme)
+            errors = []
+            pg.on("pageerror", lambda ex: errors.append(str(ex)))
+            peak = pg.locator("#peak")
+            self.assertIn("B · 2 · 12%", peak.inner_text())
+            self.assertIn("2 of 2", pg.locator("#summary").inner_text())
+            self.assertIn("+5 pp", pg.locator(".vf-delta").first.inner_text())
+            # Axis is proportional to 1, 2, 10. Moving the cursor leaves the peak marked.
+            geom = pg.locator("#chart svg").evaluate("""p => {
+                const mark=p.querySelector('.vf-focus');
+                return [(+mark.getAttribute('cx') - p.X(1))/(p.X(10)-p.X(1)),p.Y(12)-mark.cy.baseVal.value];
+            }""")
+            self.assertAlmostEqual(geom[0], 1/9, places=4)
+            self.assertAlmostEqual(geom[1], 0, places=4)
+            pg.locator("#chart select").select_option(label="10")
+            self.assertIn("+3 pp", pg.locator(".vf-delta").first.inner_text())
+            self.assertEqual(pg.locator("#chart .vf-point-label").text_content(), "12%")
+            color = pg.locator("#chart path[data-series]").last.get_attribute("stroke")
+            pg.get_by_role("tab", name="Flow").click()
+            self.assertIn("A · 10 · 12 L", peak.inner_text())
+            self.assertEqual(pg.locator("#chart path[data-series]").last.get_attribute("d").count("M"), 2)
+            pg.get_by_role("button", name="A", exact=True).click()
+            self.assertIn("B · 10 · 6 L", peak.inner_text())
+            self.assertEqual(pg.locator("#chart path[data-series]").get_attribute("stroke"), color)
+            self.assertEqual(pg.get_by_role("button", name="B", exact=True).get_attribute("aria-disabled"), "true")
+            pg.locator("#groups button").last.evaluate("b=>b.click()")
+            self.assertIn("B · 10 · 6 L", peak.inner_text())
+            pg.get_by_role("tab", name="Share").click()
+            self.assertIn("B · 2 · 12%", peak.inner_text())
+            pg.locator("details summary").click()
+            self.assertEqual(pg.locator("#data-table tbody td").all_inner_texts(), ["10","12","11"])
+            self.assertLessEqual(pg.evaluate("document.documentElement.scrollWidth"), width+1)
+            self.assertFalse(errors)
+
+    def test_series_conclusions_and_ties(self):
+        import render
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "data.csv"
+            path.write_text("month,area,rate,flow\n2026-01,A,10.1,0\n2026-02,A,11,8\n2026-03,A,12.2,1\n"
+                            "2026-01,B,40.6,\n2026-02,B,41,\n2026-03,B,42.7,\n", encoding="utf-8")
+            raw = render.csv_view(path, ["month","area"], "趨勢", False, "zh-TW", chart="series",
+                                  metrics=[["rate","比率","%"],["flow","流量"," 公升"]])
+        page = self.open_page(render.render(raw, "Test"), "series", 800)
+        summary = page.locator("#summary")
+        self.assertIn("逐月上升", summary.inner_text())
+        self.assertIn("A、B", summary.inner_text())
+        self.assertIn("2.1 個百分點", summary.inner_text())
+        self.assertEqual(page.locator("#data-table th").first.text_content(), "月份")
+        page.get_by_role("tab", name="流量").click()
+        self.assertNotIn("逐月上升", summary.inner_text())
+        self.assertIn("A · 2026-02", page.locator("#peak").inner_text())
+        page.get_by_role("button", name="A", exact=True).click()
+        self.assertIn("沒有可顯示", summary.inner_text())
+        self.assertEqual(page.locator("#chart .vf-focus").count(), 0)
+        page.get_by_role("tab", name="比率").click()
+        self.assertIn("B", summary.inner_text())
+        self.assertNotIn("A", summary.inner_text())
+        self.assertEqual(page.locator("#chart .vf-focus").count(), 1)
 
     def test_line_date_picker_steps_and_snaps(self):
         cfg = {"title": "Daily", "labels": ["2025-01-01", "2025-01-03", "2025-01-06"],

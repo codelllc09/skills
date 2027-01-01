@@ -1,6 +1,6 @@
 # 图表选型与构图
 
-常見折線、長條、散點與箱形圖用 [快捷命令](../SKILL.md)。額外統計標記用 [Plot](runtime-api.md#離線圖表)，多軸、縮放與多圖聯動用 [ECharts](charts-echarts.md)。有原稿就沿用原稿的技術。
+常見折線、長條、散點與箱形圖用 [快捷命令](../SKILL.md)。額外統計標記用 [Plot](runtime-api.md#離線圖表)，多軸、縮放與多圖聯動用 [ECharts](charts-echarts.md)。有原稿就沿用原稿的技術。Plot+D3 約 0.5 MB、ECharts 約 1.1 MB；`Viz` 圖形選項可直接看 `assets/figures.js`。
 
 離線統計圖、經緯度、聯動游標詳見 [analysis.md](analysis.md)。
 

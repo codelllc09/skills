@@ -49,6 +49,7 @@
 .vf-plot.is-interactive { cursor:crosshair; touch-action:pan-y; }
 .vf-line-info { display:flex; flex-wrap:wrap; gap:16px 20px; align-items:center; }
 .vf-line-info .vf-values { margin:0; flex:1 1 238px; }
+.vf-line-info .vf-delta { display:block; margin-top:3px; color:var(--muted-foreground); font-size:12px; font-weight:400; text-wrap:balance; }
 .vf-horizontal { color:var(--viz-series-2); border-inline-start:3px solid currentColor; padding-inline-start:10px; font-weight:550; font-size:14px; }
 .vf-line-key { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:8px; font-size:13px; }
 .vf-line-key>span { display:grid; min-width:0; overflow-wrap:anywhere; color:var(--muted-foreground); }
@@ -93,6 +94,7 @@
 }
 @media (pointer:coarse) { .vf-switch button,.vf-slider input,.vf-matrix button { min-height:44px; } }
 @media (pointer:coarse) { .vf-date-step { width:44px; height:44px; } .vf-line-info .vf-line-date { min-height:44px; } }
+/* @viz-feature:other-figures:start */
 .vf-axis-names { color:var(--muted-foreground); font-size:12px; }
 .vf-swatch { display:inline-block; width:22px; border-top:2px solid; }
 .vf-groups { display:grid; gap:12px; font-size:13px; }
@@ -163,8 +165,10 @@
 .vf-svg .vf-map-label { pointer-events:none; font-size:13px; }
 .vf-switch:has(button:nth-child(8)) { max-height:145px; overflow-y:auto; }
 .vf-controls > select.form-select { width:auto; max-width:100%; min-width:84px; }
+/* @viz-feature:other-figures:end */
 .vf + .vf { margin-top:24px; }
 
+/* @viz-feature:other-figures:start */
 .vf-preview { max-width:590px; gap:14px; }
 .vf-preview .vf-controls { justify-content:center; }
 .vf-preview .vf-controls:empty { display:none; }
@@ -190,8 +194,10 @@
 @media(max-width:390px) { .vf-field { grid-template-columns:minmax(0,1fr); gap:6px; } }
 @media(pointer:coarse) { .vf-form :is(button,input:not([type=checkbox]),select) { min-height:44px; font-size:16px; } }
 
+/* @viz-feature:other-figures:end */
 .vf-svg .vf-key-tick { font-size:11.5px; font-weight:650; fill:var(--foreground); }
 .vf-svg .vf-point-label { font-weight:575; paint-order:stroke; stroke:var(--background); stroke-width:3px; stroke-linejoin:round; }
+/* @viz-feature:other-figures:start */
 .vf-map polygon { stroke:var(--muted-foreground); stroke-width:1.15; }
 .vf-scale i.vf-hatch {
   width:21px; height:14px; margin-inline-start:6px; border:1px solid var(--muted-foreground); border-radius:2px;
@@ -503,6 +509,7 @@
   .vf .vf-records.vf-compact-records td[data-field]::before { display:inline; margin-inline-end:7px; }
   .vf .vf-records.vf-compact-records tbody td:is([colspan],.vf-long-value) { grid-column:1 / -1; }
 }
+/* @viz-feature:other-figures:end */
 @media print {
   .vf-find, .vf-table-pages { display:none; }
   .vf .vf-table-box { overflow:visible; max-height:none!important; }
@@ -510,6 +517,7 @@
   .vf { print-color-adjust:exact; }
 }
 
+/* @viz-feature:other-figures:start */
 /* Arbitrary source dimensions, fixed labels, drag or keyboard control. */
 .vf-viewer { container-type:inline-size; }
 .vf-viewer [hidden] { display:none !important; }
@@ -846,6 +854,7 @@
 /* preset compare */
 .vf-comparison .vf-point-label { paint-order:stroke; stroke:var(--background); stroke-width:4px; stroke-linejoin:round; font-weight:700; }
 
+/* @viz-feature:other-figures:end */
 /* Enlarge ordinary controls on touch devices, without stretching scaled data marks. */
 @media (pointer:coarse) {
   .vf :is(.btn,.vf-pos,.vf-outside,.vf-table-pages button,.vf-equal button,.vf-switch button,.vf-venn button,summary),

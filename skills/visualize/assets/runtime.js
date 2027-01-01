@@ -8,6 +8,10 @@
   const fmtNum = (n, digits = 0) =>
     Number.isFinite(n) ? new Intl.NumberFormat(undefined, { maximumFractionDigits: digits }).format(n) : "—";
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const langText = (traditional, simplified, english) => {
+    const lang = document.documentElement.lang;
+    return !/^zh/i.test(lang) ? english : /Hant|TW|HK/i.test(lang) ? traditional : simplified;
+  };
 
   // ---------------------------------------------------------------- state shim
   const stateKey = "visualize:" + location.pathname + location.search;
@@ -170,6 +174,7 @@
     },
   };
 
+  /* @viz-feature:icons:start */
   // ---------------------------------------------------------------- icons
   const ICON_SRC = "https://cdn.jsdelivr.net/npm/lucide@1.17.0/dist/umd/lucide.min.js";
   let iconLoading = null;
@@ -200,6 +205,7 @@
   const scanIcons = () => {
     if (document.querySelector("[data-lucide]")) loadIcons();
   };
+  /* @viz-feature:icons:end */
 
   // ---------------------------------------------------------------- tooltips
   const tooltipPlacement = new Set(["top", "right", "bottom", "left"]);
@@ -430,6 +436,7 @@
     show(0);
   };
 
+  /* @viz-feature:tweak:start */
   // ---------------------------------------------------------------- Tweak
   const tweakGroups = new Set();
   let tweakRoot = null;
@@ -576,6 +583,9 @@
   }
   globalThis.Tweak = Tweak;
 
+  /* @viz-feature:tweak:end */
+
+  /* @viz-feature:dash:start */
   // ---------------------------------------------------------------- dash-date-range
   const DAY = 86400000;
   const parseISO = s => {
@@ -709,6 +719,10 @@
       }
     }
   }
+  if (!customElements.get("dash-date-range")) customElements.define("dash-date-range", DashDateRange);
+  if (!customElements.get("dash-filters")) customElements.define("dash-filters", DashFilters);
+
+  /* @viz-feature:dash:end */
 
   // ---------------------------------------------------------------- dash-tabs
   class DashTabs extends HTMLElement {
@@ -771,6 +785,9 @@
     }
   }
 
+  if (!customElements.get("dash-tabs")) customElements.define("dash-tabs", DashTabs);
+
+  /* @viz-feature:dash:start */
   // ---------------------------------------------------------------- dash-layout/block/metric/table
   class DashBlock extends HTMLElement {
     static get observedAttributes() { return ["heading", "span"]; }
@@ -999,6 +1016,12 @@
     }
   }
 
+  if (!customElements.get("dash-block")) customElements.define("dash-block", DashBlock);
+  if (!customElements.get("dash-metric")) customElements.define("dash-metric", DashMetric);
+  if (!customElements.get("dash-table")) customElements.define("dash-table", DashTable);
+  /* @viz-feature:dash:end */
+
+  /* @viz-feature:calendar:start */
   // ---------------------------------------------------------------- calendar
   const toneVar = tone => {
     const map = { blue: "--blue", green: "--green", red: "--red", orange: "--orange", purple: "--purple", yellow: "--yellow" };
@@ -1371,15 +1394,12 @@
         const p = document.createElement("div"); p.className = "cal-empty"; p.textContent = emptyLabel; root.append(p);
       }
       this.replaceChildren(root);
-      scanIcons();
     }
   }
+  if (!customElements.get("viz-calendar")) customElements.define("viz-calendar", VizCalendar);
+  /* @viz-feature:calendar:end */
 
-  const langText = (traditional, simplified, english) => {
-    const lang = document.documentElement.lang;
-    return !/^zh/i.test(lang) ? english : /Hant|TW|HK/i.test(lang) ? traditional : simplified;
-  };
-
+  /* @viz-feature:waterfall:start */
   // ---------------------------------------------------------------- request waterfall
   class VizWaterfall extends HTMLElement {
     connectedCallback() { if (!this._wired) { this._wired = true; this._bind(); } if (this._spans) this._render(); }
@@ -1609,10 +1629,12 @@
           if (el?.setSelectionRange && sel === "[data-wf-search]") el.setSelectionRange(el.value.length, el.value.length);
         }
       }
-      scanIcons();
     }
   }
+  if (!customElements.get("viz-waterfall")) customElements.define("viz-waterfall", VizWaterfall);
+  /* @viz-feature:waterfall:end */
 
+  /* @viz-feature:flame:start */
   // ---------------------------------------------------------------- flame chart
   class VizFlameChart extends HTMLElement {
     connectedCallback() { if (!this._wired) { this._wired = true; this._bind(); } if (this._frames || this._tree) this._render(); }
@@ -1946,10 +1968,12 @@
         input?.focus();
         input?.setSelectionRange(input.value.length, input.value.length);
       }
-      scanIcons();
     }
   }
+  if (!customElements.get("viz-flame-chart")) customElements.define("viz-flame-chart", VizFlameChart);
+  /* @viz-feature:flame:end */
 
+  /* @viz-feature:stack:start */
   // ---------------------------------------------------------------- stack trace
   class VizStackTrace extends HTMLElement {
     connectedCallback() { if (!this._wired) { this._wired = true; this._bind(); } this._render(); }
@@ -2105,10 +2129,12 @@
         root.append(sec);
       }
       this.replaceChildren(root);
-      scanIcons();
     }
   }
+  if (!customElements.get("viz-stack-trace")) customElements.define("viz-stack-trace", VizStackTrace);
+  /* @viz-feature:stack:end */
 
+  /* @viz-feature:vizcharts:start */
   // ---------------------------------------------------------------- VizCharts (optional ECharts helper)
   const VizCharts = (() => {
     let probe = null;
@@ -2234,16 +2260,7 @@
     return { load, mount, tokens, fmt, version: "6.1.0" };
   })();
   globalThis.VizCharts = VizCharts;
-
-  // register elements
-  for (const [name, cls] of [
-    ["dash-date-range", DashDateRange], ["dash-filters", DashFilters], ["dash-tabs", DashTabs],
-    ["dash-block", DashBlock], ["dash-metric", DashMetric], ["dash-table", DashTable],
-    ["viz-calendar", VizCalendar], ["viz-waterfall", VizWaterfall],
-    ["viz-flame-chart", VizFlameChart], ["viz-stack-trace", VizStackTrace],
-  ]) {
-    if (!customElements.get(name)) customElements.define(name, cls);
-  }
+  /* @viz-feature:vizcharts:end */
 
   // ---------------------------------------------------------------- annotations
   function initAnnotations() {
@@ -2907,7 +2924,9 @@
     initAnnotations();
     initTabs();
     for (const root of document.querySelectorAll(variantSelector)) initCarousel(root);
+    /* @viz-feature:icons:start */
     scanIcons();
+    /* @viz-feature:icons:end */
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
   else boot();
@@ -2919,7 +2938,9 @@
           if (!(node instanceof Element)) continue;
           if (node.matches(variantSelector)) initCarousel(node);
           node.querySelectorAll(variantSelector).forEach(initCarousel);
+          /* @viz-feature:icons:start */
           if (node.matches?.("[data-lucide]") || node.querySelector?.("[data-lucide]")) { scanIcons(); break; }
+          /* @viz-feature:icons:end */
         }
       }
     }

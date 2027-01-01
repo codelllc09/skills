@@ -354,6 +354,7 @@ hr { width: 100%; height: 1px; margin: 8px 0; border: 0; background: var(--borde
   background-position: center; background-size: 16px 16px;
 }
 
+/* @viz-feature:tweak:start */
 /* Design controls (Tweak). */
 .viz-tweaks-root {
   position: fixed; right: 12px; bottom: 12px; z-index: 900;
@@ -373,7 +374,9 @@ hr { width: 100%; height: 1px; margin: 8px 0; border: 0; background: var(--borde
 .viz-tweak > input[type="range"] { grid-column: 1 / -1; }
 .viz-tweak output { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .viz-tweaks-actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
+/* @viz-feature:tweak:end */
 
+/* @viz-feature:dash:start */
 /* Dashboard primitives. */
 dash-layout { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; width: 100%; }
 dash-block {
@@ -413,7 +416,6 @@ dash-table .dash-table-footer {
 }
 dash-table .dash-table-pages { display: inline-flex; align-items: center; gap: 6px; }
 @media (max-width: 640px) {
-  body { padding: 14px; }
   dash-layout { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
   dash-block { padding: 12px; gap: 8px; }
   dash-block[span="1"], dash-block[span="2"], dash-block[span="3"] { grid-column: span 3; }
@@ -422,22 +424,32 @@ dash-table .dash-table-pages { display: inline-flex; align-items: center; gap: 6
   dash-block[span="10"], dash-block[span="11"], dash-block[span="12"] { grid-column: span 6; }
   dash-metric .dash-metric-value { font-size: 19px; }
   dash-metric .dash-metric-spark { height: 26px; }
-  viz-calendar .cal-week, viz-calendar .cal-month { font-size: 11px; }
+}
+/* @viz-feature:dash:end */
+
+@media (max-width: 640px) {
+  body { padding: 14px; }
 }
 
 /* Controls custom elements. */
-dash-date-range, dash-filters, dash-tabs { display: block; min-width: 0; }
+/* @viz-feature:dash:start */
+dash-date-range, dash-filters { display: block; min-width: 0; }
 dash-date-range { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 dash-date-range .range-presets { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 dash-date-range label, dash-filters label { display: flex; flex-direction: column; gap: 2px; color: var(--muted-foreground); font-size: var(--font-size-small); }
 dash-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-dash-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+/* @viz-feature:dash:end */
+dash-tabs { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; }
 dash-tabs button[role="tab"] { border: 0; border-radius: var(--radius-full); padding: 5px 12px; font: inherit; color: var(--muted-foreground); background: transparent; cursor: pointer; }
 dash-tabs button[aria-selected="true"] { color: var(--foreground); background: var(--muted); }
 dash-tabs[variant="underline"] { border-bottom: 1px solid var(--border); gap: 12px; }
 dash-tabs[variant="underline"] button[role="tab"] { border-radius: 0; padding: 6px 2px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 dash-tabs[variant="underline"] button[aria-selected="true"] { background: transparent; border-bottom-color: var(--primary); }
 
+/* @viz-feature:widgets:start */
+@media (max-width: 640px) {
+  viz-calendar .cal-week, viz-calendar .cal-month { font-size: 11px; }
+}
 /* Widgets: calendar, request waterfall, flame chart, stack trace. */
 viz-calendar, viz-waterfall, viz-flame-chart, viz-stack-trace { display: block; min-width: 0; }
 viz-calendar .viz-calendar-surface,
@@ -626,3 +638,4 @@ viz-flame-chart [data-label-side=before] .fl-label { right:calc(100% + 6px); }
     font-size:16px; min-height:44px;
   }
 }
+/* @viz-feature:widgets:end */

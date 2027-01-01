@@ -48,6 +48,7 @@ test("visualize ships the skill and license without creating an environment", {
 	assert.ok(existsSync(path.join(dest, "references", "widgets", "calendar.md")));
 	assert.ok(existsSync(path.join(dest, "templates", "dashboard.html")));
 	assert.ok(existsSync(path.join(dest, "references", "runtime-api.md")));
+	assert.ok(existsSync(path.join(dest, "references", "runtime-api-advanced.md")));
 	const template = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), path.join(dest, "templates", "dashboard.html"), "--check"], { cwd, env });
 	assert.equal(template.status, 0, template.stderr);
 	writeFileSync(path.join(cwd, "data.csv"), "date,region,channel,orders,revenue,refunds\n2026-01-01,East,Web,2,100.5,2.1\n");
@@ -59,7 +60,7 @@ test("visualize ships the skill and license without creating an environment", {
 		{ date: "2026-01-01", region: "East", channel: "Web", orders: 2, revenue: 100.5, refunds: 2.1 },
 	]);
 
-	for (const file of ["assets/figures.js", "assets/figures.css", "assets/analytics.js", "assets/analytics.css", "assets/geo.js", "assets/geo.css", "assets/linked.js", "assets/linked.css", "assets/procedures.js", "assets/procedures.css", "assets/operations.js", "assets/operations.css", "references/recipes.md", "scripts/make_explorer.py", "templates/explorer.html"]) {
+	for (const file of ["assets/figures.js", "assets/figures.css", "assets/analytics.js", "assets/analytics.css", "assets/geo.js", "assets/geo.css", "assets/linked.js", "assets/linked.css", "assets/procedures.js", "assets/procedures.css", "assets/operations.js", "assets/operations.css", "references/recipes.md", "scripts/make_explorer.py", "templates/explorer.html", "templates/app-starter.html"]) {
 		assert.ok(existsSync(path.join(dest, file)), file);
 	}
 	writeFileSync(path.join(cwd, "package.json"), "{}");
@@ -102,7 +103,8 @@ test("visualize ships the skill and license without creating an environment", {
 	const page = readFileSync(path.join(cwd, "out.html"), "utf8");
 	assert.match(page, /<div id="example">/);
 	assert.match(page, /viz-carousel/);
-	assert.match(page, /VizCharts/);
+	assert.doesNotMatch(page, /globalThis\.VizCharts/);
+	assert.match(page, /initAnnotations/);
 	assert.deepEqual(pageLibs(page), []);
 	assert.doesNotMatch(page, /<iframe\b/);
 	assert.equal(existsSync(path.join(dest, ".venv")), false);
@@ -140,6 +142,32 @@ test("visualize ships the skill and license without creating an environment", {
 		assert.match(bad.stderr, /invalid install pattern/);
 		assert.equal(existsSync(path.join(cwd, "other")), false);
 	}
+});
+
+test("visualize series keeps only requested columns and renders again without the CSV", {
+	skip: py ? false : "needs Python",
+}, t => {
+	const cwd = mkdtempSync(path.join(os.tmpdir(), "visualize series-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	const series = run(py, ["-ISB", path.join(src, "scripts", "render.py"), "report.html",
+		"--series", "-", "--columns", "time", "city", "--metric", "n", "Rate", "%",
+		"--metric", "v", "Volume", " L", "--lang", "en"], {
+		cwd, input: "time,city,n,v,private\n10,A,8,1,secret\n2,A,0,3,secret\n",
+	});
+	assert.equal(series.status, 0, series.stderr);
+	assert.match(series.stdout, /report\.fragment\.html/);
+	assert.match(series.stdout, /Rate max: A · 10 · 8(\.0)?%/);
+	assert.match(series.stdout, /Volume max: A · 2 · 3(\.0)? L/);
+	const fragment = readFileSync(path.join(cwd, "report.fragment.html"), "utf8");
+	const report = readFileSync(path.join(cwd, "report.html"), "utf8");
+	assert.ok(report.includes(fragment));
+	assert.doesNotMatch(report, /data-viz-lib=/);
+	assert.doesNotMatch(report, /secret|lucide\.min\.js|<script[^>]+ src=/);
+	assert.ok(Buffer.byteLength(report) < 130_000);
+	const replay = run(py, ["-ISB", path.join(src, "scripts", "render.py"), "report.fragment.html",
+		"replay.html", "--title", "report"], { cwd });
+	assert.equal(replay.status, 0, replay.stderr);
+	assert.ok(readFileSync(path.join(cwd, "replay.html"), "utf8") === report);
 });
 
 test("visualize runtime is valid JavaScript", { skip: run("node", ["-v"]).status === 0 ? false : "needs node" }, () => {
