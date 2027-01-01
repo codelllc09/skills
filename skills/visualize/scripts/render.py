@@ -4,12 +4,14 @@
 Usage: render.py <fragment.html|-> [destination.html] [--kind KIND | --app] [--title T] [--verify]
        render.py output.html (--line | --bar | --dot | --box | --trend | --matrix | --points | --lookup | --rates) <input.csv|-> [--columns NAME ...] [--verify]
        render.py existing.html (--verify | --png) [--test FUNCTION] [--one-page]
-Use --png to verify and attach a PNG of the initial view alongside the HTML.
+Use --png to verify and attach a PNG of the initial view alongside the HTML, replacing any same-name preview.
 Only the single-path verification form accepts a complete document. It never rewrites it.
+Relative media beside the fragment are inlined as data URIs, up to 32 MB in total.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import html
 import os
 import re
@@ -20,6 +22,7 @@ import tempfile
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 if sys.platform == "win32":
     for _stream in (sys.stdout, sys.stderr):
@@ -38,6 +41,25 @@ KINDS = tuple(k for group in FIGURE_MODULES.values() for k in group) + ("compare
 KIND_CHARTS = ("plot", "echarts")
 LIBRARIES = ("d3", "plot", "echarts")  # dependency order
 MAX_FRAGMENT_BYTES = 1_000_000
+MAX_MEDIA_BYTES = 32_000_000
+MEDIA_TYPES = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+    ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp",
+    ".ico": "image/x-icon", ".svg": "image/svg+xml",
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
+    ".ogv": "video/ogg", ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg",
+    ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
+}
+MEDIA_ATTRIBUTES = {
+    "img": {"src"}, "video": {"src", "poster"}, "audio": {"src"},
+    "source": {"src"}, "image": {"href", "xlink:href"},
+}
+MEDIA_ATTR = re.compile(
+    r"(?P<lead>\s)(?P<name>src|poster|href|xlink:href)(?P<eq>\s*=\s*)"
+    r"(?:(?P<q>[\"'])(?P<quoted>.*?)(?P=q)|(?P<bare>[^\s\"'=<>`]+))",
+    re.I | re.S,
+)
 ALLOWED_ORIGINS = {
     "cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "esm.sh",
     "fonts.googleapis.com", "fonts.gstatic.com", "fonts.bunny.net",
@@ -48,10 +70,11 @@ CSP = (
     "https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; "
     "style-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com "
     "https://cdnjs.cloudflare.com https://esm.sh https://fonts.googleapis.com; "
-    "img-src data: blob: https:; font-src data: https://cdn.jsdelivr.net https://unpkg.com "
+    "img-src data: blob: https:; media-src data: blob: https:; "
+    "font-src data: https://cdn.jsdelivr.net https://unpkg.com "
     "https://fonts.gstatic.com https://fonts.googleapis.com https://fonts.bunny.net; "
-    "connect-src https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; "
-    "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    "connect-src https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh blob: data:; "
+    "worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
 )
 VOID_TAGS = {
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
@@ -157,6 +180,80 @@ def read_fragment(path: Path) -> str:
     source = path.read_text(encoding="utf-8")
     if DOC_RE.search(source):
         raise SystemExit("fragment must not contain doctype/html/head/body")
+    return source
+
+
+class MediaEmbedder(HTMLParser):
+    """Collect local media references so rendering can inline them as data URIs."""
+
+    def __init__(self, source: str, base: Path) -> None:
+        super().__init__(convert_charrefs=False)
+        self.base = base.resolve()
+        self.edits: list[tuple[int, int, str]] = []
+        self.cache: dict[Path, str] = {}
+        self.total = 0
+        self.offsets = [0]
+        for line in source.splitlines(keepends=True):
+            self.offsets.append(self.offsets[-1] + len(line))
+
+    def embed(self, value: str) -> str | None:
+        if not value or value.startswith(("#", "//")):
+            return None
+        parts = urlsplit(value)
+        if parts.scheme or parts.netloc:
+            return None
+        relative = unquote(parts.path)
+        if not relative:
+            return None
+        target = (self.base / relative).resolve()
+        if target != self.base and self.base not in target.parents:
+            raise ValueError(f"media must stay inside the fragment directory: {value}")
+        mime = MEDIA_TYPES.get(target.suffix.lower())
+        if not mime:
+            raise ValueError(f"unsupported media type: {value}")
+        if not target.is_file():
+            raise ValueError(f"media file not found: {value}")
+        uri = self.cache.get(target)
+        if uri is None:
+            if target.stat().st_size > MAX_MEDIA_BYTES:
+                raise ValueError(f"embedded media exceeds {MAX_MEDIA_BYTES // 1_000_000} MB")
+            uri = f"data:{mime};base64,{base64.b64encode(target.read_bytes()).decode('ascii')}"
+            self.cache[target] = uri
+        self.total += len(uri)
+        if self.total > MAX_MEDIA_BYTES:
+            raise ValueError(f"embedded media exceeds {MAX_MEDIA_BYTES // 1_000_000} MB")
+        return uri
+
+    def handle_starttag(self, tag, attrs):
+        allowed = MEDIA_ATTRIBUTES.get(tag.lower())
+        text = self.get_starttag_text()
+        if not allowed or not text:
+            return
+
+        def replace(match):
+            if match.group("name").lower() not in allowed:
+                return match.group(0)
+            value = match.group("quoted") if match.group("quoted") is not None else match.group("bare")
+            uri = self.embed(html.unescape(value).strip())
+            if uri is None:
+                return match.group(0)
+            quote = match.group("q") or '"'
+            return f'{match.group("lead")}{match.group("name")}{match.group("eq")}{quote}{uri}{quote}'
+
+        updated = MEDIA_ATTR.sub(replace, text)
+        if updated != text:
+            line, column = self.getpos()
+            start = self.offsets[line - 1] + column
+            self.edits.append((start, start + len(text), updated))
+
+
+def embed_media(source: str, base: Path) -> str:
+    """Inline fragment-local media; external, data and blob URLs stay untouched."""
+    parser = MediaEmbedder(source, base)
+    parser.feed(source)
+    parser.close()
+    for start, end, value in reversed(parser.edits):
+        source = source[:start] + value + source[end:]
     return source
 
 
@@ -861,7 +958,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=0, help="--serve port, 0 picks a free port")
     parser.add_argument("--check", action="store_true", help="validate the fragment offline without rendering")
     parser.add_argument("--verify", action="store_true", help="open the result in a fresh headless browser for layout and JS checks")
-    parser.add_argument("--png", action="store_true", help="verify offline and also save a 2x PNG of the initial page next to the HTML")
+    parser.add_argument("--png", action="store_true", help="verify offline and save a 2x PNG of the initial page beside the HTML, replacing any same-name preview")
     parser.add_argument("--test", help="offline browser JS assertion function, implies --verify")
     parser.add_argument("--one-page", action="store_true", help="check single-sheet printing offline, implies --verify")
     parser.add_argument("--shots", type=Path, help="save viewport images while verifying (implies --verify)")
@@ -1009,7 +1106,11 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.is_symlink() or out.resolve() == args.fragment.resolve():
         parser.error("destination must be separate from source and not a symlink")
-    html_out = render(source, title, args.lang)
+    try:
+        rendered_source = embed_media(source, args.fragment.resolve().parent)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    html_out = render(rendered_source, title, args.lang)
     if piped:
         args.fragment.write_text(source, encoding="utf-8")
     out.write_text(html_out, encoding="utf-8")

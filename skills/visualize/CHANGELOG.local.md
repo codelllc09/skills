@@ -75,3 +75,5 @@
 | 2026-12-31 | v48 | assets/figures.*、scripts/check_page.py、references/runtime-api.md、tests | 折線圖 ISO 日期軸改用日期欄與前後日按鈕取代長選單，缺測日吸附最近資料點。 |
 | 2026-12-31 | v49 | assets/runtime.*、scripts/check_page.py、scripts/export_png.py、references/runtime-api.md、SKILL.md、tests | 右上角新增批注模式：点选元素/图表点位或拖框区域，编号图钉与面板可编辑删除，自动存本机；可导出可编辑 Markdown、下载及汇入 JSON；PNG/打印隐藏批注层。 |
 | 2026-12-31 | v50 | assets/runtime.*、references/runtime-api.md、tests | 批注交互改版：点击批注只进入模式不展开面板，底部精简模式列；输入改为点击处浮卡，清单面板按需展开，图钉可随时点击编辑；旧批注自动迁移表单控件锚点。 |
+| 2027-01-01 | v51 | scripts/render.py、scripts/check_page.py、SKILL.md、references/runtime-api.md、tests | 渲染時自動內嵌片段同目錄的圖片與影音並補 `media-src` CSP；`--png` 改原子覆寫同名預覽；界定說明性可視化範圍。 |
+| 2027-01-01 | v51a | scripts/check_page.py、scripts/render.py、SKILL.md | 預覽 PNG 權限跟隨 umask；`--png` 說明補同名預覽覆寫；SKILL 明確新建頁面走片段渲染，不手寫整頁或自行 base64。 |

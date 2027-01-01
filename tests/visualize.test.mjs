@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
@@ -114,6 +114,24 @@ test("visualize ships the skill and license without creating an environment", {
 	const badRef = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "bad.html", "--check"], { cwd, env });
 	assert.notEqual(badRef.status, 0);
 	assert.match(badRef.stderr, /duplicate id|missing id/);
+
+	const assets = path.join(cwd, "assets");
+	mkdirSync(assets);
+	writeFileSync(path.join(assets, "pixel.png"), "png!");
+	writeFileSync(path.join(assets, "clip.mp4"), "mp4!");
+	const mediaFragment = '<div id="media"><img src="assets/pixel.png"><video poster="assets/pixel.png"><source src="assets/clip.mp4"></video></div>';
+	writeFileSync(path.join(cwd, "media.html"), mediaFragment);
+	const media = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "media.html", "media-out.html"], { cwd, env });
+	assert.equal(media.status, 0, media.stderr);
+	const mediaPage = readFileSync(path.join(cwd, "media-out.html"), "utf8");
+	assert.match(mediaPage, /data:image\/png;base64,/);
+	assert.match(mediaPage, /data:video\/mp4;base64,/);
+	assert.match(mediaPage, /media-src data: blob: https:/);
+	assert.equal(readFileSync(path.join(cwd, "media.html"), "utf8"), mediaFragment);
+	writeFileSync(path.join(cwd, "missing.html"), '<img src="assets/none.png">');
+	const missing = run(py, ["-ISB", path.join(dest, "scripts", "render.py"), "missing.html", "missing-out.html"], { cwd, env });
+	assert.notEqual(missing.status, 0);
+	assert.match(missing.stderr, /media file not found/);
 
 	for (const pattern of ["../outside", ".venv/*", "vendor/**/*.py"]) {
 		writeFileSync(path.join(dest, "install-files.txt"), pattern);

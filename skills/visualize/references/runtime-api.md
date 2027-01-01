@@ -145,6 +145,8 @@ if(q) {
 
 需要自訂時，以 `"$S/.venv/bin/python" "$S/scripts/render.py" view.fragment.html view.html --verify` 合成。HTML 片段小於 1 MB，無 doctype、html、head、body，id 唯一。在 module 腳本內呼叫 `Viz.種類(物件,"#容器")`。資料嵌入並轉義，禁用 fetch、XHR、WebSocket。VizCharts 按需內嵌 ECharts 6.1.0 及來源。
 
+本地圖片、動圖與影音放片段同目錄，用相對路徑引用（如 `assets/a.webp`）；渲染時自動轉為 data URI 內嵌，源片段保持不變。支援 `<img src>`、`<video src>`／`poster`、`<audio src>`、`<source src>` 與 SVG `<image href>`／`xlink:href`；只接受片段目錄內的 PNG、JPEG、GIF、WebP、AVIF、BMP、ICO、SVG 與 MP4、M4V、WebM、OGV、MOV、MP3、WAV、OGG、M4A、AAC、FLAC，合計上限 32 MB。`data:`、`blob:`、`http(s):` 原樣保留；CSS `url()` 與腳本動態產生的 URL 不處理。找不到檔案、越出目錄或副檔名不支援時渲染失敗。
+
 特殊圖形用 `ui.svg(高度,SVG內部字串,描述)`，實寬 ui.width。也可用 `ui.add(DOM節點)`。用 Viz.esc(s) 轉義文字。
 
 `render.py - view.html --kind line --verify` 從 stdin 接收一個 JS 設定物件。既有 HTML 片段則可用 `Viz.line(設定物件, "#容器")`，其餘 kind 同理。無需 import。內建 plot 使用真實 x 座標，null 會中斷路徑。只有等距或類別軸使用 line。數字可用 Viz.num(n,小數位)、文字用 Viz.esc(s) 處理。數據作為 JSON 置入 script 前必須另將「<」換成 `\u003c`。

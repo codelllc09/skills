@@ -1,7 +1,9 @@
 """Audit desktop, touch, dark and narrow layouts. Optional screenshots of the first three."""
 import argparse
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
@@ -929,17 +931,26 @@ def single_sheet(page):
 
 
 def save_preview(path, data):
-    """Never overwrite an earlier image or follow a link beside the HTML."""
+    """Atomically replace the preview beside the HTML without following links."""
     image = path.with_suffix(".png")
-    index = 1
-    while True:
+    if image.is_symlink() or (image.exists() and not image.is_file()):
+        raise OSError(f"preview path must be a regular file: {image}")
+    fd, temp = tempfile.mkstemp(prefix=f".{image.stem}-", suffix=".png.tmp", dir=image.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            if os.name == "posix":
+                mask = os.umask(0)
+                os.umask(mask)
+                os.fchmod(handle.fileno(), 0o666 & ~mask)
+        os.replace(temp, image)
+    except BaseException:
         try:
-            with image.open("xb") as f:
-                f.write(data)
-            return image.resolve()
-        except FileExistsError:
-            index += 1
-            image = path.with_name(f"{path.stem}-{index}.png")
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    return image.resolve()
 
 
 def check(path, shots=None, *, offline=False, test=None, one_page=False, png=False):
@@ -1152,7 +1163,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("html", type=Path)
     parser.add_argument("--shots", type=Path)
-    parser.add_argument("--png", action="store_true", help="save a 2x PNG of the initial view alongside the HTML after verification")
+    parser.add_argument("--png", action="store_true", help="save a 2x PNG of the initial view beside the HTML after verification, replacing any same-name preview")
     parser.add_argument("--one-page", action="store_true", help="check single-sheet printing offline in both A4 printer orientations")
     parser.add_argument("--offline", action="store_true", help="check a standalone page without external resources")
     parser.add_argument("--test", help="offline JS function returning true or named boolean checks on desktop and touch")

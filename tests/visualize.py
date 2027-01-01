@@ -381,6 +381,30 @@ class Launcher(unittest.TestCase):
             self.assertNotIn("cdn.jsdelivr.net/npm/echarts", page)
         self.assertEqual(render.chart_libraries('<!-- visualize-libs plot -->\n<p id="chart"></p>')[0], {"d3","plot"})
 
+    def test_local_media_embedding(self):
+        import base64
+        import render
+        assets = self.root / "assets"
+        assets.mkdir()
+        (assets / "pic.png").write_bytes(b"png-data")
+        (assets / "clip.mp4").write_bytes(b"mp4-data")
+        source = ('<div id="demo"><img src="assets/pic.png" alt="x">'
+                  '<img src="https://example.com/a.png"><img src="data:image/png;base64,AAAA">'
+                  "<video poster='assets/pic.png'><source src=\"assets/clip.mp4\"></video>"
+                  '<image href="assets/pic.png"></image></div>')
+        embedded = render.embed_media(source, self.root)
+        png = "data:image/png;base64," + base64.b64encode(b"png-data").decode()
+        mp4 = "data:video/mp4;base64," + base64.b64encode(b"mp4-data").decode()
+        self.assertEqual(embedded.count(png), 3)
+        self.assertIn(f'src="{mp4}"', embedded)
+        self.assertIn('src="https://example.com/a.png"', embedded)
+        self.assertIn('src="data:image/png;base64,AAAA"', embedded)
+        for bad in ('<img src="assets/missing.png">', '<img src="../x.png">', '<img src="assets/a.txt">'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                render.embed_media(bad, self.root)
+        script = '<script>const x=\'<img src="assets/pic.png">\'</script>'
+        self.assertEqual(render.embed_media(script, self.root), script)
+
     def test_uv_cache_depends_on_install_location(self):
         with patch.object(run, "ROOT", self.root), patch("run.shutil.which", return_value="uv"), \
                 patch("run.subprocess.run") as call:
@@ -1949,16 +1973,23 @@ class Charts(unittest.TestCase):
             path.with_suffix(".png").write_bytes(b"older image")
             result = audit("--png", "--test", test)
             self.assertEqual(result.returncode, 0, result.stderr)
-            image = path.with_name("plot (1)-2.png")
+            image = path.with_suffix(".png")
             self.assertEqual(struct.unpack(">II", image.read_bytes()[16:24]), (1600, 360))
+            if os.name == "posix":
+                import stat
+                mask = os.umask(0)
+                os.umask(mask)
+                self.assertEqual(stat.S_IMODE(image.stat().st_mode), 0o666 & ~mask)
             self.assertIn(image.as_uri(), result.stdout)
             self.assertIn(path.as_uri(), result.stdout)
+            self.assertFalse(path.with_name("plot (1)-2.png").exists())
             self.assertEqual(path.read_text(encoding="utf-8"), html)
-            self.assertEqual(path.with_suffix(".png").read_bytes(), b"older image")
+            kept = image.read_bytes()
             result = audit("--png", "--test", "()=>false")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("FAIL", result.stderr)
-            self.assertFalse(path.with_name("plot (1)-3.png").exists())
+            self.assertEqual(image.read_bytes(), kept)
+            self.assertFalse(list(path.parent.glob("*.tmp")))
 
     def test_png_page_capture_and_bounds(self):
         import struct
