@@ -393,6 +393,7 @@ class Launcher(unittest.TestCase):
         design = render.render('<div data-tweak></div>', "test", "en")
         self.assertIn('<script data-viz-design-api="1">', design)
         self.assertIn("globalThis.Tweak", design)
+        self.assertNotIn("window.UI =", design)
         self.assertNotIn('fetch(location.pathname', design)
         self.assertNotIn("globalThis.VizCharts", simple)
         self.assertIn("initAnnotations", simple)
@@ -431,6 +432,16 @@ class Launcher(unittest.TestCase):
         self.assertNotIn("function line(", helper)
         self.assertLess(len(helper.encode()), 100_000)
         self.assertNotIn("lucide.min.js", page)
+        inert = ('<p>UI.id</p><template><script>UI.live(draw)</script></template>'
+                 '<script type="application/json">"UI.drag"</script><script>\n'
+                 + render.embedded_data("csvRows", [{"label": "UI.id()"}]) + '</script>')
+        self.assertNotIn("window.UI =", render.render(inert, "Data"))
+        for call in ("UI.id('x')", "UI.live(draw)", "UI.drag(canvas, move)", "const { id } = UI"):
+            src = f'<script type="module">{call}</script>'
+            auto = render.render(src, "Tools")
+            self.assertEqual(auto.count("window.UI ="), 1)
+            self.assertNotIn(":where(.row)", auto)
+            self.assertEqual(render.render(render.APP_MARK + "\n" + src, "App").count("window.UI ="), 1)
         for src in ['<i data-lucide="search"></i>', '<script>window.vizRefreshIcons()</script>']:
             self.assertIn("lucide.min.js", render.render(src, "Icons"))
 
@@ -961,6 +972,22 @@ class Charts(unittest.TestCase):
         self.assertTrue(ui.is_hidden())
         p.emulate_media(media="screen")
         self.assertTrue(ui.is_visible())
+
+    def test_tweak_with_ui_helper_in_plain_fragment(self):
+        import render
+        html = """<figure id="preview">Normal</figure>
+          <script type="module">
+          const { id } = UI;
+          const container = id("preview"), state = {dense:false};
+          const onChange = () => container.textContent = state.dense ? 'Tight' : 'Normal';
+          new Tweak({container, onChange}).addToggle(state, 'dense', {label:'Compact'});
+          </script>"""
+        p = self.open_page(render.render(html, "Design", "en"), "design")
+        p.locator(".viz-tweaks-toggle").tap()
+        p.get_by_role("switch", name="Compact").tap()
+        self.assertEqual(p.locator("#preview").inner_text(), "Tight")
+        p.locator(".viz-tweak-reset").tap()
+        self.assertEqual(p.locator("#preview").inner_text(), "Normal")
 
     def test_tweak_shared_only_switch_and_long_page_snapshot(self):
         from export_png import page_png

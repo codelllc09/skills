@@ -1,6 +1,6 @@
-# UI mockup
+# UI 原型與設計調整
 
-設定、選項與輸入的快速原型優先用 `--kind form`。例如下列物件描述共用狀態的輸出選項。只有自繪產品外觀時才用下方自訂樣式或輪播。
+只驗證設定、選項與輸入流程時優先用 `--kind form`。下例描述共用狀態的輸出選項。設計外觀時用下方自訂樣式與設計控件。
 
 ```js
 {title:"匯出", variants:["基本","詳細"],
@@ -18,8 +18,7 @@
 
 ## 自繪原型
 
-- 同一组件/屏幕有多个设计方案时读「变体轮播」，即使用户没要设计控件；不建议在页面里自动打开设计面板。
-- 有帮助时主动给几个经过选择的设计备选，不需用户先开口；用 `Tweak` 绑定有用选项。普通 mockup 交互保持本地；图表、解释器、模拟器不要加设计控件。
+- 单款设计也按下方「设计控件」提供调参。有实质不同的备选时可主动提供多款，按「变体轮播」组织。原型内的操作保持本地。
 - 使用对话中的产品、平台和指定原稿，避免搜索无关文件。匹配产品的 chrome、导航、排版、颜色与内容；拿不到设计时按平台与需求推断。
 - **mockup 内部绝不用可视化运行时类/变量**（如 `--card`、`--font-size-base`、`.card`、`.btn`）；定义根作用域的产品专用颜色、字体、表面与控件。只有外层预览面可用运行时 token。
 - 让周边对话表面保持透明（或 `.viz-dotted-background` 点阵预览底）；产品窗口、卡片、菜单、弹层用不透明背景；叠层盖在产品内容上。
@@ -53,26 +52,29 @@
 
 ## 设计控件（Tweak）
 
-绑定参数后，点右上角的滑杆图标「调整设计」。宽屏在右侧留位，窄屏在预览下方展开。复用内置面板，默认收起。打印和 PNG 仅保留作品的当前效果。
+- 设计探索默认提供调参。选少量能直接看出差异的属性，如分页留白、图例位置、连线粗细。尊重已确定的要求，原稿和固定成品不加。
+- 分析趋势时在图旁切换指标，设计图表样式时用 `Tweak` 试线宽、标记等。筛选、播放与试算输入留在内容旁。
+- 调整、预览或重设外观时保留内容状态。重建 `Viz.line` 时用 `onSelect` 记录用户选的日期下标，重绘时传回 `index`。
+- 复用右上角「调整设计」，默认收起。宽屏在右侧留位，窄屏在预览下方展开。打印和 PNG 仅保留作品的当前效果。
 
-先渲染初始状态，再用可选 helper 守卫，保证独立打开时也能用：
+先渲染初始状态，再检查 `globalThis.Tweak` 并绑定控件。缺少运行时也能预览。
 
 ```js
-const state = { radius: 18, accent: "#7c3aed", playing: true };
+const state = { radius: 18, accent: "#7c3aed", outline: true };
 const player = document.getElementById("music-player");
 
 function render() {
   player.style.borderRadius = `${state.radius}px`;
-  player.style.setProperty("--player-accent", state.accent);
-  player.querySelector("button").textContent = state.playing ? "暂停" : "播放";
+  player.style.backgroundColor = state.accent;
+  player.style.outline = state.outline ? "1px solid currentColor" : "none";
 }
 render();
 
 if (globalThis.Tweak) {
   const tweak = new Tweak({ container: player, onChange: render });
   tweak.addSlider(state, "radius", { label: "圆角", min: 0, max: 40, unit: "px", reference: "player.radius" });
-  tweak.addColorPicker(state, "accent", { label: "主色", reference: "--player-accent" });
-  tweak.addToggle(state, "playing", { label: "播放中" });
+  tweak.addColorPicker(state, "accent", { label: "底色", reference: "player.backgroundColor" });
+  tweak.addToggle(state, "outline", { label: "显示描边" });
 }
 ```
 
@@ -102,6 +104,7 @@ pi -e "$S/scripts/pi-design.mjs" "/viz-design <HTML 路径>"
 
 ## 质量标准
 
+- 先改一个内容选项，再逐项试调并重设外观，确认画面变化、内容选择保留。窄屏无效的属性换掉或仅在有效尺寸提供。
 - 显示真实状态而不是占位灰卡；按钮、输入用原生控件 + 产品风格；输入要有可见标签；错误/加载/空态真实可辨。
 - 窄到 320px 重排；不横向溢出；文本不截断关键动作（截断时补 `title`/`data-tooltip` 说明，mockup 外部）。
 - 亮/暗两套都检查对比度与不透明表面；不用假装饰边框、渐变堆叠、发光。

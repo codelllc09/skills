@@ -865,14 +865,19 @@ def check_fragment(source: str) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
-def chart_libraries(source: str) -> tuple[set[str], bool]:
-    """Inspect active scripts only. Do not choose libraries based on embedded CSV or GeoJSON."""
+def active_scripts(source: str) -> str:
+    """Exclude inert scripts and embedded datasets from dependency detection."""
     parser = FragmentCheck()
     parser.feed(source)
     parser.close()
     scripts = "\n".join(s["source"] for s in parser.scripts
                         if s["js"] and not s["inert"] and not s["attrs"].get("src"))
-    scripts = re.sub(r'^const (?:source|csvRows|geoData|sourceCaption)=JSON\.parse\(".*"\);$', "", scripts, flags=re.M)
+    return re.sub(r'^const (?:source|csvRows|geoData|sourceCaption)=JSON\.parse\(".*"\);$', "", scripts, flags=re.M)
+
+
+def chart_libraries(source: str, scripts: str | None = None) -> tuple[set[str], bool]:
+    if scripts is None:
+        scripts = active_scripts(source)
     libs = set()
     for spec in re.findall(r"^<!-- visualize-libs ([a-z0-9 ]+) -->$", source, re.M):
         libs.update(spec.split())
@@ -1265,7 +1270,8 @@ def _figure_bundle(figures_text: str, used: set[str], dynamic: bool, modules: di
 
 
 def render(source: str, title: str, lang: str | None = None) -> str:
-    libs, charts = chart_libraries(source)
+    code = active_scripts(source)
+    libs, charts = chart_libraries(source, code)
     features = runtime_features(source, charts)
     # Use fixed paths, never a filename from a fragment. Keep licenses in the standalone file.
     scripts = []
@@ -1277,8 +1283,11 @@ def render(source: str, title: str, lang: str | None = None) -> str:
             scripts.append(f'<script data-viz-lib="{name}">\n{path.read_text(encoding="utf-8")}\n</script>\n')
     css = minify_css(select_features((ASSETS / "runtime.css").read_text(encoding="utf-8"), features))
     js = minify_js(select_features((ASSETS / "runtime.js").read_text(encoding="utf-8"), features))
-    if source.startswith(APP_MARK + "\n"):
+    app = source.startswith(APP_MARK + "\n")
+    if app:
         css += "\n" + minify_css((ASSETS / "app.css").read_text(encoding="utf-8"))
+    # A custom design may call UI.id(...) or destructure helpers without opting into form styles.
+    if app or re.search(r"\bUI\s*\.\s*(?:id|live|drag)\b|\}\s*=\s*(?:(?:window|globalThis)\s*\.\s*)?UI\b", code):
         js += "\n" + minify_js((ASSETS / "app.js").read_text(encoding="utf-8"))
     if charts:
         css += "\n" + minify_css((ASSETS / "charts.css").read_text(encoding="utf-8"))
