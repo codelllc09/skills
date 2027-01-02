@@ -68,30 +68,89 @@ _PROBE = """async () => {
       if(actions.length)samples.push({type:'series',changed:true,summary:actions.join(' + ')+' · selected point + return'});
     });
   }
+  // Track the bound component, not changes to bookkeeping attributes or other widgets.
+  // Old exports lack group targets, so exclude the runtime UI when falling back to the page.
+  function artwork(control){
+    const root=control.closest('.viz-tweaks-group')?.ariaControlsElements?.[0]||document.body;
+    const out=[];
+    let nodes=0,canvases=0;
+    const paint=s=>out.push(s.color,s.background,s.opacity,s.boxShadow,s.borderRadius,
+      s.borderTop,s.borderRight,s.borderBottom,s.borderLeft,s.outline,s.filter,s.transform,s.clipPath,
+      s.fontSize,s.fontFamily,s.fontWeight,s.fontStyle,s.textDecoration,s.textShadow,s.letterSpacing,s.textAlign,
+      s.fill,s.stroke,s.strokeWidth,s.strokeDasharray,s.d);
+    function visit(el){
+      if(++nodes>600||el.matches('script,style,template,[hidden],[inert],.viz-tweaks-root,[data-viz-theme-bar],.viz-note-layer,.viz-note-panel,dialog'))return;
+      const s=getComputedStyle(el);
+      if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0')return;
+      const r=el.getBoundingClientRect();
+      if(r.width&&r.height||el instanceof SVGElement){
+        out.push(el.localName,r.left+scrollX,r.top+scrollY,r.width,r.height);
+        paint(s);
+        if(el instanceof SVGElement)out.push(el.getAttribute('points'),s.stopColor);
+        else for(const pseudo of ['::before','::after']){
+          const p=getComputedStyle(el,pseudo);
+          if(p.content!=='none'&&p.content!=='normal'&&p.display!=='none'){
+            out.push(p.content,p.width,p.height,p.top,p.left);paint(p);
+          }
+        }
+        if(el.matches('input,select,textarea'))out.push(el.value,el.checked);
+        if(el instanceof HTMLCanvasElement&&el.width&&el.height&&++canvases<=4){
+          // A bounded copy reads the rendered bitmap without taking over the source context.
+          const sample=document.createElement('canvas'),scale=Math.min(1,256/Math.max(el.width,el.height));
+          sample.width=Math.max(1,Math.round(el.width*scale));
+          sample.height=Math.max(1,Math.round(el.height*scale));
+          try{
+            sample.getContext('2d').drawImage(el,0,0,sample.width,sample.height);
+            out.push(sample.toDataURL());
+          }catch{ /* Unreadable bitmap: no evidence of a change. */ }
+        }
+      }
+      for(const child of el.childNodes){
+        if(nodes>=600)break;
+        if(child.nodeType===1)visit(child);
+        else if(child.nodeType===3&&child.data.trim())out.push(child.data);
+      }
+    }
+    visit(root);
+    return out;
+  }
+  function sameArtwork(a,b){
+    // Only rectangle coordinates are numbers. Scroll/repaint can perturb SVG bounds slightly.
+    return a.length===b.length&&a.every((v,i)=>v===b[i]||
+      (typeof v==='number'&&typeof b[i]==='number'&&Math.abs(v-b[i])<0.01));
+  }
   let remaining=24;
   async function probeDesign(name){
     const design=document.querySelector('.viz-tweaks-toggle[aria-expanded=false]:not([hidden])');
     if(!design)return;
     const baseline=measure(),focus=document.activeElement,x=scrollX,y=scrollY;
     const panel=document.getElementById(design.getAttribute('aria-controls'));
-    const content=()=>[document.documentElement.style.cssText,document.body.style.cssText,
-      ...[...document.body.children].filter(el=>!el.matches('script,.viz-tweaks-root,[data-viz-theme-bar],.viz-note-layer,.viz-note-panel,dialog,[hidden]')).map(el=>el.outerHTML)].join('');
+    const steady=document.createElement('style');
+    steady.textContent='*,*::before,*::after{transition:none!important;animation-play-state:paused!important}';
     let ok=false,tested=0,updated=0;
     try{
+      document.head.append(steady);
       design.click();await wait();
       ok=design.getAttribute('aria-expanded')==='true'&&!!panel?.getBoundingClientRect().width&&
         !!panel.querySelector('.viz-tweak,.viz-tweaks-empty')&&panel.scrollWidth<=panel.clientWidth+1&&
         document.documentElement.scrollWidth<=innerWidth+1;
       inspectView(baseline,name+' controls');
-      const controls=panel?.querySelectorAll('.viz-tweak :is(select,input:not(.viz-tweak-entry)):enabled')||[];
+      const controls=panel?.querySelectorAll('.viz-tweak :is(select,input:not(.viz-tweak-entry))')||[];
+      const multiple=panel?.querySelectorAll('.viz-tweaks-group').length>1;
       if(controls.length)await withPickedDate(async check=>{
         for(const control of controls){
+          const group=multiple&&control.closest('.viz-tweaks-group')?.getAttribute('aria-label');
+          const label=[name,group,control.getAttribute('aria-label')].filter(Boolean).join(' · ');
+          if(control.matches(':disabled')){
+            const reason=control.closest('.viz-tweak').querySelector('.viz-tweak-condition')?.textContent;
+            samples.push({advice:true,view:true,summary:label+' · skipped · '+(reason||'disabled')});
+            continue;
+          }
           if(!remaining){
             samples.push({advice:true,review:true,view:true,summary:name+' · more than 24 controls, check remaining bindings with --test'});
             break;
           }
           remaining--;
-          const label=name+' · '+control.getAttribute('aria-label');
           const type=control.type,key=type==='checkbox'?'checked':'value',old=control[key];
           const next=type==='checkbox'?!old:type==='select-one'?[...control.options].find(o=>o.value!==old)?.value:
             type==='color'?(old==='#2266cc'?'#cc4422':'#2266cc'):(old===control.min?control.max:control.min);
@@ -100,28 +159,33 @@ _PROBE = """async () => {
             control.dispatchEvent(new Event(type==='checkbox'||type==='select-one'?'change':'input',{bubbles:true}));
             await wait();
           };
-          const before=content();
+          const before=artwork(control);
+          let changed=false;
           try{
             if(next!==undefined)await set(next);
-            if(control[key]!==old&&content()!==before)updated++;
-            else samples.push({advice:true,review:true,view:true,summary:label+' · no artwork DOM change, check binding or verify with --test'});
+            changed=control[key]!==old&&!sameArtwork(before,artwork(control));
             check(label);
           }finally{
             if(next!==undefined)await set(old);
             check(label);
           }
+          if(!sameArtwork(before,artwork(control)))
+            samples.push({advice:true,review:true,view:true,summary:label+' · preview did not return to its initial appearance, check with --test'});
+          else if(changed)updated++;
+          else samples.push({advice:true,review:true,view:true,summary:label+' · no visible change detected, check binding or verify with --test'});
           ok&&=control.isConnected&&control[key]===old;
           tested++;
         }
       });
     }finally{
       if(design.getAttribute('aria-expanded')==='true')design.click();
+      steady.remove();
       focus?.focus({preventScroll:true});scrollTo(x,y);await wait();
     }
     ok&&=panel?.hidden&&design.getAttribute('aria-expanded')==='false';
-    const edits=tested?' · '+updated+'/'+tested+' edits changed artwork DOM':'';
+    const edits=tested?' · '+updated+'/'+tested+' edits changed preview and returned':'';
     const summary=name+' controls · open + layout + restore + close'+edits;
-    samples.push(ok?{type:'tweak',changed:!tested||updated>0,summary}:{failure:true,summary});
+    samples.push(ok?{type:'tweak',changed:updated===tested,verified:updated,tested,summary}:{failure:true,summary});
   }
   await probeDesign('design');
   for(const root of [...document.querySelectorAll('.viz-carousel')].slice(0,4)){
@@ -999,15 +1063,21 @@ TWEAK_VIEW = """async () => {
     const tray=panel.getBoundingClientRect();
     if(!tray.width||tray.bottom>innerHeight+1||panel.scrollWidth>panel.clientWidth+1)
       return 'design controls outside viewport';
-    const visible=selector=>[...document.querySelectorAll(selector)].filter(el=>
-      !el.closest('[hidden],[inert],[aria-hidden=true]')&&el.getBoundingClientRect().height);
-    const marked=visible('[data-tweak-target]');
-    const targets=marked.length?marked:visible('.vf-plot,.vf-line-plot,canvas');
-    if(targets.length!==1)return;
-    const r=targets[0].getBoundingClientRect(),limit=Math.min(innerHeight,tray.top);
-    const seen=Math.max(0,Math.min(r.bottom,limit)-Math.max(r.top,0));
-    if(seen<0.8*Math.min(limit,r.height)||limit<innerHeight*0.4)
-      return 'design controls obscure artwork ('+Math.round(seen)+'/'+Math.round(r.height)+'px visible)';
+    for(const group of [...panel.querySelectorAll('.viz-tweaks-group')].slice(0,24)){
+      const field=group.querySelector(':is(select,input):enabled');
+      if(!field)continue;
+      field.focus({preventScroll:true});await wait();
+      const root=group.ariaControlsElements?.[0];
+      const first=selector=>[...(root||document).querySelectorAll(selector)].find(el=>
+        !el.closest('[hidden],[inert],[aria-hidden=true]')&&el.getBoundingClientRect().height);
+      const target=root?.matches('[data-tweak-target]')?root:
+        first('[data-tweak-target]')||first('.vf-plot,.vf-line-plot,.viz-widget-surface,canvas')||root;
+      if(!target)continue;
+      const r=target.getBoundingClientRect(),limit=Math.min(innerHeight,tray.top);
+      const seen=Math.max(0,Math.min(r.bottom,limit)-Math.max(r.top,0));
+      if(seen<0.8*Math.min(limit,r.height)||limit<innerHeight*0.4)
+        return group.getAttribute('aria-label')+' · design controls obscure artwork ('+Math.round(seen)+'/'+Math.round(r.height)+'px visible)';
+    }
   }finally{
     if(toggle.getAttribute('aria-expanded')==='true')toggle.click();
     focus?.focus({preventScroll:true});scrollTo(x,y);await wait();
@@ -1145,6 +1215,7 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False, png=Fal
     warned_markup = False
     updates = 0
     tried = 0
+    verified_edits = tested_edits = 0
     any_enabled = False
     has_controls = False
     if shots:
@@ -1286,6 +1357,7 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False, png=Fal
                     probes=page.evaluate(PROBE) if built_in else []
                     if has_toggle:
                         probes += page.evaluate(THEME_PROBE)
+                    view_updates = view_tried = 0
                     for probe in probes:
                         if probe.get('advice'):
                             if width==800 or probe.get('view'):
@@ -1297,13 +1369,22 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False, png=Fal
                             failures.append(label+' '+probe['summary'])
                             continue
                         state = "updated" if probe["changed"] else "no visible change"
-                        tried += 1
-                        updates += int(probe["changed"])
+                        if probe["type"] == "tweak" and probe["tested"]:
+                            state = "verified" if probe["changed"] else "review"
+                            view_updates += probe["verified"]
+                            view_tried += probe["tested"]
+                            verified_edits += probe["verified"]
+                            tested_edits += probe["tested"]
+                        else:
+                            # A panel with no available edits only checks opening and closing.
+                            view_updates += int(probe["changed"])
+                            view_tried += 1
                         if width==800 or not probe["changed"] or probe['type']=='day':
                             print(f"probe {probe['type']} {state} {probe['summary']}")
-                    controls=[p for p in probes if not p.get('failure') and not p.get('advice')]
-                    if width==360 and controls:
-                        print(f"360px controls: {sum(bool(p['changed']) for p in controls)}/{len(controls)} DOM updates")
+                    updates += view_updates
+                    tried += view_tried
+                    if width==360 and view_tried:
+                        print(f"360px controls: {view_updates}/{view_tried} checks")
                     failures.extend(f"{label} interaction: {msg}" for msg in errors[prior:])
                     after=page.evaluate(METRICS)
                     for key,reason in (('partial','partial diagram'), ('controlHits','overlapping controls'), ('cut','clipped HTML text'),('hits','possible SVG label collisions'),
@@ -1335,7 +1416,8 @@ def check(path, shots=None, *, offline=False, test=None, one_page=False, png=Fal
         print("FAIL", failure, file=sys.stderr)
     if not failures:
         print(f"OK: {path.resolve()} ({path.stat().st_size} bytes). Chromium · 3 views + 320px touch · no page overflow or JS error.")
-        print(f"Built-in DOM changes {updates}/{tried} · custom tests {passed_tests} views · review flags {warnings}.")
+        edits = f" (design edits {verified_edits}/{tested_edits})" if tested_edits else ""
+        print(f"Built-in checks {updates}/{tried}{edits} · custom tests {passed_tests} views · review flags {warnings}.")
         if not tried and not passed_tests and has_controls and not any_enabled:
             print("無可切換項。所有可見控件皆停用，僅檢查畫面和程式錯誤。")
         if not warnings and updates==tried and (tried or passed_tests or not any_enabled):

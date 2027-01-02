@@ -615,6 +615,10 @@
     status.textContent = langText("放入 Pi 後仍需手動傳送。","放入 Pi 后仍需手动发送。","Review in Pi before sending.");
     actions.append(use);
   }
+  function refreshTweakConditions() {
+    if (!tweakUI || tweakUI.panel.hidden || tweakPreview) return;
+    for (const refresh of tweakUI.conditions) refresh();
+  }
   function updateTweakStatus() {
     const { preview, fields, count, actions, resets } = tweakUI;
     const original = !!tweakPreview;
@@ -629,6 +633,7 @@
     fields.disabled = original;
     actions.disabled = original;
     for (const [button,groups] of resets) button.setAttribute("aria-disabled",String(!groups.some(tweakDirty)));
+    refreshTweakConditions();
   }
   function toggleTweakPreview() {
     if (tweakPreview) restoreTweaks();
@@ -663,12 +668,13 @@
     input.setAttribute("aria-label",b.label);
     let sync = () => { input.value = b.object[b.property]; };
     const change = value => {
-      if (tweakPreview || Object.is(value,b.object[b.property])) return;
+      if (tweakPreview || input.disabled || Object.is(value,b.object[b.property])) return;
       b.object[b.property] = value;
       try { group.onChange?.(); } catch (e) { console.error(e); }
       sync();
       updateTweakStatus();
       tweakUI.save?.();
+      if (tweakUI.active !== group) followTweakGroup(group);
     };
     if (b.type === "toggle") {
       input.type = "checkbox";
@@ -755,16 +761,38 @@
       };
       row.append(hint);
     }
+    if (b.when) {
+      const note = tweakNode("small","viz-tweak-condition",b.hint ||
+        langText("目前無法調整","当前无法调整","Currently unavailable"));
+      note.id = id + "-condition";
+      row.append(note);
+      const controls = [...row.querySelectorAll("input,button,select")].map(el => [el,el.getAttribute("aria-describedby")]);
+      let enabled;
+      tweakUI.conditions.push(() => {
+        const available = !!b.when();
+        if (enabled === available) return;
+        enabled = note.hidden = available;
+        for (const [el,help] of controls) {
+          el.disabled = !available;
+          if (!available || help) el.setAttribute("aria-describedby",available ? help : note.id);
+          else el.removeAttribute("aria-describedby");
+        }
+      });
+    }
     tweakUI.sync.push(sync);
     sync();
     return row;
+  }
+  function followTweakGroup(group) {
+    tweakUI.active = group;
+    requestAnimationFrame(frameTweakTarget);
   }
   // Frame the artwork in the space left above or beside the controls.
   function frameTweakTarget() {
     const panel = tweakUI?.panel;
     if (!panel || panel.hidden) return;
     const groups = [...tweakGroups].filter(g => g.bindings.length && tweakVisible(g.container));
-    const group = groups.find(tweakScope) || groups[0];
+    const group = groups.includes(tweakUI.active) ? tweakUI.active : groups.find(tweakScope) || groups[0];
     const root = group?.container || [...document.querySelectorAll(tweakVariant)].find(tweakVisible);
     if (!root) return;
     const limit = innerHeight - (parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0);
@@ -779,9 +807,10 @@
       target.scrollIntoView({block:rect.height > limit ? "start" : "center",inline:"nearest",behavior:"instant"});
   }
   function paintTweaks() {
-    const { fields, sync, resets } = tweakUI;
+    const { fields, sync, resets, conditions } = tweakUI;
     fields.replaceChildren();
-    sync.length = resets.length = 0;
+    sync.length = resets.length = conditions.length = 0;
+    tweakUI.active = null;
     const sections = new Map();
     const variants = !!document.querySelector(tweakVariant);
     for (const g of tweakGroups) {
@@ -814,6 +843,8 @@
         const name = tweakName(g);
         section.setAttribute("role","group");
         section.setAttribute("aria-label",name);
+        section.ariaControlsElements = [g.container];
+        section.addEventListener("focusin",() => followTweakGroup(g));
         if (name !== title && name !== scope?.dataset.variant && (groups.length > 1 || !g.container.matches(variantSelector)))
           section.append(tweakNode("h4","",name));
         for (const b of g.bindings) section.append(tweakRow(g,b));
@@ -834,9 +865,22 @@
     if (open) {
       paintTweaks();
       panel.focus({preventScroll:true});
-      window.addEventListener("resize",frameTweakTarget);
+      const { signal } = tweakUI.listeners = new AbortController();
+      window.addEventListener("resize",frameTweakTarget,{signal});
+      // Read conditions after the page's own click, form and reset handlers.
+      let pending = false;
+      const changed = e => {
+        if (pending || !tweakUI.conditions.length || panel.contains(e.target)) return;
+        pending = true;
+        requestAnimationFrame(() => {
+          pending = false;
+          if (!signal.aborted) refreshTweakConditions();
+        });
+      };
+      for (const type of ["click","input","change","reset"])
+        document.addEventListener(type,changed,{capture:true,signal});
     } else {
-      window.removeEventListener("resize",frameTweakTarget);
+      tweakUI.listeners?.abort();
       toggle.focus();
     }
   }
@@ -878,7 +922,7 @@
     document.body.append(panel);
     document.addEventListener("keydown",tweakEscape);
     window.addEventListener("pagehide",endTweakPreview);
-    return {panel,toggle,preview,count,fields,actions,save,resets:[],sync:[],sequence:0};
+    return {panel,toggle,preview,count,fields,actions,save,resets:[],sync:[],conditions:[],sequence:0};
   }
   function endTweakPreview() {
     if (tweakPreview) toggleTweakPreview();
@@ -915,7 +959,7 @@
       tweakObserver = null;
       if (tweakUI) {
         document.removeEventListener("keydown",tweakEscape);
-        window.removeEventListener("resize",frameTweakTarget);
+        tweakUI.listeners?.abort();
         window.removeEventListener("pagehide",endTweakPreview);
         document.documentElement.removeAttribute("data-viz-design");
         tweakUI.panel.remove(); tweakUI.toggle.remove();
@@ -950,8 +994,9 @@
       if (this.bindings.length >= 12) throw RangeError("Tweak supports at most 12 controls per component");
       if (options.reference && !/^[\p{L}\p{N}_./:@$#-]+$/u.test(options.reference))
         throw TypeError("Tweak reference must be a token or property name");
-      const {label = property, reference} = options;
-      const binding = {type,object,property,label,reference,initial:object[property]};
+      const {label = property, reference, when, hint} = options;
+      if (when != null && typeof when !== "function") throw TypeError("Tweak when must be a function");
+      const binding = {type,object,property,label,reference,when,hint,initial:object[property]};
       if (type === "range") {
         const {min=0,max=100,step=1,unit=""} = options;
         Object.assign(binding,{min,max,step,unit});
@@ -969,6 +1014,10 @@
     addColorPicker(object,property,options={}) { return this._add("color",object,property,options); }
     addToggle(object,property,options={}) { return this._add("toggle",object,property,options); }
     addSelect(object,property,options={}) { return this._add("select",object,property,options); }
+    refresh() {
+      if (!this.disposed) refreshTweakConditions();
+      return this;
+    }
     dispose() {
       restoreTweaks();
       this.disposed = true;

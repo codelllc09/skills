@@ -130,7 +130,7 @@ if(q) {
 - `timeline` 用 domain、rows、focus、step、axis、unit。domain 以 HH:MM 給出時，時間軸與游標自動將時刻顯示為 HH:MM，step 和回呼傳入的 t 採分鐘。rows 也可提供函數，依目前游標值回傳 [名稱, [[起點,終點],…], 右側短註] 的陣列。stats 函數可回傳摘要。cycle 為 true 時開始大於結束的時段會拆在兩端，預設游標最大值為終點減一步，可設 max。ui.bands() 只畫軸，適合由 scene 的控件驅動。
 - ui.plot 的 series 可給 `fn:t=>[x,y]` 或 `fn:x=>y`，各自支援 domain 和 samples，預設 120 段。函數未給 domain 時採圖的 x 範圍或 [0,1]。離散點 [x,y,標籤] 會標註，擁擠時省略。可設 radius、width、opacity、dash、color、dots 或 line:false。標示要保留的 xPriority 和 yPriority 數值，可避免門檻值在窄屏被省略。
 - `calendar` 專為真實日期與事件。通用時間區間用 timeline，具父子關係的請求時間用 waterfall，累計增減用 bridge。
-- 驗收回報的 DOM changes 是試操作後結構或讀值有變化的次數。數值剛好相同的情況可能不變。仍須獨立查核題意、算式、資料與控件結果。
+- `Built-in checks` 合計各視窗的內建檢查。`design edits` 逐項計入，外觀有變且可還原才通過，停用項不計。題意、算式與資料仍須另核。
 
 
 ## 批註

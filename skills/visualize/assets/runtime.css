@@ -397,6 +397,8 @@ hr { width: 100%; height: 1px; margin: 8px 0; border: 0; background: var(--borde
 .viz-tweaks-scope:not(:first-child) { margin-top:10px; border-top:1px solid var(--border); padding-top:6px; }
 .viz-tweaks-scope strong { font-size:14px; }
 .viz-tweaks-group h4, .viz-tweaks-empty { margin:6px 0; font-size:12px; color:var(--muted-foreground); }
+.viz-tweaks-group + .viz-tweaks-group { border-top:1px solid var(--border); margin-top:6px; padding-top:2px; }
+.viz-tweaks-group:focus-within h4 { color:var(--foreground); }
 .viz-tweak {
   display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 8px; align-items:center; margin-top:7px;
 }
@@ -418,6 +420,8 @@ hr { width: 100%; height: 1px; margin: 8px 0; border: 0; background: var(--borde
 .viz-tweak-entry::-webkit-inner-spin-button, .viz-tweak-entry::-webkit-outer-spin-button { appearance:none; }
 .viz-tweaks-panel .viz-tweak-step { font-size:18px; line-height:1; background:var(--card); }
 .viz-tweak-error { grid-column:1/-1; color:var(--destructive); font-size:12px; text-align:end; }
+.viz-tweak-condition { grid-column:1/-1; width:100%; color:var(--muted-foreground); font-size:12px; }
+.viz-tweaks-panel :is(button,input,select):disabled { cursor:default; }
 .viz-tweak-entry[aria-invalid=true] { border-color:var(--destructive); }
 .viz-tweak-toggle input {
   appearance:none; width:44px; height:var(--hit); position:relative; display:grid; align-items:center;

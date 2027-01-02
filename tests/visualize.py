@@ -996,6 +996,186 @@ class Charts(unittest.TestCase):
                     self.assertIn("obscure artwork",p.evaluate(TWEAK_VIEW))
                     self.assertFalse(panel.is_visible())
 
+    def test_tweak_follows_component_on_touch_keyboard_and_resize(self):
+        from check_page import TWEAK_VIEW
+        p = self.app("""<section id="one"><div data-tweak-target style="height:190px">One</div></section>
+          <div style="height:230px"></div>
+          <section id="two"><div data-tweak-target style="height:190px">Two</div></section>
+          <script>
+            const style={size:20,large:false},one=UI.id('one'),two=UI.id('two');
+            new Tweak({container:one,onChange:()=>one.style.fontSize=style.size+'px'})
+              .addSlider(style,'size',{label:'Size',min:14,max:28});
+            new Tweak({container:two,onChange:()=>two.style.fontSize=style.large?'28px':'20px'})
+              .addToggle(style,'large',{label:'Enlarge second'});
+          </script>""")
+        def visible(name):
+            p.wait_for_function("""id=>{
+              const rect=document.querySelector(id+' [data-tweak-target]').getBoundingClientRect();
+              const tray=document.querySelector('.viz-tweaks-panel').getBoundingClientRect();
+              return rect.top>=-1 && rect.bottom<=tray.top+1;
+            }""",arg=name,timeout=900)
+        p.set_viewport_size(dict(width=320,height=568))
+        self.assertIsNone(p.evaluate(TWEAK_VIEW))
+        self.assertEqual(p.evaluate("scrollY"),0)
+        p.locator(".viz-tweaks-toggle").tap()
+        visible("#one")
+        second=p.get_by_role("switch",name="Enlarge second")
+        second.tap()
+        self.assertEqual(p.locator("#two").evaluate("e=>getComputedStyle(e).fontSize"),"28px")
+        visible("#two")
+        p.set_viewport_size(dict(width=375,height=610))
+        p.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+        visible("#two")
+        p.get_by_role("slider").focus()
+        p.keyboard.press("ArrowRight")
+        visible("#one")
+        self.assertEqual(p.get_by_role("slider").input_value(),"21")
+        p.keyboard.press("Tab")
+        self.assertTrue(second.evaluate("el=>el===document.activeElement"))
+        visible("#two")
+        p.keyboard.press("Escape")
+        p.evaluate("scrollTo(0,0);document.querySelector('#two div').scrollIntoView=()=>{}")
+        self.assertIn("two",p.evaluate(TWEAK_VIEW))
+        self.assertFalse(p.locator(".viz-tweaks-panel").is_visible())
+
+    def test_tweak_probe_compares_rendered_component_and_canvas(self):
+        from check_page import PROBE
+        p = self.app("""<style>#card::after{content:'!';color:var(--ink,black)}</style>
+          <div id="card">Preview<span hidden></span></div><canvas id="swatch" width="128" height="42"></canvas>
+          <output id="outside"></output>
+          <script type="module">
+            const state={meta:false,hidden:false,ink:false,paint:false};
+            const card=UI.id('card'),canvas=UI.id('swatch'),ctx=canvas.getContext('2d');
+            function draw(){
+              card.dataset.meta=state.meta;
+              card.style.setProperty('--unused',state.meta?'red':'blue');
+              UI.id('outside').textContent=String(state.meta);
+              card.firstElementChild.textContent=String(state.hidden);
+              card.style.setProperty('--ink',state.ink?'red':'black');
+            }
+            function paint(){
+              ctx.fillStyle=state.paint?'red':'blue';
+              ctx.fillRect(0,0,128,42);
+            }
+            draw();paint();
+            new Tweak({container:card,onChange:draw})
+              .addToggle(state,'meta',{label:'Metadata'}).addToggle(state,'hidden',{label:'Invisible'})
+              .addToggle(state,'ink',{label:'Ink'});
+            new Tweak({container:canvas,onChange:paint}).addToggle(state,'paint',{label:'Paint'});
+          </script>""",800)
+        before=p.locator("#swatch").screenshot()
+        checks=p.evaluate(PROBE)
+        warnings=[x["summary"] for x in checks if x.get("review")]
+        self.assertTrue(any("Metadata" in w for w in warnings),checks)
+        self.assertTrue(any("Invisible" in w for w in warnings),checks)
+        self.assertFalse(any("Paint" in w or "Ink" in w for w in warnings),checks)
+        self.assertTrue(any("2/4 edits" in x["summary"] for x in checks),checks)
+        result=next(x for x in checks if x.get("type")=="tweak")
+        self.assertFalse(result["changed"],result)
+        self.assertEqual((result["verified"],result["tested"]),(2,4))
+        self.assertEqual(p.locator("#swatch").screenshot(),before)
+        self.assertEqual(p.locator("#card").get_attribute("data-meta"),"false")
+
+    def test_tweak_probe_ignores_svg_roundoff_but_checks_restore(self):
+        from check_page import PROBE
+        p = self.app("""<svg id="art" width="160" height="80">
+            <circle id="dot" cx="20" cy="24" r="9"/></svg>
+          <script>
+            const state={move:false,broken:false},dot=UI.id('dot');
+            new Tweak({container:UI.id('art'),onChange(){
+              dot.setAttribute('cy',state.move?'55':'24.00002');
+              if(state.broken)dot.setAttribute('fill','red');
+            }}).addToggle(state,'move',{label:'Move'}).addToggle(state,'broken',{label:'Broken'});
+          </script>""",360)
+        checks=p.evaluate(PROBE)
+        warnings=[x["summary"] for x in checks if x.get("review")]
+        self.assertFalse(any("Move" in w for w in warnings),checks)
+        self.assertTrue(any("Broken" in w and "return" in w for w in warnings),checks)
+        self.assertTrue(any("1/2 edits" in x["summary"] for x in checks),checks)
+
+    def test_conditional_tweak_explains_availability_and_keeps_edits(self):
+        from check_page import PROBE
+        p = self.app("""<button id="article" aria-pressed="false">Mark as read</button>
+          <script>
+            const article=UI.id('article'),state={strike:true};
+            const read=()=>article.getAttribute('aria-pressed')==='true';
+            function draw(){article.style.textDecoration=read()&&state.strike?'line-through':'none'}
+            article.onclick=()=>{article.setAttribute('aria-pressed',String(!read()));draw()};
+            const design=new Tweak({container:article,onChange:draw})
+              .addToggle(state,'strike',{label:'Strike',when:read,hint:'Mark an article as read first'});
+          </script>""",800)
+        panel=p.locator(".viz-tweaks-panel")
+        toggle=p.locator(".viz-tweaks-toggle")
+        item=p.locator("#article")
+        switch=panel.get_by_role("switch",name="Strike")
+        hint=panel.get_by_text("Mark an article as read first")
+        toggle.click()
+        self.assertTrue(switch.is_disabled())
+        self.assertTrue(hint.is_visible())
+        self.assertIn(hint.get_attribute("id"),switch.get_attribute("aria-describedby"))
+        toggle.click()
+        checks=p.evaluate(PROBE)
+        self.assertTrue(any("Strike" in x["summary"] and "skipped" in x["summary"] for x in checks),checks)
+        self.assertEqual(next(x for x in checks if x.get("type")=="tweak")["tested"],0)
+        self.assertEqual(item.get_attribute("aria-pressed"),"false")
+        toggle.click()
+        item.click()
+        hint.wait_for(state="hidden")
+        self.assertTrue(switch.is_enabled())
+        self.assertTrue(switch.is_checked())
+        switch.click()
+        item.click()
+        hint.wait_for()
+        self.assertTrue(switch.is_disabled())
+        self.assertFalse(switch.is_checked())
+        p.evaluate("article.setAttribute('aria-pressed','true');draw();design.refresh()")
+        self.assertTrue(switch.is_enabled())
+        self.assertFalse(switch.is_checked())
+        panel.locator(".viz-tweak-reset").click()
+        self.assertEqual(item.evaluate("el=>getComputedStyle(el).textDecorationLine"),"line-through")
+        toggle.click()
+        checks=p.evaluate(PROBE)
+        self.assertFalse(any(x.get("failure") or x.get("review") for x in checks),checks)
+        self.assertTrue(any("1/1 edits" in x["summary"] for x in checks),checks)
+        result=next(x for x in checks if x.get("type")=="tweak")
+        self.assertTrue(result["changed"])
+        self.assertEqual((result["verified"],result["tested"]),(1,1))
+
+    def test_conditional_slider_tracks_other_controls_and_form_changes(self):
+        p = self.app("""<label><input type="checkbox" id="source">Use data</label>
+          <section id="panel">Sample</section><script>
+            const settings={shown:false,width:4};
+            new Tweak({container:UI.id('panel')})
+              .addToggle(settings,'shown',{label:'Visible'})
+              .addSlider(settings,'width',{label:'Width',min:1,max:8,
+                when:()=>settings.shown&&UI.id('source').checked,hint:'Select data and show the line'});
+          </script>""",1024)
+        p.locator(".viz-tweaks-toggle").click()
+        row=p.locator(".viz-tweak-range")
+        note=row.locator(".viz-tweak-condition")
+        inputs=row.locator("input,button")
+        def disabled():
+            note.wait_for(state="visible")
+            self.assertEqual(inputs.count(),4)
+            self.assertTrue(inputs.evaluate_all("(els,id)=>els.every(el=>el.disabled&&el.getAttribute('aria-describedby')===id)",
+                                                 note.get_attribute("id")))
+        disabled()
+        p.get_by_role("switch",name="Visible").click()
+        disabled()
+        p.locator("#source").check()
+        note.wait_for(state="hidden")
+        number=row.get_by_role("spinbutton")
+        self.assertEqual(number.get_attribute("aria-describedby"),row.locator(".viz-tweak-error").get_attribute("id"))
+        number.fill("7")
+        p.locator("#source").uncheck()
+        disabled()
+        p.locator("#source").check()
+        note.wait_for(state="hidden")
+        self.assertEqual(number.input_value(),"7")
+        p.locator(".viz-tweak-reset").click()
+        disabled()
+        self.assertEqual(number.input_value(),"4")
+
     def test_tweak_probe_checks_render_and_restores_each_variant(self):
         from check_page import PROBE
         p = self.app("""<div class="viz-carousel">
