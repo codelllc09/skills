@@ -1286,8 +1286,8 @@ def render(source: str, title: str, lang: str | None = None) -> str:
     app = source.startswith(APP_MARK + "\n")
     if app:
         css += "\n" + minify_css((ASSETS / "app.css").read_text(encoding="utf-8"))
-    # A custom design may call UI.id(...) or destructure helpers without opting into form styles.
-    if app or re.search(r"\bUI\s*\.\s*(?:id|live|drag)\b|\}\s*=\s*(?:(?:window|globalThis)\s*\.\s*)?UI\b", code):
+    # Match the helper itself so aliases, bracket access and destructuring all work.
+    if app or re.search(r"(?<![\w$])UI(?![\w$])", code):
         js += "\n" + minify_js((ASSETS / "app.js").read_text(encoding="utf-8"))
     if charts:
         css += "\n" + minify_css((ASSETS / "charts.css").read_text(encoding="utf-8"))

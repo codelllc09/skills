@@ -436,7 +436,9 @@ class Launcher(unittest.TestCase):
                  '<script type="application/json">"UI.drag"</script><script>\n'
                  + render.embedded_data("csvRows", [{"label": "UI.id()"}]) + '</script>')
         self.assertNotIn("window.UI =", render.render(inert, "Data"))
-        for call in ("UI.id('x')", "UI.live(draw)", "UI.drag(canvas, move)", "const { id } = UI"):
+        self.assertNotIn("window.UI =", render.render("<script>const drawUI=1,$UI=2,UI2=3</script>", "Names"))
+        for call in ("UI.id('x')", "UI.live(draw)", "UI.drag(canvas, move)", "const { id } = UI",
+                     "const ui = UI; ui.id('x')", 'UI["id"]("x")', "UI?.id('x')"):
             src = f'<script type="module">{call}</script>'
             auto = render.render(src, "Tools")
             self.assertEqual(auto.count("window.UI ="), 1)
@@ -949,6 +951,172 @@ class Charts(unittest.TestCase):
         self.assertEqual(p.evaluate("example.states[0].size"),18)
         self.assertEqual(p.locator(".viz-tweaks-root,.viz-tweaks-toggle,[data-viz-design]").count(),0)
 
+    def test_tweak_mobile_keeps_plot_in_view(self):
+        import render
+        from check_page import TWEAK_VIEW
+        src = """<div style="height:300px">Above</div>
+        <section id="design"><div id="chart"></div><div style="height:320px">Below</div></section>
+        <script type="module">
+          const root = UI.id("design"), style = {width:2};
+          Viz.line({labels:['A','B','C'],series:[{name:'Output',data:[2,5,4]}]}, UI.id('chart'));
+          const draw = () => root.querySelector('path[data-series]').style.strokeWidth = style.width;
+          draw();
+          new Tweak({container:root,onChange:draw}).addSlider(style,'width',{label:'Width',min:1,max:6});
+        </script>"""
+        for width,height in [(320,568),(390,844),(568,320),(640,360),(800,760)]:
+            with self.subTest(width=width):
+                p = self.open_page(render.render(src, "Design", "en"), "design")
+                panel = p.locator(".viz-tweaks-panel")
+                plot = p.locator(".vf-line-plot svg").first
+                p.set_viewport_size(dict(width=width,height=height))
+                p.locator(".viz-tweaks-toggle").tap()
+                p.get_by_role("button",name="Increase Width").tap()
+                rect, tray = plot.bounding_box(), panel.bounding_box()
+                self.assertGreaterEqual(rect["y"], -1)
+                if height < 400:
+                    self.assertLessEqual(rect["x"]+rect["width"],tray["x"]+1)
+                    self.assertLessEqual(rect["y"]+rect["height"],height+1)
+                else:
+                    self.assertLessEqual(rect["y"]+rect["height"],tray["y"]+1)
+                self.assertLessEqual(tray["y"]+tray["height"],height+1)
+                self.assertTrue(panel.get_by_role("slider").evaluate("""el=>{
+                    const r=el.getBoundingClientRect();
+                    return document.elementFromPoint(r.x+8,r.y+r.height/2)===el;
+                }"""))
+                p.locator(".viz-tweak-preview").tap()
+                self.assertEqual(p.locator("path[data-series]").evaluate("e=>e.style.strokeWidth"),"2")
+                p.keyboard.press("Escape")
+                p.locator(".viz-tweak-reset").tap()
+                panel.locator(".viz-tweak-close").tap()
+                self.assertEqual(p.evaluate("document.documentElement.scrollWidth"),width)
+                self.assertFalse(panel.is_visible())
+                if width == 320:
+                    self.assertIsNone(p.evaluate(TWEAK_VIEW))
+                    p.add_style_tag(content=".viz-tweaks-panel {height:95vh!important;max-height:none!important}")
+                    self.assertIn("obscure artwork",p.evaluate(TWEAK_VIEW))
+                    self.assertFalse(panel.is_visible())
+
+    def test_tweak_probe_checks_render_and_restores_each_variant(self):
+        from check_page import PROBE
+        p = self.app("""<div class="viz-carousel">
+          <section data-variant="Original">Original</section>
+          <section data-variant="Test" hidden><span id="design">4</span></section>
+          </div><script>
+          const state={size:4,grid:true};
+          const el=UI.id('design');
+          new Tweak({container:el,onChange(){el.textContent=String(state.size)}})
+            .addSlider(state,'size',{min:0,max:8,label:'Size'})
+            .addToggle(state,'grid',{label:'Show grid'});
+          </script>""",800)
+        checks = p.evaluate(PROBE)
+        self.assertTrue(any(x.get('review') and 'Show grid' in x['summary'] for x in checks),checks)
+        self.assertFalse(any(x.get('review') and 'Size' in x['summary'] for x in checks),checks)
+        self.assertTrue(any(x.get('type')=='tweak' and '1/2 edits' in x['summary'] for x in checks),checks)
+        self.assertEqual(p.evaluate('[state.size,state.grid]'),[4,True])
+        self.assertEqual(p.locator('#design').text_content(),'4')
+        self.assertEqual(p.locator('.viz-carousel').get_attribute('data-active-variant'),'Original')
+        self.assertTrue(p.locator('.viz-tweaks-panel').is_hidden())
+
+    def test_tweak_probe_catches_redraw_losing_date(self):
+        from check_page import PROBE
+        p = self.app("""<section id="custom"><div id="chart"></div></section>
+          <script type="module">
+            const style={color:'#225588'}, chart=UI.id('chart');
+            let line;
+            const draw=()=>{
+              line?.dispose();
+              chart.replaceChildren();
+              line=Viz.line({labels:['2026-12-24','2026-12-25'],index:0,
+                series:[{name:'Load',color:style.color,data:[2,5]}]},chart);
+            };
+            draw();
+            new Tweak({container:UI.id('custom'),onChange:draw})
+              .addColorPicker(style,'color',{label:'Stroke'});
+          </script>""",360)
+        checks = p.evaluate(PROBE)
+        self.assertTrue(any(x.get("failure") and "Stroke" in x["summary"] and "date" in x["summary"]
+                            for x in checks),checks)
+        self.assertEqual(p.locator(".vf-line-date").input_value(),"2026-12-24")
+
+    def test_tweak_reload_is_opt_in_per_tab_and_validates_settings(self):
+        import render
+        fragment = """<div class="viz-carousel">
+          <section data-variant="A">4</section><section data-variant="B" hidden>4</section>
+        </div><script type="module">
+          for(const el of document.querySelectorAll('[data-variant]')){
+            const s={size:4,show:true};
+            new Tweak({container:el,onChange(){el.textContent=s.show?s.size:'off'}})
+              .addSlider(s,'size',{min:0,max:10,label:'Size'}).addToggle(s,'show',{label:'Show'});
+          }
+        </script>"""
+        p = self.browser.new_page(viewport=dict(width=320,height=568),has_touch=True,service_workers="block")
+        self.addCleanup(p.context.close)
+        p.set_default_timeout(3000)
+        errors = []
+        p.on("pageerror",lambda e:errors.append(str(e)))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "view.html"
+            path.write_text(render.render(fragment,"Draft","en"),encoding="utf-8")
+            p.goto(path.as_uri())
+            toggle = p.locator(".viz-tweaks-toggle")
+            keep = p.get_by_role("button",name="Keep in tab")
+            note = p.locator(".viz-tweaks-note")
+            size = p.get_by_role("spinbutton")
+            values = p.locator("section[data-variant]")
+            toggle.tap()
+            note.fill("private")
+            size.fill("6")
+            self.assertEqual(p.evaluate("sessionStorage.length"),0)
+            p.reload()
+            toggle.tap()
+            self.assertEqual([size.input_value(),note.input_value()],["4",""])
+            size.fill("7")
+            keep.tap()
+            note.fill("remember me")
+            p.locator(".viz-carousel-next").tap()
+            p.get_by_role("switch",name="Show").tap()
+            p.locator(".viz-tweak-preview").tap()
+            p.reload()
+            self.assertEqual(values.all_text_contents(),["7","off"])
+            self.assertFalse(p.evaluate("JSON.stringify(localStorage).includes('remember me')"))
+            toggle.tap()
+            self.assertEqual(keep.get_attribute("aria-pressed"),"true")
+            self.assertEqual(note.input_value(),"remember me")
+            p.locator(".viz-tweak-reset").tap()
+            p.reload()
+            self.assertEqual(values.all_text_contents(),["4","off"])
+            toggle.tap()
+            keep.tap()
+            self.assertEqual(p.evaluate("sessionStorage.length"),0)
+            self.assertEqual(note.input_value(),"remember me")
+            p.reload()
+            self.assertEqual(values.all_text_contents(),["4","4"])
+            toggle.tap()
+            size.fill("9")
+            keep.tap()
+            path.write_text(render.render(fragment.replace("max:10","max:6"),"Draft","en"),encoding="utf-8")
+            p.reload()
+            self.assertEqual(values.all_text_contents(),["4","4"])
+            toggle.tap()
+            self.assertEqual(keep.get_attribute("aria-pressed"),"false")
+            self.assertFalse(errors)
+
+    def test_tweak_inputs_do_not_retrigger_app_controls(self):
+        p = self.app("""<div id="art">4</div><input id="data" type="range">
+            <script>
+              window.changes=[];
+              UI.live(target=>{if(target)changes.push(target.id)});
+              const s={size:4},el=UI.id('art');
+              new Tweak({container:el,onChange(){el.textContent=s.size}})
+                .addSlider(s,'size',{label:'Size',min:0,max:8});
+            </script>""",800)
+        p.locator(".viz-tweaks-toggle").click()
+        p.get_by_role("spinbutton").fill("7")
+        p.locator(".viz-tweaks-note").fill("note")
+        p.locator("#data").press("ArrowRight")
+        self.assertEqual(p.locator("#art").inner_text(),"7")
+        self.assertEqual(p.evaluate("changes"),["data"])
+
     def test_tweak_layout_and_export(self):
         from export_png import page_png
         p = self.tweak_page("carousel",1024)
@@ -1246,6 +1414,7 @@ class Charts(unittest.TestCase):
 
     def test_series_filters_peaks_and_readout(self):
         import render
+        from check_page import PROBE
         with tempfile.TemporaryDirectory() as folder:
             data = Path(folder) / "test.csv"
             data.write_text("t,city,x,y\n10,A,3,12\n1,A,0,2\n2,A,5,4\n"
@@ -1278,6 +1447,10 @@ class Charts(unittest.TestCase):
             self.assertNotEqual(identity[1], legend.first.evaluate(marker)[1])
             self.assertEqual(pg.locator("#chart .vf-focus").evaluate("e=>getComputedStyle(e).fill"), identity[0])
             self.assertEqual(pg.locator("#chart [data-reading]").get_attribute("data-reading"), "10")
+            checks = pg.evaluate(PROBE)
+            self.assertTrue(any(x.get("type")=="series" for x in checks),checks)
+            self.assertFalse(any(x.get("failure") for x in checks),checks)
+            self.assertEqual(pg.locator("#chart [data-reading]").get_attribute("data-reading"), "10")
             pg.get_by_role("tab", name="Flow").click()
             self.assertIn("A · 10 · 12 L", peak.inner_text())
             self.assertEqual(pg.locator("#chart path[data-series]").last.get_attribute("d").count("M"), 2)
@@ -1295,6 +1468,47 @@ class Charts(unittest.TestCase):
             self.assertEqual(pg.locator("#data-table tbody td").all_inner_texts(), ["10","12","11"])
             self.assertLessEqual(pg.evaluate("document.documentElement.scrollWidth"), width+1)
             self.assertFalse(errors)
+
+    def test_series_keeps_picked_date_and_recomputes_peak(self):
+        import render
+        from check_page import PROBE
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder) / "week.csv"
+            data.write_text("date,line,minutes,output\n"
+                            "2026-12-24,A,9,3\n2026-12-24,B,4,5\n"
+                            "2026-12-25,A,1,\n2026-12-25,B,2,6\n"
+                            "2026-12-26,A,3,7\n2026-12-26,B,5,8\n",encoding="utf-8")
+            src = render.csv_view(data, ["date","line"], "Week", False, "en", chart="series",
+                                   metrics=[["minutes","Downtime","min"],["output","Output","pcs"]])
+        for width in (320,1120):
+            p = self.open_page(render.render(src,"Week","en"),"series",width)
+            date = p.locator("#chart input[type=date]")
+            self.assertEqual(date.input_value(),"2026-12-24")
+            p.get_by_role("tab",name="Output").click()
+            self.assertEqual(date.input_value(),"2026-12-26")
+            p.get_by_role("button",name="Previous day").click()
+            p.get_by_role("tab",name="Downtime").click()
+            self.assertEqual(date.input_value(),"2026-12-25")
+            self.assertIn("A · 2026-12-24",p.locator("#peak").inner_text())
+            p.get_by_role("tab",name="Output").click()
+            p.locator("#groups button").last.click()
+            self.assertEqual(date.input_value(),"2026-12-25")
+            self.assertIn("A · 2026-12-26",p.locator("#peak").inner_text())
+            p.get_by_role("button",name="Previous day").click()
+            p.locator("#groups button").last.click()
+            self.assertEqual(date.input_value(),"2026-12-24")
+            checks = p.evaluate(PROBE)
+            self.assertFalse([x for x in checks if x.get('failure')],checks)
+            self.assertTrue(any(x.get('type')=='series' for x in checks),checks)
+            self.assertEqual(date.input_value(),"2026-12-24")
+            self.assertEqual(p.get_by_role("tab",selected=True).inner_text(),"Output")
+            self.assertEqual(p.locator('#groups button[aria-pressed=true]').count(),2)
+            p.evaluate("""document.querySelector('#metric').addEventListener('change',()=>{
+              const date=document.querySelector('#chart input[type=date]');
+              date.value=date.max;date.dispatchEvent(new Event('change'));
+            })""")
+            checks = p.evaluate(PROBE)
+            self.assertTrue(any(x.get('failure') and 'date' in x['summary'] for x in checks),checks)
 
     def test_series_conclusions_and_ties(self):
         import render, struct

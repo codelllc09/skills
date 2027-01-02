@@ -10,12 +10,14 @@
 
 `render.py view.html --app` 從標準輸入讀 HTML 片段。也能指定 `render.py src.html view.html --app`。首次生成保留的 `.fragment.html` 自帶模式標記，修改後直接重繪。`--app --csv data.csv` 可在腳本直接讀 `csvRows`，沿用 `--columns` 限定欄位。資料隨片段保存，重繪時再傳 `--app --csv` 會更新。顯示資料用 textContent。不要與 CSV 快捷圖或 `--kind` 混用。圖表庫按需離線內嵌。
 
-- 自訂片段直接呼叫 `UI.id`、`UI.live`、`UI.drag` 或從 `UI` 解構時自動載入輔助函式。`--app` 另帶表單樣式。
+- 自訂片段的腳本引用 `UI` 時自動載入輔助函式，支援別名、解構與中括號存取。`--app` 另帶表單樣式。
 - `.row` 是換行的 Flexbox，直屬 `.panel`、label 和 fieldset 自動分欄。`button.primary` 是主按鈕。畫布預設等比縮小。
 - `UI.id(id)` 依 ID 取元素。`const refresh=UI.live(draw)` 同步單一滑桿的 `output[for]` 或 `[data-for]`，可用 `data-digits` 指定小數位。首次呼叫 draw()，後續傳入 input 或 reset 的事件目標。用程式改值後可呼叫 refresh()。複合計算結果另放節點，避免自動回填。
 - `UI.drag(canvas, move, hit)` 只在命中後拖動，省略 hit 則整張可拖。兩個回呼都收到畫布像素 x、y 和原始指標事件，支援等比縮放與邊框。旋轉或使用世界座標時自行逆向換算。指標放開或取消即停止。
 
 ## 免截圖驗收
+
+`--verify` 檢查 `--series` 切換指標、篩選後是否保留手選日期。設計面板另檢查 320 × 568 預覽，每個受測寬度最多試調並還原 24 項。作品 DOM 沒變會提示複查。畫布與條件式效果另用 `--test` 驗證。
 
 現有可信完整頁直接執行 `render.py page.html --verify`，可換成 `--test`。這個用法離線讀取現有檔案，保留樣式、資料與操作，不產生片段。要重繪才傳入兩個路徑，如 `render.py page.fragment.html page.html --verify`。觸控按鈕預設留足間距，若自訂定位要核對實際點擊區。圖寬明顯超出內層容器會提示 partial diagram。scroll 可橫滑，clip 要檢查裁切。驗收會提示相鄰按鈕或選單重疊，略過共用邊框。
 

@@ -106,7 +106,7 @@ const month = x => Number(x.slice(5));
 const period = monthly ? tr("月份","月份","Month") : daily ? tr("日期","日期","Date") : source.axis;
 const visible = new Set(names);
 const tabs = id("metric"), groups = id("groups"), chart = id("chart");
-let activeChart;
+let activeChart, selectedIndex;
 document.title = id("app-line").querySelector("h1").textContent = source.title;
 id("period").textContent = first === last ? first : sameYear && lang.startsWith("zh")
   ? first.slice(0,4) + " 年 " + month(first) + "–" + month(last) + " 月" : first + " – " + last;
@@ -179,9 +179,11 @@ function refresh() {
   id("peak").textContent = !peak ? noData : [tr("最高點","最高点","Peak"), peak.s.name, labels[peak.i], Viz.num(peak.value, 6) + unit].join(" · ");
   activeChart?.dispose();
   chart.replaceChildren();
-  const index = peak?.i ?? labels.length-1;
+  // Follow each peak until the reader chooses a point on the shared axis.
+  const index = selectedIndex ?? peak?.i ?? labels.length-1;
   activeChart = Viz.line({
     labels, positions:source.positions, series, unit:compactUnit, index, digits:6, showValues:false,
+    onSelect:i => { selectedIndex = i; },
     xFormat: sameYear && lang.startsWith("zh") ? i => month(labels[i]) + " 月" : undefined,
     axis:period, compare:"first",
     mark:peak && [peak.i, peak.value, tr("最高 ","最高 ","Peak ") + Viz.num(peak.value, 6) + compactUnit], markColor:peak?.s.color,

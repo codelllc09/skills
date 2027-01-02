@@ -13,7 +13,9 @@ window.UI = (() => {
       }
       draw(target);
     }
-    document.addEventListener("input", e => refresh(e.target));
+    document.addEventListener("input", e => {
+      if (!e.target.closest?.(".viz-tweaks-root,.viz-draft")) refresh(e.target);
+    });
     document.addEventListener("reset", e => setTimeout(() => refresh(e.target), 0));
     refresh();
     return () => refresh();

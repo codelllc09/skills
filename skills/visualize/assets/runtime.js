@@ -494,6 +494,72 @@
     tweakPreview = null;
     applyTweaks(groups,saved);
   }
+  // Opt-in, tab-local draft. Never persist a preview or apply an older design's settings.
+  function tweakSession(note) {
+    const key = "visualize:tweaks:" + location.pathname + location.search;
+    let raw;
+    try { raw = sessionStorage.getItem(key); } catch { return; }
+    const label = langText("本分頁暫存","本标签页暂存","Keep in tab");
+    const keep = tweakButton("viz-tweak-keep",label,() => {
+      enable(!enabled);
+      save();
+    });
+    keep.title = langText("在本分頁暫存調整與補充意見，再按清除","在本标签页暂存调整和补充意见，再按清除",
+      "Keep changes and notes on reload in this tab. Press again to clear.");
+    keep.setAttribute("aria-label",label);
+    note.after(keep);
+    let enabled;
+    function enable(on) {
+      enabled = on;
+      keep.setAttribute("aria-pressed",String(on));
+      keep.textContent = (on ? "✓ " : "") + label;
+    }
+    enable(false);
+    const groups = () => [...tweakGroups].filter(g => g.container.isConnected);
+    const schema = list => JSON.stringify([document.title,...list.map(g => [
+      tweakPath(tweakScope(g)),tweakName(g),g.bindings.map(b =>
+        [b.type,b.property,b.label,b.reference,b.initial,b.min,b.max,b.step,b.options])
+    ])]);
+    function save() {
+      try {
+        if (!enabled) { sessionStorage.removeItem(key); return; }
+        const list = groups();
+        const values = list.flatMap(g => g.bindings.map(b => b.object[b.property]));
+        sessionStorage.setItem(key,JSON.stringify({schema:schema(list),values,note:note.value}));
+      } catch {
+        enable(false);
+        keep.textContent = langText("暫存失敗","暂存失败","Save failed");
+      }
+    }
+    function valid(b,v) {
+      if (Object.is(v,b.initial)) return true;
+      if (b.type === "toggle") return typeof v === "boolean";
+      if (b.type === "color") return typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
+      if (b.type === "select") return b.options.some(o => (typeof o === "string" ? o : o.value) === v);
+      const steps = (v - b.min) / b.step;
+      return Number.isFinite(v) && v >= b.min && v <= b.max &&
+        (b.step === "any" || Math.abs(steps - Math.round(steps)) < 1e-7);
+    }
+    function restore() {
+      if (!note.isConnected) return;
+      let draft;
+      try { draft = JSON.parse(raw); } catch { return; }
+      const list = groups(), bindings = list.flatMap(g => g.bindings);
+      if (draft?.schema !== schema(list) || typeof draft.note !== "string" || !Array.isArray(draft.values) ||
+          draft.values.length !== bindings.length || !bindings.every((b,i) => valid(b,draft.values[i]))) return;
+      const saved = new Map(bindings.map((b,i) => [b,draft.values[i]]));
+      applyTweaks(list.filter(g => g.bindings.some(b => !Object.is(b.initial,saved.get(b)))),saved);
+      note.value = draft.note;
+      enable(true);
+      if (!tweakUI.panel.hidden) paintTweaks();
+    }
+    // A module may register several groups after the first control creates the panel.
+    if (raw) {
+      if (document.readyState === "complete") queueMicrotask(restore);
+      else window.addEventListener("load",restore,{once:true});
+    }
+    return () => { if (enabled && !tweakPreview) save(); };
+  }
   function tweakSummary(note) {
     const groups = [...tweakGroups].filter(g => g.container.isConnected);
     const variants = [...document.querySelectorAll(tweakVariant)].filter(tweakVisible);
@@ -602,6 +668,7 @@
       try { group.onChange?.(); } catch (e) { console.error(e); }
       sync();
       updateTweakStatus();
+      tweakUI.save?.();
     };
     if (b.type === "toggle") {
       input.type = "checkbox";
@@ -692,6 +759,25 @@
     sync();
     return row;
   }
+  // Frame the artwork in the space left above or beside the controls.
+  function frameTweakTarget() {
+    const panel = tweakUI?.panel;
+    if (!panel || panel.hidden) return;
+    const groups = [...tweakGroups].filter(g => g.bindings.length && tweakVisible(g.container));
+    const group = groups.find(tweakScope) || groups[0];
+    const root = group?.container || [...document.querySelectorAll(tweakVariant)].find(tweakVisible);
+    if (!root) return;
+    const limit = innerHeight - (parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0);
+    const variants = root.closest(variantSelector);
+    const visible = node => tweakVisible(node) && node.getBoundingClientRect().height;
+    const first = selector => [...root.querySelectorAll(selector)].find(visible);
+    const target = (root.matches("[data-tweak-target]") ? root : first("[data-tweak-target]")) ||
+      (variants && variants.getBoundingClientRect().height <= limit ? variants : null) ||
+      first(".vf-plot, .vf-line-plot, .viz-widget-surface, canvas") || root;
+    const rect = target.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > limit)
+      target.scrollIntoView({block:rect.height > limit ? "start" : "center",inline:"nearest",behavior:"instant"});
+  }
   function paintTweaks() {
     const { fields, sync, resets } = tweakUI;
     fields.replaceChildren();
@@ -709,13 +795,14 @@
       langText("此方案沒有可調選項","此方案没有可调选项","No controls for this design")));
     for (const [scope,groups] of [...sections].sort(([a],[b]) => Number(!a)-Number(!b))) {
       const title = scope ? tweakPath(scope) : variants ? langText("共享設定","共享设置","Shared settings")
-        : langText("設定","设置","Settings");
+        : groups.length === 1 ? tweakName(groups[0]) : langText("設定","设置","Settings");
       const head = tweakNode("div","viz-tweaks-scope");
       const reset = tweakButton("viz-tweak-reset",langText("重設","重置","Reset"),() => {
         if (tweakPreview || !groups.some(tweakDirty)) return;
         applyTweaks(groups);
         for (const fn of sync) fn();
         updateTweakStatus();
+        tweakUI.save?.();
       });
       reset.setAttribute("aria-label",reset.textContent + " " + title);
       reset.title = reset.getAttribute("aria-label");
@@ -736,6 +823,7 @@
     fields.parentElement.scrollTop = 0;
     tweakUI.panel.scrollTop = 0;
     updateTweakStatus();
+    requestAnimationFrame(frameTweakTarget);
   }
   function setTweaksOpen(open) {
     const { panel, toggle } = tweakUI;
@@ -746,8 +834,11 @@
     if (open) {
       paintTweaks();
       panel.focus({preventScroll:true});
-      if (getComputedStyle(panel).position !== "fixed") panel.scrollIntoView({block:"nearest"});
-    } else toggle.focus();
+      window.addEventListener("resize",frameTweakTarget);
+    } else {
+      window.removeEventListener("resize",frameTweakTarget);
+      toggle.focus();
+    }
   }
   function makeTweakPanel() {
     const panel = tweakNode("div","viz-tweaks-root viz-tweaks-panel");
@@ -781,11 +872,13 @@
       reviewTweaks(note.value);
     });
     actions.append(note,count,feedback);
+    const save = tweakSession(note);
+    if (save) note.addEventListener("input",save);
     panel.append(header,scroll,actions);
     document.body.append(panel);
     document.addEventListener("keydown",tweakEscape);
     window.addEventListener("pagehide",endTweakPreview);
-    return {panel,toggle,preview,count,fields,actions,resets:[],sync:[],sequence:0};
+    return {panel,toggle,preview,count,fields,actions,save,resets:[],sync:[],sequence:0};
   }
   function endTweakPreview() {
     if (tweakPreview) toggleTweakPreview();
@@ -822,6 +915,7 @@
       tweakObserver = null;
       if (tweakUI) {
         document.removeEventListener("keydown",tweakEscape);
+        window.removeEventListener("resize",frameTweakTarget);
         window.removeEventListener("pagehide",endTweakPreview);
         document.documentElement.removeAttribute("data-viz-design");
         tweakUI.panel.remove(); tweakUI.toggle.remove();

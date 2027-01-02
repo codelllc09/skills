@@ -91,3 +91,4 @@
 | 2027-01-02 | v64 | SKILL.md、assets、templates、scripts、references、tests | 加入即時日期、可展開的篩選摘要、重設與行內明細。穩定圖表位置和鍵盤焦點，保留最後一條系列。滑桿支援逐格調整和直接輸入，時間與座標沿用顯示單位。 |
 | 2027-01-02 | v65 | SKILL.md、assets、scripts、references、tests | 設計控件依方案顯示，分開重設並可預覽初值。支援數值、HEX、修改草稿和選用的 Pi 編輯器回填。工具列統一為圖示按鈕。驗收輪播和面板，PNG 隱藏控件。 |
 | 2027-01-02 | v66 | SKILL.md、references、scripts/render.py、tests | 單款與多款設計預設提供外觀調參。分析、演示與試算的操作留在內容旁。自訂片段按需載入 UI 輔助函式，保留原樣式。 |
+| 2027-01-02 | v67 | SKILL.md、assets、templates、scripts、references、tests | 保留手選日期，峰值獨立重算。調參時顯示作品，可選分頁暫存。驗收試調與還原、日期及短螢幕遮擋。支援 UI 別名與中括號。 |
